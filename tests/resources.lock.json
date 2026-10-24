@@ -1,0 +1,26 @@
+{
+  "as_of": "2026-10-24",
+  "scope": "NATIONAL_AND_HISTORICAL_REFERENCE_NOT_CONFIRMED_REGIONAL",
+  "resources": [
+    {
+      "name": "runner",
+      "repository": "https://github.com/oscomp/autotest-for-oskernel",
+      "ref": "main",
+      "revision": "d1bb3a3c4b27274e196a2648518525c1a304e339",
+      "archive_url": "https://codeload.github.com/oscomp/autotest-for-oskernel/tar.gz/d1bb3a3c4b27274e196a2648518525c1a304e339",
+      "sha256": "df55155279b7407e08f2583cbbd2d651365ac589e17db7e9423120718706a281"
+    },
+    {
+      "name": "suite",
+      "repository": "https://github.com/oscomp/testsuits-for-oskernel",
+      "ref": "pre-2025",
+      "revision": "8b58dd16d26d30f7c74d48d5832d870d3051b703",
+      "archive_url": "https://codeload.github.com/oscomp/testsuits-for-oskernel/tar.gz/8b58dd16d26d30f7c74d48d5832d870d3051b703",
+      "sha256": "2a8fb2a84d90ab8e181839c1e32d423593cc4b7cf4c8cb72ee690279811bcf20"
+    }
+  ],
+  "reference_container": "zhouzhouyi/os-contest:20260510",
+  "container_digest": null,
+  "reference_image_release": "pre-20250615",
+  "regional_adoption_confirmed": false
+}

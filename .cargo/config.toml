@@ -1,0 +1,1 @@
+# Linker script selection is in build.rs to avoid parent/child Cargo config merging.

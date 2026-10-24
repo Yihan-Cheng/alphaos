@@ -1,0 +1,9 @@
+.git
+target
+alphaos
+notes
+tests/results
+tests/external
+kernel-rv
+kernel-la
+*.img

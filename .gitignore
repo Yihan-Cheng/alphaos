@@ -1,0 +1,12 @@
+/target/
+/tests/results/*
+/tests/official/upstream
+/tests/historical/upstream
+/github/
+/alphaos/
+/kernel-rv
+/kernel-la
+/tests/external/
+__pycache__/
+*.pyc
+*.img

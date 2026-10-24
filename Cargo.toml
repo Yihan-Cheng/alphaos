@@ -1,0 +1,23 @@
+[package]
+name = "alphaos"
+version = "0.1.0"
+edition = "2021"
+autotests = false
+[features]
+kernel = []
+[lib]
+path = "src/lib.rs"
+[[bin]]
+name = "kernel"
+path = "src/main.rs"
+test = false
+bench = false
+required-features = ["kernel"]
+[[test]]
+name = "memory_contract"
+path = "tests/unit/memory_contract.rs"
+[profile.dev]
+panic = "abort"
+[profile.release]
+panic = "abort"
+debug = true

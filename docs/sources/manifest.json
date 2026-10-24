@@ -1,0 +1,19 @@
+{
+  "sources": [
+    {
+      "file": "kernel-submission-guide.pdf",
+      "url": "https://gitlab.eduxiji.net/csc1/csc-os/os2026/-/blob/main/2024操作系统内核赛报名及提交指南.pdf",
+      "retrieved_on": "2026-10-24",
+      "sha256": "2874f8fa6e4023baa5d2572733f06181b04ebf0248f2433d5ddb26e894281351"
+    },
+    {
+      "file": "region-introduction-20261019.md",
+      "url": "https://course.educg.net/pages/contest/contest.jsp?contestCID=0&contestID=z0ZUSt-KKQQ&tabDocID=9365475&my=false",
+      "retrieved_on": "2026-10-19",
+      "sha256": "caea20ca0dcc0c2656993e783c229df72a070c3a7caff5159cf26585e347a88a",
+      "original_sha256": "5c769c788fa43af8121736960e6ee4ae3b406fa8126fa91f96e83c454f5e74f9",
+      "normalization": "LF line endings; trailing whitespace removed; textual content unchanged"
+    }
+  ],
+  "note": "内核赛指南由2026区域赛赛事方发放；原文件名含2024是命名意外，按用户确认记录。"
+}

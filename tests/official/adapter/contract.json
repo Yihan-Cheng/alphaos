@@ -1,0 +1,26 @@
+{
+  "status": "NOT_AVAILABLE",
+  "required_on_release": [
+    "source_url",
+    "revision",
+    "sha256",
+    "architecture",
+    "qemu_version",
+    "machine",
+    "memory",
+    "cpus",
+    "kernel_format",
+    "image_path",
+    "command",
+    "timeout",
+    "result_parser"
+  ],
+  "results": [
+    "PASS",
+    "FAIL",
+    "TIMEOUT",
+    "NOT_RUN",
+    "NOT_AVAILABLE"
+  ],
+  "note": "Do not infer official pass from historical or smoke tests."
+}

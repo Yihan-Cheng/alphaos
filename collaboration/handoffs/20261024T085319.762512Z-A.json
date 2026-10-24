@@ -1,0 +1,35 @@
+{
+  "captured_at_utc": "2026-10-24T08:53:19.762512+00:00",
+  "collaborator": "A",
+  "head": null,
+  "branch": "main",
+  "worktree": "?? .cargo/\n?? .dockerignore\n?? .gitignore\n?? AGENTS.md\n?? Cargo.lock\n?? Cargo.toml\n?? Dockerfile\n?? Makefile\n?? README.md\n?? automation/\n?? build.rs\n?? collaboration/\n?? config/\n?? design/\n?? docs/\n?? rust-toolchain.toml\n?? src/\n?? tests/",
+  "kernel_sha256": "fad00dc90f8c7a8c895c337be7b6829f6d92c47af8bf4055ea454f9df4d10426",
+  "latest_test_file": "tests/results/20261024T085143.996171Z/result.json",
+  "latest_test": {
+    "status": "PASS",
+    "suite": "self-smoke-v1",
+    "command": [
+      "/usr/bin/qemu-system-riscv64",
+      "-machine",
+      "virt",
+      "-m",
+      "128M",
+      "-smp",
+      "1",
+      "-nographic",
+      "-monitor",
+      "none",
+      "-bios",
+      "default",
+      "-kernel",
+      "/home/yihan/workspace/kernel-contest/ours/alphaos/target/riscv64gc-unknown-none-elf/release/kernel"
+    ],
+    "exit_code": 0,
+    "source_sha256": "97d7e6397442afbac7569561e0128e17ba8069f96885782ce957f3562949ff3d",
+    "kernel_sha256": "fad00dc90f8c7a8c895c337be7b6829f6d92c47af8bf4055ea454f9df4d10426",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.18)"
+  },
+  "warning": "Existing result snapshot only; no test executed by this command. Verify source hash and commit before reuse."
+}

@@ -1,0 +1,9 @@
+{
+  "status": "NOT_RUN",
+  "as_of": "2026-10-24",
+  "submission_guide": "AVAILABLE",
+  "regional_evaluation_contract": "UNCONFIRMED",
+  "regional_suite_revision": null,
+  "regional_image_sha256": null,
+  "note": "报名提交操作指南已取得。全国赛 runner 和历史测例仅作兼容参考，尚未确认区域赛采用的完整评测配置；AlphaOS 尚无用户态，未执行正式测例。"
+}
