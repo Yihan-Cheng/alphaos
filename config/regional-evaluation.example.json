@@ -1,0 +1,17 @@
+{
+  "regional_adoption_confirmed": false,
+  "team_id": null,
+  "contest_page": null,
+  "submission_remote": null,
+  "runner": {"source_url": null, "revision": null, "sha256": null},
+  "image": {"source_url": null, "sha256": null},
+  "architectures": null,
+  "qemu_version": null,
+  "machine": null,
+  "memory": null,
+  "cpus": null,
+  "kernel_formats": null,
+  "command": null,
+  "timeout": null,
+  "result_parser": null
+}

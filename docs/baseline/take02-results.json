@@ -1,0 +1,88 @@
+{
+  "task": "TAKE-02",
+  "scheduled_date": "2026-10-27",
+  "execution_date": "2026-10-26",
+  "timezone": "Asia/Shanghai",
+  "status": "PASS",
+  "base_head": "d2f262b1610b0f77df785b8f3b8f23b562912049",
+  "new_commit": null,
+  "tests": {
+    "make kernel-rv": 0,
+    "make kernel-la": 0,
+    "make test": 0,
+    "make check": 0,
+    "git diff --check": 0,
+    "make smoke": {
+      "exit": 2,
+      "status": "NOT_RUN"
+    },
+    "make official": {
+      "exit": 2,
+      "status": "NOT_RUN"
+    }
+  },
+  "external_packages_unchanged": 114,
+  "manifest_paths_inside_repository": 121,
+  "runtime_tested": false,
+  "native_library_mode": "upstream-precompiled",
+  "builds": {
+    "riscv64": {
+      "evidence": "tests/results/20261026T032358.086505Z-build-riscv64/result.json",
+      "status": "PASS",
+      "suite": "kernel-release-build-v1",
+      "architecture": "riscv64",
+      "target": "riscv64gc-unknown-none-elf",
+      "features": [
+        "net"
+      ],
+      "autotest": false,
+      "rustc": "rustc 1.86.0-nightly (6067b3631 2025-01-17)",
+      "cargo": "cargo 1.86.0-nightly (088d49608 2025-01-10)",
+      "base_head": "d2f262b1610b0f77df785b8f3b8f23b562912049",
+      "worktree_dirty": true,
+      "source_sha256": "04ba8c397a07c9d9a47c078882da3ea3e2900837f60ac5910e58399de583c306",
+      "rustflags": "-Cforce-frame-pointers=yes",
+      "ip": "10.250.225.200",
+      "gateway": "10.250.0.1",
+      "elf": "target/baseline/riscv64gc-unknown-none-elf/release/alphaos-kernel",
+      "elf_sha256": "eca3a3bb73b78cd2ade25dbe317f2e13bfe68192c89e5b76c758d6fd1892cf94",
+      "elf_entry_virtual": "0xffffffc080200000",
+      "artifact": "kernel-rv",
+      "artifact_sha256": "53f2c68c7d525ad0490c9a0128fedeb163addd73786322123dae29f1ec982047",
+      "artifact_bytes": 3952664,
+      "native_library": "vendor/lwext4_rust/c/lwext4/liblwext4-riscv64.a",
+      "native_library_sha256": "8cdeceddf03ece3717938ce34e4bdb4e54ed1916a2ea9c3fc54fa91f00ff269b",
+      "native_library_mode": "upstream-precompiled",
+      "runtime_tested": false
+    },
+    "loongarch64": {
+      "evidence": "tests/results/20261026T032358.575196Z-build-loongarch64/result.json",
+      "status": "PASS",
+      "suite": "kernel-release-build-v1",
+      "architecture": "loongarch64",
+      "target": "loongarch64-unknown-none",
+      "features": [
+        "net"
+      ],
+      "autotest": false,
+      "rustc": "rustc 1.86.0-nightly (6067b3631 2025-01-17)",
+      "cargo": "cargo 1.86.0-nightly (088d49608 2025-01-10)",
+      "base_head": "d2f262b1610b0f77df785b8f3b8f23b562912049",
+      "worktree_dirty": true,
+      "source_sha256": "04ba8c397a07c9d9a47c078882da3ea3e2900837f60ac5910e58399de583c306",
+      "rustflags": "-Cforce-frame-pointers=yes -Ctarget-feature=-lsx,-lasx",
+      "ip": "10.250.225.200",
+      "gateway": "10.250.0.1",
+      "elf": "target/baseline/loongarch64-unknown-none/release/alphaos-kernel",
+      "elf_sha256": "84937416dceb84ea981102e3c08cbffb4848322e40d2a70f20dbb3cca968f784",
+      "elf_entry_virtual": "0x9000000080000000",
+      "artifact": "kernel-la",
+      "artifact_sha256": "84937416dceb84ea981102e3c08cbffb4848322e40d2a70f20dbb3cca968f784",
+      "artifact_bytes": 33789912,
+      "native_library": "vendor/lwext4_rust/c/lwext4/liblwext4-loongarch64.a",
+      "native_library_sha256": "ae3ceed1d072f56d1c4d46dcdef70b96b6ac0209a3dd1cc60a25ec118d1332af",
+      "native_library_mode": "upstream-precompiled",
+      "runtime_tested": false
+    }
+  }
+}

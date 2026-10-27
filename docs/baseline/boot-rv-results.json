@@ -1,0 +1,119 @@
+{
+  "task": "BOOT-RV",
+  "scheduled_date": "2026-10-29",
+  "actual_date": "2026-10-26",
+  "timezone": "Asia/Shanghai",
+  "status": "PASS",
+  "base_head": "d2f262b1610b0f77df785b8f3b8f23b562912049",
+  "new_commit": null,
+  "evidence": "tests/results/20261026T122242.684049Z-smoke-riscv64/result.json",
+  "acceptance": {
+    "status": "PASS",
+    "suite": "user-shell-smoke-v1",
+    "architecture": "riscv64",
+    "started_utc": "20261026T122242.684049Z",
+    "guest_file": "/home/alphaos-smoke-1bbf0c2ca4.txt",
+    "snapshot": true,
+    "checks": [
+      {
+        "name": "busybox-prompt",
+        "passed": true
+      },
+      {
+        "name": "echo",
+        "passed": true
+      },
+      {
+        "name": "pwd",
+        "passed": true
+      },
+      {
+        "name": "ls",
+        "passed": true
+      },
+      {
+        "name": "write-read",
+        "passed": true
+      },
+      {
+        "name": "append-read",
+        "passed": true
+      },
+      {
+        "name": "child-shell",
+        "passed": true
+      },
+      {
+        "name": "parent-continues",
+        "passed": true
+      },
+      {
+        "name": "delete",
+        "passed": true
+      }
+    ],
+    "failure": null,
+    "qemu_exit_code": 0,
+    "termination": "requested-qmp-quit-after-checks",
+    "runtime_lock_sha256": "6c6f972e1d62f412650a29ae50b7a962c35d76b34c421119dc571617734b7940",
+    "command": [
+      "/usr/bin/qemu-system-riscv64",
+      "-machine",
+      "virt",
+      "-m",
+      "1G",
+      "-smp",
+      "1",
+      "-nographic",
+      "-monitor",
+      "none",
+      "-no-reboot",
+      "-snapshot",
+      "-bios",
+      "/home/yihan/workspace/kernel-contest/ours/alphaos/.cache/runtime/fw_dynamic.bin",
+      "-kernel",
+      "/home/yihan/workspace/kernel-contest/ours/alphaos/kernel-rv",
+      "-drive",
+      "file=/home/yihan/workspace/kernel-contest/ours/alphaos/.cache/runtime/chronix-historical.img,if=none,format=raw,id=x0",
+      "-drive",
+      "file=/home/yihan/workspace/kernel-contest/ours/alphaos/.cache/runtime/chronix-historical.img,if=none,format=raw,id=x1",
+      "-netdev",
+      "user,id=net0",
+      "-device",
+      "virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0",
+      "-device",
+      "virtio-blk-device,drive=x1,bus=virtio-mmio-bus.1",
+      "-device",
+      "virtio-net-device,bus=virtio-mmio-bus.2,netdev=net0",
+      "-qmp",
+      "unix:/tmp/alphaos-qmp-7929u3od/control.sock,server=on,wait=off"
+    ],
+    "kernel_sha256": "53f2c68c7d525ad0490c9a0128fedeb163addd73786322123dae29f1ec982047",
+    "base_head": "d2f262b1610b0f77df785b8f3b8f23b562912049",
+    "build_record": "tests/results/20261026T122242.636094Z-build-riscv64/result.json",
+    "source_sha256": "8a3c3bd88e9c8792cada4ab94842899cfaa56e05893428da95125d2c0dc09131",
+    "base_image_unchanged": true,
+    "runner_sha256": "8fcc0686f1dfbd6dcfcc33496b31cfee23b673ac780e55dd12fd484d1a503ca8"
+  },
+  "checks": {
+    "make test": 0,
+    "make smoke ARCH=riscv64": 0,
+    "make check": 0,
+    "git diff --check": 0,
+    "make check-runtime": 0,
+    "zero_deadline_rejected": {
+      "expected_exit": 1,
+      "actual_exit": 1,
+      "evidence": "tests/results/20261026T122308.224247Z-smoke-riscv64",
+      "status": "PASS: timeout rejected"
+    }
+  },
+  "initial_harness_failure": "tests/results/20261026T121326.850136Z-smoke-riscv64/result.json",
+  "la64_runtime_tested": false,
+  "three_runs_per_architecture_accepted": false,
+  "documentation": {
+    "current_operations": "docs/development.md",
+    "known_issues": "docs/known-issues.md",
+    "archive": "docs/archive/README.md"
+  }
+}

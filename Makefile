@@ -1,21 +1,54 @@
 .DEFAULT_GOAL := all
-.PHONY: all build test run smoke official sync prepare-tests check handoff
+.PHONY: all build kernel-rv kernel-la prepare-baseline test unit run smoke official prepare-tests check handoff
 all: build
 build:
-	./automation/build.sh
+	./automation/build.sh all
+kernel-rv:
+	./automation/build.sh riscv64
+kernel-la:
+	./automation/build.sh loongarch64
+prepare-baseline:
+	python3 automation/prepare_baseline.py
 test:
 	./automation/test.sh
+unit:
+	./automation/test.sh unit
 run:
-	./automation/run.sh
+	./automation/run.sh $(ARCH)
 smoke:
-	./automation/test.sh smoke
+	./automation/test.sh smoke $(or $(ARCH),riscv64)
 official:
 	./automation/test.sh official
-sync:
-	python3 automation/sync_submission.py
 prepare-tests:
 	python3 automation/prepare_tests.py
 check:
 	python3 automation/check_project.py
 handoff:
 	python3 automation/handoff.py
+.PHONY: verify-clean
+verify-clean:
+	python3 automation/verify_clean.py
+.PHONY: check-native
+check-native:
+	python3 automation/check_native.py
+.PHONY: prepare-runtime check-runtime run-plan
+prepare-runtime:
+	python3 automation/runtime.py prepare $(if $(IMAGE),--image "$(IMAGE)")
+check-runtime:
+	python3 automation/runtime.py check
+run-plan:
+	python3 automation/runtime.py plan --arch $(or $(ARCH),riscv64)
+.PHONY: accept-boot
+accept-boot:
+	python3 automation/accept_boot.py
+.PHONY: prepare-native
+prepare-native:
+	python3 automation/prepare_native_tools.py
+.PHONY: official-check license-check
+official-check:
+	python3 automation/official.py --check
+license-check:
+	python3 automation/audit_licenses.py
+.PHONY: validate-runtime
+validate-runtime:
+	python3 automation/validate_runtime.py --mode $(or $(MODE),all)

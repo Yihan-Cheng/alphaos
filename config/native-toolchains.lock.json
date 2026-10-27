@@ -1,0 +1,19 @@
+{
+  "release": "20261001",
+  "source": "https://github.com/cross-tools/musl-cross/releases/tag/20261001",
+  "host": "x86_64-linux",
+  "toolchains": {
+    "riscv64": {
+      "triple": "riscv64-unknown-linux-musl",
+      "url": "https://github.com/cross-tools/musl-cross/releases/download/20261001/riscv64-unknown-linux-musl.tar.xz",
+      "size": 92372448,
+      "sha256": "054acc4b5baa886363ce5acaa6a015fd90d2f715b2e4324813fd4d49d717362f"
+    },
+    "loongarch64": {
+      "triple": "loongarch64-unknown-linux-musl",
+      "url": "https://github.com/cross-tools/musl-cross/releases/download/20261001/loongarch64-unknown-linux-musl.tar.xz",
+      "size": 68781980,
+      "sha256": "61fb474d6c46ae716a772d470ab87ecd7925dad7dc1db087c6f3bf15be839f5c"
+    }
+  }
+}

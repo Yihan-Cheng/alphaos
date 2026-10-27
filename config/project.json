@@ -6,9 +6,18 @@
   "registration_status": "NOT_REGISTERED",
   "submission_remote": null,
   "collaboration_remote": "https://github.com/Yihan-Cheng/alphaos",
-  "verified_rustc": "1.98.1",
-  "implemented_architectures": ["riscv64"],
-  "planned_architectures": ["loongarch64"],
+  "verified_rustc": "1.86.0-nightly (6067b3631 2025-01-17)",
+  "implemented_architectures": [
+    "riscv64",
+    "loongarch64"
+  ],
+  "planned_architectures": [],
   "demo_video_url": null,
-  "license_decision": "PENDING_TEAM_DECISION"
+  "license_decision": "PENDING_TEAM_DECISION",
+  "rust_toolchain": "nightly-2025-01-18",
+  "architecture_validation": {
+    "riscv64": "QEMU single-core user-mode smoke 3/3",
+    "loongarch64": "QEMU single-core user-mode smoke 3/3"
+  },
+  "license_review": "docs/license-review.md"
 }

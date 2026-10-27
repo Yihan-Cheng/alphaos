@@ -1,6 +1,6 @@
 # 内核赛提交与测试
 
-更新：2026-10-24。作品 AlphaOS，仓库 alphaos；参加 2026 中西部与华南区域赛 OS 内核实现赛道。
+更新：2026-10-26。作品 AlphaOS，仓库 alphaos；参加 2026 中西部与华南区域赛 OS 内核实现赛道。
 
 ## 官方资料与提交流程
 
@@ -17,8 +17,8 @@
 | 内容 | 当前状态 |
 |---|---|
 | 完整源码、注释、构建辅助文件 | 已纳入提交目录 |
-| `make all` | 生成 RISC-V ELF `kernel-rv`，不自动下载资源 |
-| LoongArch `kernel-la` | 尚未实现，不生成假产物 |
+| `make all` | 生成双架构内核；RV 为 raw、LA 为 ELF；首次准备 vendor 需网络 |
+| LoongArch `kernel-la` | release 和用户态工作流通过；双架构各连续 3 次 |
 | 开发 Dockerfile | 已提供；未完成容器构建验证，不称作官方评测镜像 |
 | 设计实现文档 | design/ 为当前设计；[设计报告](report.md) 记录阶段能力与待补充内容 |
 | 平台仓库、提交回执、成绩 | 注册后完成；当前 NOT_RUN |
@@ -34,13 +34,13 @@
 - suite：oscomp/testsuits-for-oskernel，pre-2025，`8b58dd16d26d30f7c74d48d5832d870d3051b703`。
 - runner 当前 README 的参考容器为 `zhouzhouyi/os-contest:20260510`，测试盘 release 为 `pre-20250615`。本轮只准备源码，未下载大型测试盘、未拉取容器，也未运行该 runner。
 
-以上是全国赛/历史兼容参考，不标记为已经确认的区域赛测试版本。此套件包含 Basic、BusyBox、libc、LTP 等工作负载；AlphaOS 当前没有用户态，不能运行这些应用。`make test` 只验证宿主算法和本内核启动自检；`make official` 明确返回 NOT_RUN、退出码 2。
+以上是全国赛/历史兼容参考，不标记为已经确认的区域赛测试版本。此套件包含 Basic、BusyBox、libc、LTP 等工作负载；AlphaOS 已通过双架构各 3 次 BusyBox 最小工作流，但尚未运行上述完整测例套件。`make test` 验证宿主算法和双架构编译，`make smoke ARCH=riscv64` 执行真实用户态冒烟；`make official` 明确返回 NOT_RUN、退出码 2。
 
 正式接入时应固定区域赛 runner、镜像、容器 digest、架构、启动参数、超时和判分方法，再更新 tests/official/status.json。不得以参考 OS 的结果、预制输出或测试组标志代替 AlphaOS 的实际执行。
 
 ## 原创与参考记录
 
-当前未选定参考基线，未把参考仓库接入本项目依赖。后续采用外部实现时，在此登记来源、精确提交、许可证、使用范围、修改和本队贡献，并在相应源文件保留声明。
+已迁入固定 Chronix 基线，来源、精确提交、许可证及修改统一登记在 [THIRD_PARTY](../THIRD_PARTY.md)，不依赖外层参考目录；新引用继续保留原声明。
 
 | 来源 | 版本 | 使用范围 | 修改与许可说明 |
 |---|---|---|---|

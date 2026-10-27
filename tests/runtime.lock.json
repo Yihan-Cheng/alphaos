@@ -1,0 +1,158 @@
+{
+  "schema_version": 1,
+  "as_of": "2026-10-26",
+  "scope": "LOCAL_HISTORICAL_COMPATIBILITY_ONLY_NOT_REGIONAL",
+  "image": {
+    "name": "alphaos-smoke.img",
+    "origin": "Locked historical parent plus locally built dual-architecture initproc and ABI/stress probe; fixed UTC debugfs time and exact ELF readback",
+    "sha256": "52fab879a1fdd79081fcd6952f571843098d510b42e402e2ffe230ef183f4a79",
+    "size": 1073741824,
+    "repository_path": ".cache/runtime/alphaos-smoke.img",
+    "architectures_present": [
+      "riscv64",
+      "loongarch64"
+    ],
+    "roles": [
+      "main test disk",
+      "second data disk via independent QEMU snapshot layer"
+    ]
+  },
+  "architectures": {
+    "riscv64": {
+      "qemu_command": "qemu-system-riscv64",
+      "qemu_sha256": "49b77f94862a9ae0e6e31d031a31cce9a668d647b5e827d706bf1e9951e96710",
+      "qemu_version": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.18)",
+      "distribution_package": "qemu-system-misc 1:8.2.2+ds-0ubuntu1.18",
+      "kernel": "kernel-rv",
+      "machine": "virt",
+      "memory": "1G",
+      "smp": 1,
+      "snapshot": true,
+      "net": "user, no host forwarding",
+      "firmware": {
+        "mode": "explicit OpenSBI fw_dynamic",
+        "distribution_path": "/usr/share/qemu/opensbi-riscv64-generic-fw_dynamic.bin",
+        "repository_path": ".cache/runtime/fw_dynamic.bin",
+        "sha256": "171a91cceeb419d5cf238008c77641a13c4783d2540fec9294b1ba969bfa095d",
+        "size": 269440,
+        "source": "qemu-system-misc distribution payload; upstream OpenSBI revision not independently identified"
+      },
+      "arguments": [
+        "-machine",
+        "virt",
+        "-m",
+        "1G",
+        "-smp",
+        "1",
+        "-nographic",
+        "-monitor",
+        "none",
+        "-no-reboot",
+        "-snapshot",
+        "-bios",
+        "{root}/.cache/runtime/fw_dynamic.bin",
+        "-kernel",
+        "{root}/kernel-rv",
+        "-drive",
+        "file={main_disk},if=none,format=raw,id=x0",
+        "-drive",
+        "file={data_disk},if=none,format=raw,id=x1",
+        "-netdev",
+        "user,id=net0",
+        "-device",
+        "virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0",
+        "-device",
+        "virtio-blk-device,drive=x1,bus=virtio-mmio-bus.1",
+        "-device",
+        "virtio-net-device,bus=virtio-mmio-bus.2,netdev=net0"
+      ]
+    },
+    "loongarch64": {
+      "qemu_command": "qemu-system-loongarch64",
+      "qemu_sha256": "136507f4c5f3c629f8a5fddeb6a79671da797a62a50c925cd5909116f20a38c9",
+      "qemu_version": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.18)",
+      "distribution_package": "qemu-system-misc 1:8.2.2+ds-0ubuntu1.18",
+      "kernel": "kernel-la",
+      "machine": "virt",
+      "memory": "1G",
+      "smp": 1,
+      "snapshot": true,
+      "net": "user, no host forwarding",
+      "firmware": {
+        "mode": "QEMU direct ELF boot; omit -bios argument",
+        "sha256": null,
+        "note": "Direct ELF boot at virtual 0x9000000090000000, physical 0x90000000 (QEMU virt high RAM). No external firmware selected; omit -bios (none is interpreted as a ROM filename)."
+      },
+      "arguments": [
+        "-machine",
+        "virt",
+        "-m",
+        "1G",
+        "-smp",
+        "1",
+        "-nographic",
+        "-monitor",
+        "none",
+        "-no-reboot",
+        "-snapshot",
+        "-kernel",
+        "{root}/kernel-la",
+        "-drive",
+        "file={main_disk},if=none,format=raw,id=x0",
+        "-drive",
+        "file={data_disk},if=none,format=raw,id=x1",
+        "-netdev",
+        "user,id=net0",
+        "-device",
+        "virtio-blk-pci,drive=x0",
+        "-device",
+        "virtio-blk-pci,drive=x1",
+        "-device",
+        "virtio-net-pci,netdev=net0"
+      ]
+    }
+  },
+  "parent_image": {
+    "name": "chronix-historical.img",
+    "origin": "Existing local historical Chronix test image, imported from workspace shared/images; authoritative upstream image URL/revision unknown",
+    "download_url": null,
+    "size": 1073741824,
+    "sha256": "f9a17b7a166b51f19e750a69b399fe96c2e38db518b4ce232163fbf5b624dde3",
+    "repository_path": ".cache/runtime/chronix-historical.img"
+  },
+  "acceptance_status_source": "collaboration/STATUS.md",
+  "derived_image": {
+    "parent_sha256": "f9a17b7a166b51f19e750a69b399fe96c2e38db518b4ce232163fbf5b624dde3",
+    "recipe": "alphaos-initproc-and-probes-v2",
+    "fixed_time": "20260101000000",
+    "debugfs_sha256": "9ad50aaad95b6c365780bdf973d53f5cc6548d9511ee11c884e2b6b5d1cd6306",
+    "debugfs_version": "debugfs 1.47.0 (5-Feb-2023)\n\tUsing EXT2FS Library version 1.47.0",
+    "initproc": {
+      "riscv64": {
+        "target": "riscv64gc-unknown-none-elf",
+        "binary": "target/users/riscv64gc-unknown-none-elf/release/initproc",
+        "sha256": "c8ed16b16b2a064b3d98be346775dba70f005d31f7e47a1a49c8af08b8bcb610"
+      },
+      "loongarch64": {
+        "target": "loongarch64-unknown-none",
+        "binary": "target/users/loongarch64-unknown-none/release/initproc",
+        "sha256": "a19665870a54ab11d54fcd3de38dc2ca224f7b1aabbc9e776cc02c8e81ea5e2e"
+      }
+    },
+    "probes": {
+      "riscv64": {
+        "binary": "target/users/riscv64/abi-probe",
+        "sha256": "13602c61977942453598cf287210889a3d2e320baa034109331a26c0026143ed"
+      },
+      "loongarch64": {
+        "binary": "target/users/loongarch64/abi-probe",
+        "sha256": "bf1c0f76599bda56f218d423ae20bb4c853e410355697c986d6a2c9487e9dcfd"
+      }
+    },
+    "sha256": "52fab879a1fdd79081fcd6952f571843098d510b42e402e2ffe230ef183f4a79",
+    "size": 1073741824,
+    "status": "PASS",
+    "parent_unchanged": true,
+    "script": "automation/prepare_runtime_image.py"
+  }
+}

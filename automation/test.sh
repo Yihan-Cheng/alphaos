@@ -2,9 +2,13 @@
 source "$(dirname "$0")/env.sh"
 suite="${1:-all}"
 case "$suite" in
-  unit) cargo test --locked --offline --lib --test memory_contract ;;
-  smoke) ./automation/build.sh; python3 automation/smoke.py ;;
-  all) "$0" unit; "$0" smoke ;;
+  unit)
+    python3 automation/prepare_baseline.py
+    cargo test --locked --offline --target "$(rustc -vV | sed -n 's/^host: //p')" -p alphaos --lib --test memory_contract
+    ;;
+  build) ./automation/build.sh all ;;
+  all) "$0" unit; "$0" build ;;
+  smoke) ./automation/build.sh "${2:-riscv64}"; python3 automation/smoke.py --arch "${2:-riscv64}" ;;
   official) python3 automation/official.py ;;
-  *) echo "usage: $0 [all|unit|smoke|official]" >&2; exit 2 ;;
+  *) echo "usage: $0 [all|unit|build|smoke|official]" >&2; exit 2 ;;
 esac

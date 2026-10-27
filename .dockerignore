@@ -7,3 +7,6 @@ tests/external
 kernel-rv
 kernel-la
 *.img
+
+vendor
+.cache

@@ -1,9 +1,11 @@
 {
   "status": "NOT_RUN",
-  "as_of": "2026-10-24",
+  "as_of": "2026-10-27",
   "submission_guide": "AVAILABLE",
   "regional_evaluation_contract": "UNCONFIRMED",
   "regional_suite_revision": null,
   "regional_image_sha256": null,
-  "note": "报名提交操作指南已取得。全国赛 runner 和历史测例仅作兼容参考，尚未确认区域赛采用的完整评测配置；AlphaOS 尚无用户态，未执行正式测例。"
+  "note": "用户确认注册/正式 runner/镜像/配置与实板信息暂缺，可后补；仅准备就绪检查，正式评测及实板验证未运行。",
+  "readiness_command": "make official-check",
+  "configuration_template": "config/regional-evaluation.example.json"
 }

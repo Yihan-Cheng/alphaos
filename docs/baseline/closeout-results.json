@@ -1,0 +1,44 @@
+{
+  "as_of": "2026-10-27",
+  "base_head": "d2f262b1610b0f77df785b8f3b8f23b562912049",
+  "changes_committed": false,
+  "status": "PARTIAL_EXTERNAL_LICENSE_AND_SMP_GAPS",
+  "native_source_build": {
+    "status": "PASS",
+    "evidence": "tests/results/20261026T135921.337051Z-native/result.json"
+  },
+  "clean_source_build": {
+    "status": "PASS",
+    "evidence": "tests/results/20261027T004302.498743Z-clean/result.json"
+  },
+  "runtime": {
+    "status": "PARTIAL",
+    "evidence": "tests/results/20261027T004136.235059Z-validation/result.json",
+    "extended": "PASS both architectures",
+    "persistence": "PASS both architectures, write+fsync/read across independent QEMU boots, 8197 bytes",
+    "smp": "RV 3/3; LA 2/3, one serial timeout; not stable"
+  },
+  "official": {
+    "status": "NOT_RUN",
+    "evidence": "tests/results/20261027T004241.892011Z-official-readiness/result.json",
+    "user_will_provide_platform_later": true
+  },
+  "licenses": {
+    "status": "NEEDS_REVIEW",
+    "evidence": "tests/results/20261027T004242.152767Z-licenses/result.json"
+  },
+  "metadata": "Rust version/channel and implemented RV64/LA64 corrected and checked",
+  "limits": [
+    "Not full syscall or long-duration stress coverage",
+    "No power-loss certification",
+    "No board tests",
+    "SMP intermittently fails",
+    "No official grade",
+    "Wrapper license compatibility and musl attribution unresolved"
+  ],
+  "boot_acceptance": {
+    "status": "PASS",
+    "evidence": "tests/results/20261027T004556.965811Z-boot-accept/result.json",
+    "repetitions_per_architecture": 3
+  }
+}

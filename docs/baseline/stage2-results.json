@@ -1,0 +1,252 @@
+{
+  "tasks": {
+    "BOOT-LA": "PASS",
+    "BOOT-ACCEPT": "PASS",
+    "BUFFER-01": "REVIEW_COMPLETE_WITH_REPLANNED_GAPS"
+  },
+  "scheduled_dates": [
+    "2026-10-30",
+    "2026-10-31",
+    "2026-11-01"
+  ],
+  "actual_date": "2026-10-26",
+  "timezone": "Asia/Shanghai",
+  "base_head": "d2f262b1610b0f77df785b8f3b8f23b562912049",
+  "new_commit": null,
+  "acceptance_evidence": "tests/results/20261026T130553.475629Z-boot-accept/result.json",
+  "acceptance": {
+    "status": "PASS",
+    "suite": "dual-architecture-boot-accept-v1",
+    "required_runs_per_architecture": 3,
+    "started_utc": "20261026T130553.475629Z",
+    "source_manifest_sha256": "f2567d60ea552495d7ea5e7bd4f1ab8f8ee23c93c6f54f8b576b03f712300006",
+    "runtime_lock_sha256": "29491fcdc4b5ebda645ab1c23209cf08c795ef29922229de14b63775eea26a6f",
+    "runs": [
+      {
+        "architecture": "riscv64",
+        "run": 1,
+        "exit_code": 0,
+        "evidence": "tests/results/20261026T130555.136915Z-smoke-riscv64/result.json",
+        "status": "PASS",
+        "result_sha256": "d52ad53e7f894410dacf6ca0b9aedfb76601b856eecc68a99fea0200d7b9f4de",
+        "serial_sha256": "373599c470e912138fbd2b1fff8a4dd5423e3047b9a1931c3b646f90c4313a6d",
+        "commands_sha256": "55fe1773cb64922818c659e3cca340eda21d6a6d5bc7b707a29d40d0a929dbd5"
+      },
+      {
+        "architecture": "riscv64",
+        "run": 2,
+        "exit_code": 0,
+        "evidence": "tests/results/20261026T130601.003782Z-smoke-riscv64/result.json",
+        "status": "PASS",
+        "result_sha256": "8469c62ad29c0ed1e7f6da0c72f8d0efe0cbc74f9b33f680273820b07a405907",
+        "serial_sha256": "a7523c08d83c9dddf585d9e85f312bf006e9c7bf45bd24083ef3a012abf1508f",
+        "commands_sha256": "8d73e7249bd0b3f10a138db030c94cda70982048b0b09510edcdc3f7a6bfaf82"
+      },
+      {
+        "architecture": "riscv64",
+        "run": 3,
+        "exit_code": 0,
+        "evidence": "tests/results/20261026T130606.582618Z-smoke-riscv64/result.json",
+        "status": "PASS",
+        "result_sha256": "8036a761e70846899aab0092f2f092c9f57f60179a0f37217728f2bcefddc821",
+        "serial_sha256": "d3ee683b17a731d375354ad947115c2d7dc74494de27738f73f526402a51a987",
+        "commands_sha256": "8c1229acac9b0c7cf565a7686a5070870a3ba1962d18919da4b60ec23a562a4e"
+      },
+      {
+        "architecture": "loongarch64",
+        "run": 1,
+        "exit_code": 0,
+        "evidence": "tests/results/20261026T130612.111735Z-smoke-loongarch64/result.json",
+        "status": "PASS",
+        "result_sha256": "ba040f749051c537f332cf18f36d556c648b8b6132e45e3588152428e931a198",
+        "serial_sha256": "fb95c1d74c8e0bc7a228e7fc474d5feaefb2af36feaffd0c70fddd40bea0ada3",
+        "commands_sha256": "536f559a2798203ed64f37b3d11d4f4f86fe34a0d550bf8c10b38e525f8b0c72"
+      },
+      {
+        "architecture": "loongarch64",
+        "run": 2,
+        "exit_code": 0,
+        "evidence": "tests/results/20261026T130617.371766Z-smoke-loongarch64/result.json",
+        "status": "PASS",
+        "result_sha256": "61f9c6ee368e48929f471900b9cbbc23aa9548d99f0820179bd698f56a7f59a1",
+        "serial_sha256": "27872b7203c12ccc68e0e21316747696709ad1725f6792e4f44943ccd89693cb",
+        "commands_sha256": "f6589a552b81b3254ec919f5c99fe2fce131b8e2a27adadf2381095f99084d1d"
+      },
+      {
+        "architecture": "loongarch64",
+        "run": 3,
+        "exit_code": 0,
+        "evidence": "tests/results/20261026T130622.745799Z-smoke-loongarch64/result.json",
+        "status": "PASS",
+        "result_sha256": "6a0183ac0baa0a65d6c813e6f8621fd6ebbda2f31cfee64900b5adf199e06238",
+        "serial_sha256": "39f2f4f8f75cccc617b6f96a7f74eae1a9ce3960fba3f75784ff0651abe6b688",
+        "commands_sha256": "583b9990e2264b831d9ba97ecfeb39b30a8cb58159a602129378e24d8dc61e22"
+      }
+    ],
+    "failure": null,
+    "builds": {
+      "riscv64": {
+        "status": "PASS",
+        "suite": "kernel-release-build-v1",
+        "architecture": "riscv64",
+        "target": "riscv64gc-unknown-none-elf",
+        "features": [
+          "net"
+        ],
+        "autotest": false,
+        "rustc": "rustc 1.86.0-nightly (6067b3631 2025-01-17)",
+        "cargo": "cargo 1.86.0-nightly (088d49608 2025-01-10)",
+        "base_head": "d2f262b1610b0f77df785b8f3b8f23b562912049",
+        "worktree_dirty": true,
+        "source_sha256": "5b127781df5debda9811d44ea3cadddf7f08d333fdf996bd45eb8181ea30e817",
+        "rustflags": "-Cforce-frame-pointers=yes",
+        "ip": "10.250.225.200",
+        "gateway": "10.250.0.1",
+        "elf": "target/baseline/riscv64gc-unknown-none-elf/release/alphaos-kernel",
+        "elf_sha256": "eca3a3bb73b78cd2ade25dbe317f2e13bfe68192c89e5b76c758d6fd1892cf94",
+        "elf_entry_virtual": "0xffffffc080200000",
+        "artifact": "kernel-rv",
+        "artifact_sha256": "53f2c68c7d525ad0490c9a0128fedeb163addd73786322123dae29f1ec982047",
+        "artifact_bytes": 3952664,
+        "native_library": "vendor/lwext4_rust/c/lwext4/liblwext4-riscv64.a",
+        "native_library_sha256": "8cdeceddf03ece3717938ce34e4bdb4e54ed1916a2ea9c3fc54fa91f00ff269b",
+        "native_library_mode": "upstream-precompiled",
+        "runtime_tested": false,
+        "evidence": "tests/results/20261026T130554.499838Z-build-riscv64/result.json"
+      },
+      "loongarch64": {
+        "status": "PASS",
+        "suite": "kernel-release-build-v1",
+        "architecture": "loongarch64",
+        "target": "loongarch64-unknown-none",
+        "features": [
+          "net"
+        ],
+        "autotest": false,
+        "rustc": "rustc 1.86.0-nightly (6067b3631 2025-01-17)",
+        "cargo": "cargo 1.86.0-nightly (088d49608 2025-01-10)",
+        "base_head": "d2f262b1610b0f77df785b8f3b8f23b562912049",
+        "worktree_dirty": true,
+        "source_sha256": "5b127781df5debda9811d44ea3cadddf7f08d333fdf996bd45eb8181ea30e817",
+        "rustflags": "-Cforce-frame-pointers=yes -Ctarget-feature=-lsx,-lasx",
+        "ip": "10.250.225.200",
+        "gateway": "10.250.0.1",
+        "elf": "target/baseline/loongarch64-unknown-none/release/alphaos-kernel",
+        "elf_sha256": "82340761d47878bac2db5cdc3646e00868682eb174ecb3eeccf82bbd17f11e09",
+        "elf_entry_virtual": "0x9000000090000000",
+        "artifact": "kernel-la",
+        "artifact_sha256": "82340761d47878bac2db5cdc3646e00868682eb174ecb3eeccf82bbd17f11e09",
+        "artifact_bytes": 33789968,
+        "native_library": "vendor/lwext4_rust/c/lwext4/liblwext4-loongarch64.a",
+        "native_library_sha256": "ae3ceed1d072f56d1c4d46dcdef70b96b6ac0209a3dd1cc60a25ec118d1332af",
+        "native_library_mode": "upstream-precompiled",
+        "runtime_tested": false,
+        "evidence": "tests/results/20261026T130555.087831Z-build-loongarch64/result.json"
+      }
+    },
+    "source_inputs_unchanged": true
+  },
+  "postfix_clean_evidence": "tests/results/20261026T130128.758050Z-clean/result.json",
+  "postfix_clean": {
+    "status": "PASS",
+    "commands": [
+      {
+        "command": [
+          "make",
+          "prepare-baseline"
+        ],
+        "exit_code": 0,
+        "log": "prepare.log"
+      },
+      {
+        "command": [
+          "make",
+          "test"
+        ],
+        "exit_code": 0,
+        "log": "test.log"
+      }
+    ],
+    "source_file_count": 373,
+    "base_head": "d2f262b1610b0f77df785b8f3b8f23b562912049",
+    "source_manifest_sha256": "22f32487f48e93c7c8db983f359fd20bb39397a92abbe55675069a6a15f58826",
+    "git_exported": false,
+    "cargo_home_initially_empty": true,
+    "target_initially_absent": true,
+    "vendor_downloaded_in_clean_directory": false,
+    "dependency_mode": "offline-archive",
+    "native_library_mode": "upstream-precompiled",
+    "runtime_tested": false,
+    "archive_sha256": "86e0824c2275927f287747299f723283dad4a67e50742da67b4fd591c60a68ed",
+    "temporary_working_directory": "/tmp/alphaos-clean-fp25_p6t/alphaos",
+    "package_manifests_inside_clean_repository": 121,
+    "cargo_registry_cache_created": false,
+    "cargo_git_cache_created": false
+  },
+  "relocated_image": {
+    "status": "PASS",
+    "source_exported_without_git": true,
+    "old_vendor_or_target_copied": false,
+    "cargo_home_initially_empty": true,
+    "registry_cache_created": false,
+    "git_cache_created": false,
+    "image_sha256": "628644e96e56ca1e35e4e5d67c1f4e68d2af5adf2e133193b1cb215117158203",
+    "initproc": {
+      "riscv64": {
+        "target": "riscv64gc-unknown-none-elf",
+        "binary": "target/users/riscv64gc-unknown-none-elf/release/initproc",
+        "sha256": "c8ed16b16b2a064b3d98be346775dba70f005d31f7e47a1a49c8af08b8bcb610"
+      },
+      "loongarch64": {
+        "target": "loongarch64-unknown-none",
+        "binary": "target/users/loongarch64-unknown-none/release/initproc",
+        "sha256": "a19665870a54ab11d54fcd3de38dc2ca224f7b1aabbc9e776cc02c8e81ea5e2e"
+      }
+    },
+    "temporary_directory": "/tmp/alphaos-relocated-v2apzhd0/source",
+    "parent_unchanged": true
+  },
+  "runtime_lock_sha256": "29491fcdc4b5ebda645ab1c23209cf08c795ef29922229de14b63775eea26a6f",
+  "image_sha256": "628644e96e56ca1e35e4e5d67c1f4e68d2af5adf2e133193b1cb215117158203",
+  "native_rebuild_evidence": "tests/results/20261026T130038.064004Z-native/result.json",
+  "native_rebuild": {
+    "status": "GAP",
+    "architectures": [
+      {
+        "architecture": "riscv64",
+        "status": "GAP",
+        "command": [
+          "make",
+          "musl-generic",
+          "ARCH=riscv64"
+        ],
+        "exit_code": 2,
+        "bundled_libraries_removed": true,
+        "compiler": null,
+        "library_sha256": null,
+        "log": "riscv64.log"
+      },
+      {
+        "architecture": "loongarch64",
+        "status": "GAP",
+        "command": [
+          "make",
+          "musl-generic",
+          "ARCH=loongarch64"
+        ],
+        "exit_code": 2,
+        "bundled_libraries_removed": true,
+        "compiler": null,
+        "library_sha256": null,
+        "log": "loongarch64.log"
+      }
+    ]
+  },
+  "limitations": [
+    "local single-core historical compatibility image only",
+    "precompiled lwext4 still used",
+    "regional contract and source licensing follow-ups remain open",
+    "not SMP, board, stress, persistent-data or full syscall acceptance"
+  ],
+  "follow_up_plan": "docs/known-issues.md"
+}

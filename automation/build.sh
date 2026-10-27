@@ -1,8 +1,33 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/env.sh"
-if [[ "$(rustc --version)" != "rustc 1.98.1 "* ]]; then
-  echo "Toolchain differs from verified rustc 1.98.1; review before building." >&2
-  exit 2
+arch="${1:-all}"
+if [[ "$arch" == all ]]; then
+  "$0" riscv64
+  "$0" loongarch64
+  exit
 fi
-cargo build --locked --offline --release --target riscv64gc-unknown-none-elf --bin kernel --features kernel
-cp target/riscv64gc-unknown-none-elf/release/kernel kernel-rv
+case "$arch" in
+  riscv64) target=riscv64gc-unknown-none-elf; output=kernel-rv ;;
+  loongarch64) target=loongarch64-unknown-none; output=kernel-la ;;
+  *) echo "usage: $0 [all|riscv64|loongarch64]" >&2; exit 2 ;;
+esac
+python3 automation/prepare_baseline.py
+python3 automation/prepare_native_tools.py
+# Pin target settings here; package build.rs chooses an immutable linker script.
+export RUSTFLAGS='-Cforce-frame-pointers=yes'
+if [[ "$arch" == loongarch64 ]]; then
+  export RUSTFLAGS="$RUSTFLAGS -Ctarget-feature=-lsx,-lasx"
+fi
+export CARGO_TARGET_DIR="$PROJECT_ROOT/target/baseline"
+export IP="${IP:-10.250.225.200}" GATEWAY="${GATEWAY:-10.250.0.1}"
+features=net
+if [[ "${ALPHAOS_SMP:-0}" == 1 ]]; then features=net,smp; fi
+cargo build --locked --offline --release --target "$target" -p alphaos-kernel --features "$features"
+elf="$CARGO_TARGET_DIR/$target/release/alphaos-kernel"
+if [[ "$arch" == riscv64 ]]; then
+  rust-objcopy --binary-architecture=riscv64 "$elf" --strip-all -O binary "$output.tmp"
+else
+  cp "$elf" "$output.tmp"
+fi
+mv "$output.tmp" "$output"
+python3 automation/record_build.py "$arch"

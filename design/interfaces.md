@@ -1,5 +1,7 @@
 # 接口约定
 
+> 原启动骨架的历史设计，保留供追踪；当前内核职责见 [架构](architecture.md)，本页不作为迁入后的功能状态。
+
 已实现：
 - mm::align_up(address, alignment) -> Option<usize>：仅接受非零二次幂；溢出返回 None。
 - arch::riscv64::console_byte(u8)：早期串口输出，不分配内存。

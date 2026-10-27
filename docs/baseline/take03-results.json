@@ -1,0 +1,229 @@
+{
+  "task": "TAKE-03",
+  "scheduled_date": "2026-10-28",
+  "actual_date": "2026-10-26",
+  "timezone": "Asia/Shanghai",
+  "status": "PASS_WITH_DOCUMENTED_GAPS",
+  "base_head": "d2f262b1610b0f77df785b8f3b8f23b562912049",
+  "new_commit": null,
+  "clean_build": {
+    "evidence": "tests/results/20261026T112313.511814Z-clean",
+    "status": "PASS",
+    "commands": [
+      {
+        "command": [
+          "make",
+          "prepare-baseline"
+        ],
+        "exit_code": 0,
+        "log": "prepare.log"
+      },
+      {
+        "command": [
+          "make",
+          "test"
+        ],
+        "exit_code": 0,
+        "log": "test.log"
+      }
+    ],
+    "source_file_count": 361,
+    "base_head": "d2f262b1610b0f77df785b8f3b8f23b562912049",
+    "source_manifest_sha256": "3c2938f229523ec54916b91713f4c1aa9ce3b2a0c5ad03cc4dea8cd56373062c",
+    "git_exported": false,
+    "cargo_home_initially_empty": true,
+    "target_initially_absent": true,
+    "vendor_downloaded_in_clean_directory": false,
+    "dependency_mode": "offline-archive",
+    "native_library_mode": "upstream-precompiled",
+    "runtime_tested": false,
+    "archive_sha256": "86e0824c2275927f287747299f723283dad4a67e50742da67b4fd591c60a68ed",
+    "temporary_working_directory": "/tmp/alphaos-clean-jjmlqot2/alphaos",
+    "package_manifests_inside_clean_repository": 121,
+    "cargo_registry_cache_created": false,
+    "cargo_git_cache_created": false,
+    "artifacts": {
+      "riscv64": {
+        "status": "PASS",
+        "suite": "kernel-release-build-v1",
+        "architecture": "riscv64",
+        "target": "riscv64gc-unknown-none-elf",
+        "features": [
+          "net"
+        ],
+        "autotest": false,
+        "rustc": "rustc 1.86.0-nightly (6067b3631 2025-01-17)",
+        "cargo": "cargo 1.86.0-nightly (088d49608 2025-01-10)",
+        "base_head": null,
+        "worktree_dirty": null,
+        "source_sha256": "0e4043ca0460ed274776d030554422a84fdcc30c54b0035649c142562e44bdb3",
+        "rustflags": "-Cforce-frame-pointers=yes",
+        "ip": "10.250.225.200",
+        "gateway": "10.250.0.1",
+        "elf": "target/baseline/riscv64gc-unknown-none-elf/release/alphaos-kernel",
+        "elf_sha256": "fb4c89c29140916bf67295bf431e9d0dcc4e0be6748a741ceb39e232967a0a67",
+        "elf_entry_virtual": "0xffffffc080200000",
+        "artifact": "kernel-rv",
+        "artifact_sha256": "995484eb29f3f916f08cd7321ccd578b5e8d37778bcd2fe2d40c11709ed35219",
+        "artifact_bytes": 3952664,
+        "native_library": "vendor/lwext4_rust/c/lwext4/liblwext4-riscv64.a",
+        "native_library_sha256": "8cdeceddf03ece3717938ce34e4bdb4e54ed1916a2ea9c3fc54fa91f00ff269b",
+        "native_library_mode": "upstream-precompiled",
+        "runtime_tested": false
+      },
+      "loongarch64": {
+        "status": "PASS",
+        "suite": "kernel-release-build-v1",
+        "architecture": "loongarch64",
+        "target": "loongarch64-unknown-none",
+        "features": [
+          "net"
+        ],
+        "autotest": false,
+        "rustc": "rustc 1.86.0-nightly (6067b3631 2025-01-17)",
+        "cargo": "cargo 1.86.0-nightly (088d49608 2025-01-10)",
+        "base_head": null,
+        "worktree_dirty": null,
+        "source_sha256": "0e4043ca0460ed274776d030554422a84fdcc30c54b0035649c142562e44bdb3",
+        "rustflags": "-Cforce-frame-pointers=yes -Ctarget-feature=-lsx,-lasx",
+        "ip": "10.250.225.200",
+        "gateway": "10.250.0.1",
+        "elf": "target/baseline/loongarch64-unknown-none/release/alphaos-kernel",
+        "elf_sha256": "fb45c935ab4ad5698d2fd9be30098f39741f582b5a576f6bec6546f02fb152b1",
+        "elf_entry_virtual": "0x9000000080000000",
+        "artifact": "kernel-la",
+        "artifact_sha256": "fb45c935ab4ad5698d2fd9be30098f39741f582b5a576f6bec6546f02fb152b1",
+        "artifact_bytes": 33783464,
+        "native_library": "vendor/lwext4_rust/c/lwext4/liblwext4-loongarch64.a",
+        "native_library_sha256": "ae3ceed1d072f56d1c4d46dcdef70b96b6ac0209a3dd1cc60a25ec118d1332af",
+        "native_library_mode": "upstream-precompiled",
+        "runtime_tested": false
+      }
+    }
+  },
+  "native_rebuild": {
+    "evidence": "tests/results/20261026T112029.022299Z-native",
+    "status": "GAP",
+    "architectures": [
+      {
+        "architecture": "riscv64",
+        "status": "GAP",
+        "command": [
+          "make",
+          "musl-generic",
+          "ARCH=riscv64"
+        ],
+        "exit_code": 2,
+        "bundled_libraries_removed": true,
+        "compiler": null,
+        "library_sha256": null,
+        "log": "riscv64.log"
+      },
+      {
+        "architecture": "loongarch64",
+        "status": "GAP",
+        "command": [
+          "make",
+          "musl-generic",
+          "ARCH=loongarch64"
+        ],
+        "exit_code": 2,
+        "bundled_libraries_removed": true,
+        "compiler": null,
+        "library_sha256": null,
+        "log": "loongarch64.log"
+      }
+    ]
+  },
+  "runtime_preflight": {
+    "evidence": "tests/results/20261026T112342.455388Z-runtime-preflight",
+    "status": "PASS",
+    "profiles": [
+      {
+        "architecture": "riscv64",
+        "status": "CONFIG_ACCEPTED",
+        "command": [
+          "/usr/bin/qemu-system-riscv64",
+          "-machine",
+          "virt",
+          "-m",
+          "1G",
+          "-smp",
+          "1",
+          "-nographic",
+          "-monitor",
+          "none",
+          "-no-reboot",
+          "-snapshot",
+          "-bios",
+          "/home/yihan/workspace/kernel-contest/ours/alphaos/.cache/runtime/fw_dynamic.bin",
+          "-kernel",
+          "/home/yihan/workspace/kernel-contest/ours/alphaos/kernel-rv",
+          "-drive",
+          "file=/home/yihan/workspace/kernel-contest/ours/alphaos/.cache/runtime/chronix-historical.img,if=none,format=raw,id=x0",
+          "-drive",
+          "file=/home/yihan/workspace/kernel-contest/ours/alphaos/.cache/runtime/chronix-historical.img,if=none,format=raw,id=x1",
+          "-netdev",
+          "user,id=net0",
+          "-device",
+          "virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0",
+          "-device",
+          "virtio-blk-device,drive=x1,bus=virtio-mmio-bus.1",
+          "-device",
+          "virtio-net-device,bus=virtio-mmio-bus.2,netdev=net0",
+          "-S"
+        ],
+        "exit_code_after_termination": 0,
+        "guest_cpu_paused": true,
+        "runtime_tested": false
+      },
+      {
+        "architecture": "loongarch64",
+        "status": "CONFIG_ACCEPTED",
+        "command": [
+          "/usr/bin/qemu-system-loongarch64",
+          "-machine",
+          "virt",
+          "-m",
+          "1G",
+          "-smp",
+          "1",
+          "-nographic",
+          "-monitor",
+          "none",
+          "-no-reboot",
+          "-snapshot",
+          "-kernel",
+          "/home/yihan/workspace/kernel-contest/ours/alphaos/kernel-la",
+          "-drive",
+          "file=/home/yihan/workspace/kernel-contest/ours/alphaos/.cache/runtime/chronix-historical.img,if=none,format=raw,id=x0",
+          "-drive",
+          "file=/home/yihan/workspace/kernel-contest/ours/alphaos/.cache/runtime/chronix-historical.img,if=none,format=raw,id=x1",
+          "-netdev",
+          "user,id=net0",
+          "-device",
+          "virtio-blk-pci,drive=x0",
+          "-device",
+          "virtio-blk-pci,drive=x1",
+          "-device",
+          "virtio-net-pci,netdev=net0",
+          "-S"
+        ],
+        "exit_code_after_termination": 0,
+        "guest_cpu_paused": true,
+        "runtime_tested": false
+      }
+    ]
+  },
+  "initial_network_failure": "tests/results/20261026T112005.237853Z-clean/prepare.log",
+  "initial_la_profile_failure": "tests/results/20261026T112250.785590Z-runtime-preflight/loongarch64.log",
+  "checks": {
+    "make test": 0,
+    "make check": 0,
+    "make check-runtime": 0,
+    "git diff --check": 0,
+    "corrupt_image_rejected": true
+  },
+  "runtime_lock_sha256": "6c6f972e1d62f412650a29ae50b7a962c35d76b34c421119dc571617734b7940",
+  "runtime_tested": false
+}

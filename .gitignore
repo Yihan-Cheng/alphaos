@@ -10,3 +10,14 @@
 __pycache__/
 *.pyc
 *.img
+
+/vendor/
+/.cache/
+/os/target/
+/hal/target/
+/user/target/
+
+/config/regional-evaluation.local.json
+
+# Upstream auxiliary prebuilt program; excluded from source baseline.
+/attach/riscv/sqlite3
