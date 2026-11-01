@@ -1,0 +1,141 @@
+{
+  "task": "S3-04",
+  "planned_date": "2026-10-30",
+  "actual_date": "2026-10-28",
+  "task_status": "COMPLETED_PROPOSED_PENDING_USER",
+  "decision_record": "docs/04-technical-decisions.md#d03-01--文件同步与映射脏状态机制",
+  "decision_status": "Proposed",
+  "selected_option": null,
+  "recommendation": "B",
+  "user_confirmation": null,
+  "comparison_baseline": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+  "scope": "One isolated counterfactual + bounded state model + three designs; not a production implementation or performance comparison",
+  "prototype": {
+    "evidence": "tests/results/20261028T004320.666393Z-stage3-design/result.json",
+    "sha256": "8eee5e86979a368806434465d6cf430e2d287f1a74ec055a3f7f80c7b269655d",
+    "main_protected_core_artifacts_unchanged": true,
+    "protected_files": [
+      "kernel-rv",
+      "kernel-la",
+      "os/src/fs/ext4/inode.rs",
+      "os/src/mm/vm/uvm.rs",
+      "hal/src/component/pagetable/riscv64.rs",
+      "hal/src/component/pagetable/loongarch64.rs",
+      "tests/runtime.lock.json",
+      ".cache/runtime/alphaos-smoke.img"
+    ],
+    "sandbox_core_modified": true,
+    "core_diff": "One Ext4Inode::sync guard replaced by diagnostic writeback log; no patch merged",
+    "samples": 6,
+    "qemu_sessions": 12,
+    "repeats_per_configuration": 1,
+    "performance_valid": false,
+    "software_clean_flush_records": {
+      "riscv64": 48,
+      "loongarch64": 48
+    },
+    "nested_benchmark_metadata_note": "Inner core_kernel_modified=false describes the benchmark runner itself; sandbox kernel was deliberately patched before building. Outer patch.diff/source export and this record define the counterfactual scope."
+  },
+  "model": {
+    "evidence": "tests/results/20261028T004500.398481Z-writeback-model/result.json",
+    "sha256": "bd5ffc7037718e2d6c9e4114c28e594d72a8fa3898562e9b53d6940c7f8c9ffa",
+    "check_count": 13,
+    "expected_counterexamples": 4,
+    "assumptions": [
+      "Writes are modeled as atomic value+notification events",
+      "B snapshot is stable only after all writable aliases/TLBs and kernel writers are synchronized",
+      "Only one-page epochs; no real permission, TLB, memory-ordering, inode lifetime or truncate race is executed"
+    ],
+    "not_proven": [
+      "Kernel implementation correctness",
+      "SMP correctness",
+      "Hardware dirty collection/clearing",
+      "Actual selective-write performance",
+      "Snapshot stability or deadlock freedom"
+    ]
+  },
+  "additional_primary_sources": [
+    {
+      "url": "https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html",
+      "cache_name": "riscv-supervisor.html",
+      "sha256": "93fc79efebfae877eb85d51bd18faef2b1c6deca0483ed3a57b477221aae17d0",
+      "retrieved_date": "2026-10-28"
+    },
+    {
+      "url": "https://loongson.github.io/LoongArch-Documentation/LoongArch-Vol1-EN.html",
+      "cache_name": "loongarch-manual.html",
+      "sha256": "624b0c4046236c8ef45d37883019d1e7cc8728451666183a55c95717c851a42d",
+      "retrieved_date": "2026-10-28"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/torvalds/linux/adc218676eef25575469234709c2d87185ca223a/mm/rmap.c",
+      "cache_name": "linux-rmap.c",
+      "sha256": "bb68f1d268cb87090f31b221fa87ffbc8b7c5e79592de17821c286952b51016d",
+      "retrieved_date": "2026-10-28"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/torvalds/linux/adc218676eef25575469234709c2d87185ca223a/mm/page-writeback.c",
+      "cache_name": "linux-page-writeback.c",
+      "sha256": "4a831a83cfa5f9ab04f20ebc9ecc4a044c07124a2e706876f608d1e1e2eefb6d",
+      "retrieved_date": "2026-10-28"
+    }
+  ],
+  "source_review": {
+    "riscv_dirty_clear": "set_dirty(false) has no active clearing assignment",
+    "loongarch_modify_fault": "W-permitted PME updates PTE/TLB D without Page cache notification",
+    "rearm_warning": "LA software W and D/TLB are distinct; hardware revoke/clear must be validated per architecture"
+  },
+  "options": [
+    {
+      "id": "A",
+      "mechanism": "Conservative writeback of all cached pages within sync range",
+      "estimated_effective_workdays": [
+        2,
+        4
+      ],
+      "evidence": "Only local fsync prototype, not whole scheme implemented"
+    },
+    {
+      "id": "B",
+      "mechanism": "Software dirty generations + all-alias permission rearm and stable snapshot",
+      "estimated_effective_workdays": [
+        6,
+        10
+      ],
+      "evidence": "Bounded state model only, no complete kernel prototype"
+    },
+    {
+      "id": "C",
+      "mechanism": "Harvest software/Page and all-alias PTE dirty state with lifecycle/TLB protocol",
+      "estimated_effective_workdays": [
+        9,
+        14
+      ],
+      "evidence": "Source audit and alias model only; requires HAL foundation repairs"
+    }
+  ],
+  "production_fix_applied": false,
+  "performance_improvement_claimed": false,
+  "phase4_plan_created": false,
+  "offline_corroboration": {
+    "status": "PASS_AGREEMENT_NOT_PRODUCTION_FIX",
+    "evidence": "tests/results/20261028T004320.666393Z-stage3-design/sandbox/tests/results/20261028T004323.270194Z-stage3-benchmark/offline-audit-result.json",
+    "sha256": "656b1ab90a60f3f327524494838130dd7bfee6230f04f417ead3b827c7569b9e",
+    "samples": 6
+  },
+  "main_post_experiment_audit": {
+    "status": "PASS",
+    "evidence": "tests/results/20261028T005152.354559Z-stage3-inputs/result.json",
+    "sha256": "a7513706b0c5ca955f869af3c4ee042f9f648dba6c9312d07a792dd039c345c2"
+  },
+  "validation": {
+    "structure_links": "PASS",
+    "python_syntax": "PASS",
+    "diff_whitespace": "PASS",
+    "main_kernel_and_resources": "PASS",
+    "isolated_make_test": "PASS",
+    "six_diagnostic_scenarios": "PASS",
+    "bounded_model_checks": 13,
+    "performance_measured": false
+  }
+}

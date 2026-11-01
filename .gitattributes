@@ -1,0 +1,2 @@
+# Preserve the reviewed CSV bytes and its evidence SHA-256 across checkouts.
+docs/baseline/stage3-capabilities.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

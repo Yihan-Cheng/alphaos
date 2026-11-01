@@ -30,7 +30,7 @@ make license-check
 ```
 
 预期 NEEDS_REVIEW / 退出 2。result.json 保存精确依赖声明、源文件哈希和未闭合项；不是自动法律兼容性批准。
-审计说明见 docs/license-review.md；原始许可证和作者保留，不因扫描结果修改授权范围。
+审计说明见 THIRD_PARTY.md；原始许可证和作者保留，不因扫描结果修改授权范围。
 ''')
 result = {'status': 'NEEDS_REVIEW', 'packages': packages, 'evidence_files': files, 'confirmed': ['Pinned C extents/xattr source headers explicitly permit GPL v2 or any later version', 'Original notices preserved, source archive provenance recorded'], 'open': ['Rust wrapper Cargo manifest declares GPL-2.0 without an explicit later-version grant in inspected wrapper files; cannot assume GPL-2.0-or-later from a generic license appendix', 'c/ulibc.c labels musl-derived material; detailed attribution requires upstream clarification'], 'policy_reference': 'https://www.gnu.org/licenses/license-list.en.html#GPLv2'}
 (out / 'result.json').write_text(json.dumps(result, indent=2) + '\n')

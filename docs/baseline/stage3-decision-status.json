@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "decision_id": "D03-01",
+  "confirmed_date": "2026-10-29",
+  "timezone": "Asia/Shanghai",
+  "status": "Accepted",
+  "authority": "Explicit user decision in conversation, 2026-10-29",
+  "decision_record": "docs/04-technical-decisions.md#d03-01--文件同步与映射脏状态机制",
+  "plan": "docs/01-progress-and-plan.md",
+  "selected_option": "B_CONTROLLED",
+  "mechanism": [
+    "Unified software dirty state",
+    "Mapping write re-protection",
+    "Stable per-page snapshots",
+    "At most one in-flight writeback per cache page"
+  ],
+  "scope": {
+    "filesystem": "existing ext4",
+    "architectures": [
+      "riscv64",
+      "loongarch64"
+    ],
+    "cpus": 1,
+    "multiprocess_concurrency": true,
+    "async_concurrency": true,
+    "smp_certified": false
+  },
+  "implementation_status": "NOT_INTEGRATED",
+  "production_fix_applied": false,
+  "main_kernel_merge_status": "NOT_DONE",
+  "implementation_gates": [
+    {
+      "id": "G-B1",
+      "name": "Dual-architecture repeated write re-observation",
+      "status": "NOT_RUN"
+    },
+    {
+      "id": "G-B2",
+      "name": "All shared aliases including fork/new mappings and permission/unmap changes",
+      "status": "NOT_RUN"
+    },
+    {
+      "id": "G-B3",
+      "name": "Stable snapshot against buffered/mapped writes with truncate/lifetime coordination",
+      "status": "NOT_RUN"
+    }
+  ],
+  "full_integration_requires": "All three gates passed with actual architecture/kernel evidence",
+  "merge_requires": "Preconditions plus original and added dual-architecture regression passing",
+  "regression_status": "NOT_RUN_FOR_CONTROLLED_B",
+  "added_regression": [
+    "Overlapping fsync calls",
+    "Redirty during writeback",
+    "Sync enters with relevant in-flight writeback and no new dirty",
+    "Retry after failure"
+  ],
+  "added_performance_workloads": [
+    "Sparse modifications",
+    "Repeated sync without new modifications, idle and in-flight distinguished"
+  ],
+  "snapshot_budget": "v1: global 64 pages/256 KiB and 64 ops, per file 8; 4 global slots reserved for progress; actual allocation failure must roll back. Not measured production capacity.",
+  "option_A": "Independent correctness control or fallback after explicit reassessment/discussion; never silent switch; preserve shared range/error/lifetime/ordering guarantees",
+  "option_C": "NOT_PURSUED_THIS_ROUND",
+  "reassessment_triggers": [
+    "Prerequisite failure",
+    "Timebox exceeded",
+    "Measured gains insufficient to justify complexity"
+  ],
+  "not_promised": [
+    "Whole-file atomic snapshot",
+    "New power-loss recovery guarantee",
+    "Performance gain percentage"
+  ],
+  "remaining_decisions": [],
+  "historical_snapshots": [
+    {
+      "path": "docs/baseline/stage3-design-results.json",
+      "as_of": "2026-10-28",
+      "note": "Historical Proposed/null fields retained, not current selection"
+    },
+    {
+      "path": "docs/baseline/stage3-requirements-results.json",
+      "as_of": "2026-10-28",
+      "note": "Historical requirements draft and audit; current technical route is this decision"
+    }
+  ],
+  "validation_evidence": "tests/results/20261029T014023.724982Z-decision-record/result.json",
+  "documentation_check_status": "PASS",
+  "kernel_tests_rerun": false,
+  "performance_measured": false,
+  "committed_or_pushed": false,
+  "status_as_of": "2026-11-01",
+  "architecture_decision": {
+    "id": "D03-03",
+    "status": "Accepted",
+    "selected_option": "O2",
+    "confirmed_date": "2026-11-01",
+    "record": "docs/04-technical-decisions.md#d03-03--受控-b-的架构职责与所有权",
+    "constraints_record": "docs/04-technical-decisions.md#d03-03-完整决定与技术约束",
+    "details_index": "docs/baseline/stage3-evolution-results.json",
+    "detailed_protocol_complete": false
+  },
+  "future_memos": [
+    "Specific demo applications and extra numeric test budgets; not current user tasks"
+  ],
+  "latest_documentation_check": {
+    "date": "2026-11-01",
+    "evidence": "tests/results/20261101T064802.975534Z-r05-checkpoint-decision/result.json",
+    "scope": "Explicit prototype-first checkpoint decision and plan/index consistency only; no model or kernel tests rerun"
+  },
+  "backend_session_decision": {
+    "status": "Accepted",
+    "confirmed_date": "2026-11-01",
+    "selected_option": "SESSION_PINNING_AND_DEFERRED_RECLAMATION",
+    "record": "docs/04-technical-decisions.md#r05--后端会话与最终-unlink已决定",
+    "C_Rust_backend_regression_required": true,
+    "implemented": false
+  },
+  "current_pending_user_decisions": [],
+  "protocol_v1_delivered": true,
+  "detailed_protocol_complete": false,
+  "remaining_design_review": [
+    "S4-01 exact interfaces, fallible allocation and lock assertions",
+    "Actual dual-architecture prerequisite prototypes and C/Rust backend regression",
+    "Measured resource high-water marks and costs; v1 budgets can be calibrated by evidence"
+  ],
+  "timebox_decision": {
+    "status": "Accepted",
+    "confirmed_date": "2026-11-01",
+    "selected_option": "PROTOTYPE_CHECKPOINTS_FIRST_THEN_SET_FULL_DELIVERY",
+    "user_answer": "先按原日期检查原型，再决定完整交付日期",
+    "record": "docs/04-technical-decisions.md#r05--工期时间盒与后续检查点已决定",
+    "full_delivery_date": null,
+    "retained_checkpoint_dates_approved": true,
+    "illustrative_full_delivery_dates_approved": false,
+    "automatic_fallback_to_A": false
+  },
+  "future_decision_triggers": [
+    "At original prototype checkpoint, use actual evidence/blockers/remaining work and available time to jointly set full delivery dates",
+    "If major technical deviation or prerequisite failure requires reassessment, notify in conversation with a concrete record"
+  ],
+  "handoff_release": {
+    "as_of": "2026-11-01",
+    "entrypoint": "docs/stage-records/README.md#第四阶段新对话交接",
+    "next_task": {
+      "id": "S4-01",
+      "status": "NOT_STARTED"
+    },
+    "verification_evidence": "tests/results/20261101T065757.901512Z-stage123-handoff-release/result.json",
+    "publication_receipt_source": "Git history and origin/main; raw publication-receipt.json is written only after successful push"
+  },
+  "publication_flags_scope_note": "committed_or_pushed records the original validation-time fact, not current Git publication state; verify origin/main."
+}

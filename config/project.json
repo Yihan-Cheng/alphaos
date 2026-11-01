@@ -19,5 +19,5 @@
     "riscv64": "QEMU single-core user-mode smoke 3/3",
     "loongarch64": "QEMU single-core user-mode smoke 3/3"
   },
-  "license_review": "docs/license-review.md"
+  "license_review": "THIRD_PARTY.md"
 }

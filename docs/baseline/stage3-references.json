@@ -1,0 +1,101 @@
+{
+  "as_of": "2026-10-27",
+  "task": "S3-03",
+  "sources": [
+    {
+      "project": "Chronix",
+      "repository": "https://github.com/THRAI/chronix",
+      "revision": "413b2c0f774c3e88f426ae7a1024cabcdc1a821c",
+      "files": [
+        {
+          "path": "os/src/mm/vm/uvm.rs",
+          "sha256": "1afae87ea7c4a3ae0984dab5bcce0ed3b1516667a184e99cf3f20e577e81df84",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/mm/vm/uvm.rs"
+        },
+        {
+          "path": "os/src/fs/page/cache.rs",
+          "sha256": "fd00c1a5db337aae0d5655183ca063d742194c0e06f05d24670ee1e2efb04fd6",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/fs/page/cache.rs"
+        },
+        {
+          "path": "os/src/syscall/mod.rs",
+          "sha256": "9ab47ad21ad5f703effc6c98da7061e10329f56902e7986515e44045763d1885",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/syscall/mod.rs"
+        }
+      ],
+      "code_imported_in_S3_03": false,
+      "license_note": "仅机制研究，未迁入代码；后续复用须逐文件核对许可和保留原声明",
+      "mechanism": "Per-inode PageCache plus independent Page dirty and PTE state; current AlphaOS inherits the overall model.",
+      "adaptation": "Use as provenance/control, not an alternative claimed to fix the inherited gap.",
+      "limitations": "Sync/msync dispatch is placeholder in pinned upstream; mmap dirty propagation is not certified by upstream results."
+    },
+    {
+      "project": "StarryX",
+      "repository": "https://github.com/2zuqisong/StarryX",
+      "revision": "3a3971c9047fbcea4ecbf75b22206e5bfbd971ec",
+      "files": [
+        {
+          "path": "xmodules/xcache/src/lib.rs",
+          "sha256": "7f87ef6e0630e0c5b5419610e9625cb7e23a90b5fa579cba150dedcce6d6a8d9",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xcache/src/lib.rs"
+        },
+        {
+          "path": "xcore/src/mm/page_cache.rs",
+          "sha256": "960a4cb742be1d44f30a210d000f038dee2c0fa7b0c3c56c006714d07800c25f",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xcore/src/mm/page_cache.rs"
+        },
+        {
+          "path": "xapi/src/mm/mmap.rs",
+          "sha256": "bea562d48bba934e06974819b683c69e3098920eb0915212ac00333f9f33a284",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xapi/src/mm/mmap.rs"
+        }
+      ],
+      "code_imported_in_S3_03": false,
+      "license_note": "仅机制研究，未迁入代码；后续复用须逐文件核对许可和保留原声明",
+      "mechanism": "PageState UpToDate/Dirty/ToWrite/WriteBack, sync_range selects dirty pages; inode cache manager delegates sync.",
+      "adaptation": "Useful separation of cache host operations, writeback state and range entry points; AlphaOS would need its own inode/frame/error adapters.",
+      "limitations": "Pinned sys_msync remains placeholder; this is not a ready complete msync solution. Lock duration, mapped writes, short I/O/error handling require separate review."
+    },
+    {
+      "project": "RocketOS-mirror",
+      "repository": "https://github.com/li041/RocketOS-mirror",
+      "revision": "1361ad0fd865bbfaf46adeefa000e8412413288c",
+      "files": [
+        {
+          "path": "os/src/syscall/fs.rs",
+          "sha256": "61098a7f12bc40698fc743d2fb74b6c4d5c8155387986b0638f7bce8ceae0d7b",
+          "url": "https://github.com/li041/RocketOS-mirror/blob/1361ad0fd865bbfaf46adeefa000e8412413288c/os/src/syscall/fs.rs"
+        }
+      ],
+      "code_imported_in_S3_03": false,
+      "license_note": "仅机制研究，未迁入代码；后续复用须逐文件核对许可和保留原声明",
+      "mechanism": "msync checks alignment/flags, traverses overlapping file-backed VM areas and invokes per-page synchronization.",
+      "adaptation": "Reference for address-range-to-file-page traversal and boundary/error tests, not a drop-in VFS replacement.",
+      "limitations": "Pinned invalidate path explicitly leaves backend page cache cleanup TODO; no claim of full Linux semantics or reproduced performance."
+    },
+    {
+      "project": "Linux",
+      "repository": "https://github.com/torvalds/linux",
+      "version": "v6.12",
+      "revision": "adc218676eef25575469234709c2d87185ca223a",
+      "files": [
+        {
+          "path": "mm/msync.c",
+          "sha256": "f9130e4357f1a7d05f342c2cda3b61efbb1c85367558a62189a4299b6a523c62",
+          "url": "https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/mm/msync.c"
+        },
+        {
+          "path": "Documentation/filesystems/vfs.rst",
+          "sha256": "1a4858ddafcd4db968f2653dbeaf4ad8994c0305f94175269ba25aa905c8cebe",
+          "url": "https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/Documentation/filesystems/vfs.rst"
+        }
+      ],
+      "code_imported_in_S3_03": false,
+      "license_note": "只研究 msync/VFS，不迁入代码；复用前逐文件核对",
+      "mechanism": "MS_SYNC on shared file mappings reaches vfs_fsync_range; VFS documents separate dirty/writeback states and writeback error propagation.",
+      "adaptation": "Reference invariants: detect mapped writes, translate VMA offsets, separate writeback completion and error reporting.",
+      "limitations": "folio/address_space/xarray and mature concurrent writeback are a different integration scale; no direct subsystem port or performance claim."
+    }
+  ],
+  "scope": "Mechanism review only, not chosen design or reproduced author performance"
+}

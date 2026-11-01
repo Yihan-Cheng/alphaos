@@ -4,7 +4,7 @@
 
 ## 当前设计
 
-使用 Rust 构建独立内核骨架，当前 RISC-V64 单核。硬件入口在 src/arch，通用算法在可宿主测试的库中；[架构](../../../design/architecture.md)、[接口](../../../design/interfaces.md)、[算法](../../../design/algorithms.md)、[数据结构](../../../design/data-structures.md) 分别维护具体设计。
+使用 Rust 构建独立内核骨架，当前 RISC-V64 单核。硬件入口在 src/arch，通用算法在可宿主测试的库中；[架构](../process/design/architecture.md)、[接口](../process/design/interfaces.md)、[算法](../process/design/algorithms.md)、[数据结构](../process/design/data-structures.md) 分别维护具体设计。
 
 已实现启动栈、BSS 清零、串口、页对齐算法、自检和 SBI 关机。页分配器、页表切换、异常处理、调度、用户态、文件系统、系统调用、LoongArch 均未实现。名称和构建接口准备不代表这些功能已经存在。
 

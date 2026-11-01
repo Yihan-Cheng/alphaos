@@ -1,0 +1,89 @@
+{
+  "task": "S3-03",
+  "research_problem": "File read/write, shared mapping and fsync consistency",
+  "user_confirmed_scope_date": "2026-10-27",
+  "technical_solution": "NOT_SELECTED",
+  "comparison_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+  "kernel_changes": false,
+  "guest_source": "tests/research/file_consistency.c",
+  "runner": "automation/stage3_benchmark.py",
+  "command": "python3 automation/stage3_benchmark.py --runs 5",
+  "configuration": {
+    "architectures": [
+      "riscv64",
+      "loongarch64"
+    ],
+    "cpus": 1,
+    "memory": "1G",
+    "qemu": "Pinned per tests/runtime.lock.json",
+    "build_features": [
+      "net"
+    ],
+    "file_bytes": 8197,
+    "page_offsets": [
+      0,
+      4096,
+      8196
+    ],
+    "iterations_per_writer": 16,
+    "independent_samples_per_arch_workload": 5,
+    "qemu_processes_per_sample": 2,
+    "disk_mode": "owned writable copies under tests/results; canonical base never modified",
+    "seed": "Offline 8197 bytes of 0x41, so setup does not create software-dirty pages",
+    "cache_state": "guest full-file read prewarm; shared-read-first also touches mappings before timing; first mapped stores in write-first include faults; host caches not dropped",
+    "clock": "guest CLOCK_MONOTONIC, batch nanoseconds",
+    "timer_includes": [
+      "16 write/mutate + fsync iterations",
+      "buffered byte-pattern generation and lseek",
+      "kernel logging and QEMU scheduling within measured interval"
+    ],
+    "timer_excludes": [
+      "build/image preparation",
+      "QEMU boot",
+      "seed warmup",
+      "post-batch content checks",
+      "fresh-VM persistence verification"
+    ]
+  },
+  "workloads": [
+    {
+      "id": "buffered",
+      "timed_write_bytes_per_iteration": 8197,
+      "operations": "lseek + write full deterministic file + fsync",
+      "correctness": "in-process exact content; independent next-QEMU exact byte/size check"
+    },
+    {
+      "id": "shared-write-first",
+      "timed_write_bytes_per_iteration": 3,
+      "operations": "MAP_SHARED first accessed by direct stores on 3 pages; fsync each iteration",
+      "correctness": "in-process exact content; next-QEMU exact full file check"
+    },
+    {
+      "id": "shared-read-first",
+      "timed_write_bytes_per_iteration": 3,
+      "operations": "MAP_SHARED read faults first, then stores on same 3 pages; fsync each iteration",
+      "correctness": "same as write-first; specifically tests dirty-propagation hypothesis"
+    }
+  ],
+  "reporting": {
+    "validity_gate": "Whole configuration must pass writer and fresh-VM checks; failures retained as diagnostics, not fast performance",
+    "statistics": "For >=5 fully correct independent samples report median/min/max batch-average microseconds per iteration and relative range; retain raw ns",
+    "forbidden_claims": [
+      "No cross-workload speed ratio (different bytes, fault/warmup work)",
+      "No p99 from five averages",
+      "No host-cache-cold or power-loss guarantee",
+      "No improvement versus baseline (only baseline measured)",
+      "No source-level mechanism choice implied"
+    ]
+  },
+  "research_sources": "docs/baseline/stage3-references.json",
+  "result_index": "docs/baseline/stage3-results.json",
+  "planned_date": "2026-10-29",
+  "actual_date": "2026-10-27",
+  "environment_description": {
+    "host_os": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+    "python": "3.12.3",
+    "host_machine": "x86_64",
+    "host_scheduling_control": "No CPU pinning or host-cache drop; report variation and no cross-machine absolute comparison"
+  }
+}

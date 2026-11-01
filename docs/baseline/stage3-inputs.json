@@ -1,0 +1,27 @@
+{
+  "task": "S3-01",
+  "date": "2026-10-27",
+  "status": "PASS_LOCAL_INPUT_AUDIT",
+  "alphaos_comparison_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+  "upstream_comparison_commit": "413b2c0f774c3e88f426ae7a1024cabcdc1a821c",
+  "evidence": "tests/results/20261027T015323.933964Z-stage3-inputs/result.json",
+  "runtime_retested": false,
+  "performance_measured": false,
+  "core_design_decision": "NOT_SELECTED",
+  "evidence_sha256": "cefd084cc6721045e6a876c923fd16f100c987663a5467e693be18bf5430ddd8",
+  "source_manifest_sha256": "5db242d0c2d4d1bd5655b997b39db61f234c5b968733eab1d47259ce455d8ff7",
+  "kernel_and_guest_input_differences": [],
+  "provenance_counts": {
+    "unchanged_since_import": 262,
+    "changed_since_import": 17,
+    "excluded_or_removed": 5
+  },
+  "locks": {
+    "tests/runtime.lock.json": "dbf7c784aabae89f59ff65c35fd2065b5ae7f01f07e8d35b59f435c79423f678",
+    "config/native-toolchains.lock.json": "62624ace62db0d8c5ac21918ddabaec2d7a0b71a4fd4f1fbc329c2c1a778bc9c",
+    "docs/baseline/chronix-source-lock.json": "eb1181b28a6a2ddea4983c8565e1e96fbf6104adc4eb6e9c7b262130da7689bc",
+    "docs/baseline/lwext4-source-lock.json": "c6cc5d7e793e1231cac78a9d54f216234dd72de19ecf9f25cfa34ee44d4d0331"
+  },
+  "artifact_checks_passed": true,
+  "historical_evidence_reused": true
+}

@@ -1,0 +1,90 @@
+{
+  "task": "S3-R01",
+  "planned_date": "2026-10-29",
+  "actual_date": "2026-10-28",
+  "timezone": "Asia/Shanghai",
+  "task_status": "COMPLETE_RESEARCH_AND_DRAFT_PENDING_SCOPE_CONFIRMATION",
+  "comparison_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+  "worktree": "Existing uncommitted research/document reorganization preserved; not a clean checkout",
+  "scope": "Requirements and acceptance baseline; source/input/historical evidence audit; no new kernel implementation",
+  "deliverables": {
+    "requirements_priorities_acceptance": "docs/01-progress-and-plan.md#s3-r01--目标优先级与验收基线",
+    "source_analysis_and_architecture_constraints": "docs/03-architecture-and-research.md#s3-r01--需求依据与双架构约束",
+    "stage_record": "docs/stage-records/S03-进展记录-基准与设计研究.md"
+  },
+  "execution_readme": "tests/results/20261028T010908.793318Z-stage3-requirements/README.md",
+  "input_audit": {
+    "evidence": "tests/results/20261028T010415.106157Z-stage3-inputs/result.json",
+    "exit_code": 0,
+    "sha256": "a7513706b0c5ca955f869af3c4ee042f9f648dba6c9312d07a792dd039c345c2"
+  },
+  "capability_audit": {
+    "evidence": "tests/results/20261028T010415.114800Z-capabilities/result.json",
+    "exit_code": 0,
+    "sha256": "8a5fc3278d7c45cdb9ac7169a015db1b6b4850b8657f662f84ad86fad0db4ac5"
+  },
+  "historical_evidence_audit": {
+    "evidence": "tests/results/20261028T010908.793318Z-stage3-requirements/evidence-audit.json",
+    "sha256": "fb22c13a5017b0bbb2b3bd706cd2d2f247a16548df9b1113d5676d3fd8ec84a8",
+    "command": "python3 tests/results/20261028T010908.793318Z-stage3-requirements/audit_evidence.py",
+    "exit_code": 0,
+    "checked_records": 136,
+    "scope": "Hashes and bounded evidence statuses, not re-execution or proof of untested contracts"
+  },
+  "preserved_evidence_boundaries": {
+    "matrix": "Original S3-02 snapshot unchanged, not 60 independent syscall tests",
+    "benchmark": "30 samples: 20 PASS, 10 FAIL; both read-first configurations remain 0/5 in production",
+    "prototype": "6/6 isolated diagnostic scenarios only; no production fix",
+    "model": "13 bounded checks only, no real TLB/snapshot/SMP proof",
+    "smp": "RV 3/3, LA 2/3 historically; not stable",
+    "official": "NOT_RUN",
+    "licenses": "NEEDS_REVIEW"
+  },
+  "runtime_retested": false,
+  "make_test_rerun": false,
+  "performance_measured": false,
+  "core_implementation_changed": false,
+  "core_design_selected": false,
+  "production_fix_applied": false,
+  "submitted_or_pushed": false,
+  "next_task": "S3-R02 reference architecture research using the R01 requirement baseline",
+  "remaining_dependencies": [
+    "Regional runner/image/container/board contract",
+    "Cross-machine resources and reproduction",
+    "License review",
+    "Shared mapping persistence defect",
+    "SMP stability",
+    "Core architecture and mechanism decisions"
+  ],
+  "validation": {
+    "project_check": "PASS",
+    "whitespace_check": "PASS",
+    "commands": [
+      {
+        "command": [
+          "make",
+          "check"
+        ],
+        "exit_code": 0,
+        "log": "tests/results/20261028T010908.793318Z-stage3-requirements/final-project-check.log"
+      },
+      {
+        "command": [
+          "git",
+          "diff",
+          "--check"
+        ],
+        "exit_code": 0,
+        "log": "tests/results/20261028T010908.793318Z-stage3-requirements/final-whitespace-check.log"
+      }
+    ]
+  },
+  "result": "tests/results/20261028T010908.793318Z-stage3-requirements/result.json",
+  "requirements_scope_confirmation": {
+    "status": "PROPOSED_PENDING_USER_DISCUSSION",
+    "user_confirmation": null,
+    "decision_record": "docs/04-technical-decisions.md#d03-02--目标优先级与验收范围",
+    "clarified_date": "2026-10-28",
+    "note": "Research/input audit complete does not mean user accepted added priorities, implementation exclusions, validation budgets or delivery gates. Original raw audit records unchanged."
+  }
+}

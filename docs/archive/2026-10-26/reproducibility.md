@@ -67,7 +67,7 @@ make check-native
 
 ## 实际执行与边界
 
-计划 2026-10-28；实际提前于 2026-10-26（Asia/Shanghai），Codex / main。基础 HEAD `d2f262b1610b0f77df785b8f3b8f23b562912049`，使用当前未提交工作树导出，未伪造新 commit。实际结果见 [交接](../../../collaboration/handoffs/2026-10-26-Codex-TAKE-03.md) 与 [阶段 1 缺口](stage1-gaps.md)。
+计划 2026-10-28；实际提前于 2026-10-26（Asia/Shanghai），Codex / main。基础 HEAD `d2f262b1610b0f77df785b8f3b8f23b562912049`，使用当前未提交工作树导出，未伪造新 commit。实际结果见 [交接](../process/collaboration/handoffs/2026-10-26-Codex-TAKE-03.md) 与 [阶段 1 缺口](stage1-gaps.md)。
 
 干净重建仅复制 Git 跟踪文件及非忽略未跟踪文件，不复制 `.git`、vendor、target、Cargo 缓存、旧内核或历史日志。离线模式单独将已核验 archive 放进新目录；新 CARGO_HOME 为空。允许复用安装好的固定 Rustup 工具链和 PATH 工具，不宣称从全新操作系统或容器安装成功。Cargo 编译使用 `--locked --offline`，默认仍链接锁定 vendor 中的预编译 lwext4 库。
 

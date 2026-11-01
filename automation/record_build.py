@@ -49,7 +49,7 @@ out = root / 'tests/results' / f'{stamp}-build-{arch}'
 out.mkdir(parents=True)
 (out / 'README.md').write_text(
     f'# 执行区域\n\n终端：Linux / WSL Bash。\n\n```bash\ncd {root}\nmake kernel-{"rv" if arch == "riscv64" else "la"}\n```\n\n'
-    f'预期：退出 0，输出 PASS: {arch} {name}。依赖和固定工具链见 docs/development.md。\n'
+    f'预期：退出 0，输出 PASS: {arch} {name}。依赖和固定工具链见 docs/02-build-and-test.md。\n'
     f'本机原生库从第三方固定 C 源码构建；交叉编译器归档与哈希见 config/native-toolchains.lock.json。\n'
     f'产物：{root / name}；本目录 result.json 为本次构建记录。未执行用户态测试。\n')
 (out / 'result.json').write_text(json.dumps(result, indent=2) + '\n')

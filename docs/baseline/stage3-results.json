@@ -1,0 +1,131 @@
+{
+  "task": "S3-03",
+  "planned_date": "2026-10-29",
+  "actual_date": "2026-10-27",
+  "task_status": "COMPLETE_RESEARCH_AND_BASELINE_MEASUREMENT",
+  "research_scope_confirmed": true,
+  "core_mechanism_selected": false,
+  "comparison_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+  "kernel_and_locked_probe_diff": [],
+  "benchmark_plan": "docs/baseline/stage3-benchmark-plan.json",
+  "reference_sources": "docs/baseline/stage3-references.json",
+  "raw_result": "tests/results/20261027T090602.434250Z-stage3-benchmark/result.json",
+  "raw_result_sha256": "1be4820e8601e225a5b1329729cce56c6e62e5e01c0f0e958b090fea7d0ff9e1",
+  "configuration": "tests/results/20261027T090602.434250Z-stage3-benchmark/configuration.json",
+  "measurements": "tests/results/20261027T090602.434250Z-stage3-benchmark/measurements.csv",
+  "experiment_status": "PARTIAL",
+  "sample_count": 30,
+  "qemu_sessions": 60,
+  "statistics": [
+    {
+      "architecture": "riscv64",
+      "mode": "buffered",
+      "correct_samples": 5,
+      "total_samples": 5,
+      "performance_valid": true,
+      "unit": "microseconds per iteration (batch average)",
+      "median_us": 3347.95625,
+      "min_us": 3236.75,
+      "max_us": 6140.28125,
+      "relative_range": 0.8672548364393948
+    },
+    {
+      "architecture": "riscv64",
+      "mode": "shared-write-first",
+      "correct_samples": 5,
+      "total_samples": 5,
+      "performance_valid": true,
+      "unit": "microseconds per iteration (batch average)",
+      "median_us": 3384.4875,
+      "min_us": 3309.30625,
+      "max_us": 5213.5,
+      "relative_range": 0.562623957098379
+    },
+    {
+      "architecture": "riscv64",
+      "mode": "shared-read-first",
+      "correct_samples": 0,
+      "total_samples": 5,
+      "performance_valid": false,
+      "unit": "microseconds per iteration (batch average)",
+      "median_us": null,
+      "min_us": null,
+      "max_us": null,
+      "relative_range": null
+    },
+    {
+      "architecture": "loongarch64",
+      "mode": "buffered",
+      "correct_samples": 5,
+      "total_samples": 5,
+      "performance_valid": true,
+      "unit": "microseconds per iteration (batch average)",
+      "median_us": 4765.40625,
+      "min_us": 3360.8325,
+      "max_us": 5374.679375,
+      "relative_range": 0.4225971028178342
+    },
+    {
+      "architecture": "loongarch64",
+      "mode": "shared-write-first",
+      "correct_samples": 5,
+      "total_samples": 5,
+      "performance_valid": true,
+      "unit": "microseconds per iteration (batch average)",
+      "median_us": 3346.621875,
+      "min_us": 2758.2825,
+      "max_us": 5762.495,
+      "relative_range": 0.8976850723537448
+    },
+    {
+      "architecture": "loongarch64",
+      "mode": "shared-read-first",
+      "correct_samples": 0,
+      "total_samples": 5,
+      "performance_valid": false,
+      "unit": "microseconds per iteration (batch average)",
+      "median_us": null,
+      "min_us": null,
+      "max_us": null,
+      "relative_range": null
+    }
+  ],
+  "performance_valid_definition": "Passed content/persistence and >=5 sample gates only; does not certify low noise or a performance improvement",
+  "timing_quality": "Exploratory noisy baseline; relative range about 42%-90%, not sufficient for optimization ranking",
+  "base_image_unchanged": true,
+  "pilot": {
+    "evidence": "tests/results/20261027T090353.925047Z-stage3-benchmark/result.json",
+    "runs_per_configuration": 1,
+    "diagnostic_only": true
+  },
+  "observed_failure": "Both architectures shared-read-first writers return fsync success and read cache-visible expected data; every fresh reader sees old byte 65 instead of 112 at offset 0.",
+  "root_cause_claim": "Behavior reproduced; source dirty-propagation hypothesis supported, unique root cause not yet instrumented/proven",
+  "not_covered": [
+    "msync valid semantics (known source stub, not timed as performance)",
+    "power loss",
+    "concurrent writers/SMP",
+    "full syscall coverage",
+    "performance improvement versus an implementation change"
+  ],
+  "S3_02_matrix": "Historical S3-02 snapshot retained unchanged; new S3-03 evidence is in this index and section 03.",
+  "offline_corroboration": {
+    "status": "PASS_AGREEMENT_NOT_KERNEL_PASS",
+    "evidence": "tests/results/20261027T090602.434250Z-stage3-benchmark/offline-audit-result.json",
+    "sha256": "9c73ed581ba6148ce9c828b55fdc6c1a7bec7beff2cc84cf3cdd690348ac778e",
+    "sample_count": 30,
+    "read_first_failed_samples_with_original_seed_in_both_disks": 10
+  },
+  "next_checkpoint": "S3-04: compare 2-4 substantially different mechanisms for the confirmed file-consistency problem; implementation not authorized as a chosen design",
+  "post_experiment_input_audit": {
+    "status": "PASS",
+    "evidence": "tests/results/20261027T091926.800341Z-stage3-inputs/result.json",
+    "sha256": "8e4a24c179beb47f63d7c636b94a8fc78ca87863f38cf34aa5da99f9d9e6899e"
+  },
+  "validation": {
+    "all_writers_guest_exit_zero": true,
+    "all_qemu_sessions_exit_zero_after_controlled_quit": true,
+    "failed_readers_exact_mismatch_confirmed": 10,
+    "reference_file_hashes_verified": 9,
+    "post_experiment_input_audit": "PASS"
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "task": "S3-02",
+  "actual_date": "2026-10-27",
+  "planned_date": "2026-10-28",
+  "status": "COMPLETED_MATRIX_AND_PRIORITY_PROPOSAL",
+  "comparison_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+  "matrix": "docs/baseline/stage3-capabilities.csv",
+  "matrix_sha256": "4dcfeda76f09295dddc9ace82a96eff16311cc1bcb6bf4b6211bb0bff8c6bf4a",
+  "scoped_review_rows": 60,
+  "implementation_states": {
+    "COMPLETE": 0,
+    "PARTIAL": 30,
+    "STUB": 9,
+    "UNVERIFIED": 20,
+    "UNSUPPORTED": 1
+  },
+  "runtime_states_per_review_row": {
+    "riscv64": {
+      "PASS": 23,
+      "NOT_RUN": 37
+    },
+    "loongarch64": {
+      "PASS": 22,
+      "NOT_RUN": 37,
+      "FAIL": 1
+    }
+  },
+  "warning": "Rows reuse bounded tests; counts are not independent test totals or syscall completeness percentages. COMPLETE means reviewed full contract, and no broad interface is certified COMPLETE.",
+  "fresh_extended_validation": {
+    "status": "PASS",
+    "evidence": "tests/results/20261027T083548.982124Z-validation/result.json",
+    "architectures": [
+      "riscv64",
+      "loongarch64"
+    ],
+    "checks_per_architecture": 15,
+    "includes_make_test": true
+  },
+  "historical_persistence_and_smp": "Reused without rerun; source/guest inputs unchanged, individual evidence pinned by traceability result.",
+  "matrix_traceability": {
+    "status": "PASS",
+    "evidence": "tests/results/20261027T084500.599311Z-capabilities/result.json",
+    "sha256": "8a5fc3278d7c45cdb9ac7169a015db1b6b4850b8657f662f84ad86fad0db4ac5"
+  },
+  "negative_integrity_checks": {
+    "status": "PASS",
+    "evidence": "tests/results/20261027T084214.838705Z-capability-integrity/result.json",
+    "cases": [
+      "reject PASS without runtime evidence",
+      "reject changed source hash"
+    ]
+  },
+  "performance_measured": false,
+  "core_implementation_changed": false,
+  "priority_recommendation": "File read/write and shared mapping synchronization correctness; Proposed, not user accepted",
+  "core_design_decision": "NOT_SELECTED"
+}

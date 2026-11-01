@@ -89,7 +89,7 @@ vendor 自带 `liblwext4-riscv64.a` 和 `liblwext4-loongarch64.a`；本轮使用
 
 `make run ARCH=...` 使用两个显式传入的 raw 镜像（`ALPHAOS_TEST_DISK` / `ALPHAOS_DATA_DISK`）、单核、QEMU snapshot，不制盘或 sudo mount。镜像来源/哈希、LA 固件及运行参数尚需 TAKE-03 固定；本轮未启动新内核。`make smoke` 返回 NOT_RUN/2，防止误用原骨架自检标记；正式评测入口也仍为 NOT_RUN/2。
 
-本轮真实构建及验收结果见 [TAKE-02 交接](../../../collaboration/handoffs/2026-10-26-Codex-TAKE-02.md)。干净目录重建与启动验收按后续日程执行，不能继承参考仓库的历史构建或 BusyBox 结果。
+本轮真实构建及验收结果见 [TAKE-02 交接](../process/collaboration/handoffs/2026-10-26-Codex-TAKE-02.md)。干净目录重建与启动验收按后续日程执行，不能继承参考仓库的历史构建或 BusyBox 结果。
 
 ## 本轮验收结果
 

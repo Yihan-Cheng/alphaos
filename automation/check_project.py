@@ -9,8 +9,9 @@ from urllib.parse import unquote
 
 root = Path(__file__).resolve().parents[1]
 required = ['README.md', 'AGENTS.md', 'Makefile', 'Dockerfile', 'config/project.json',
-            'collaboration/README.md', 'collaboration/STATUS.md', 'collaboration/CONTEXT.md',
-            'collaboration/PLAN.md', 'collaboration/PROMPTS.md', 'docs/contest.md',
+            'docs/01-progress-and-plan.md', 'docs/02-build-and-test.md',
+            'docs/03-architecture-and-research.md', 'docs/04-technical-decisions.md',
+            'docs/05-contest-and-submission.md', 'THIRD_PARTY.md',
             'docs/sources/manifest.json', 'tests/resources.lock.json', 'tests/official/status.json']
 errors = [f'Missing {name}' for name in required if not (root / name).is_file()]
 for path in [root / 'config/project.json', root / 'tests/resources.lock.json',

@@ -1,0 +1,1503 @@
+{
+  "schema_version": 1,
+  "task": "S3-R02",
+  "as_of": "2026-10-29",
+  "scope": "Pinned source review only; not built or runtime-certified; no reference code imported into production",
+  "projects": [
+    {
+      "project": "Chronix",
+      "revision": "413b2c0f774c3e88f426ae7a1024cabcdc1a821c",
+      "repository": "https://github.com/THRAI/chronix",
+      "role": "primary control",
+      "license_note": "Root GPL v3 text; preserve per-file and dependency declarations",
+      "worktree_status_at_review": "",
+      "files": [
+        {
+          "path": "LICENSE",
+          "cache": ".cache/stage3-architecture/Chronix/LICENSE",
+          "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+          "git_blob": "f288702d2fa16d3cdf0035b15a9fcbc552cd88e7",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/LICENSE",
+          "raw_url": "https://raw.githubusercontent.com/THRAI/chronix/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/LICENSE",
+          "anchors": [
+            {
+              "needle": "GNU GENERAL PUBLIC LICENSE",
+              "line": 1
+            }
+          ]
+        },
+        {
+          "path": "hal/src/component/pagetable/mod.rs",
+          "cache": ".cache/stage3-architecture/Chronix/hal/src/component/pagetable/mod.rs",
+          "sha256": "f5266dc26a72fbd397ed9aa8d1a43cd8534469c5c0cbba49def759ffb984560e",
+          "git_blob": "b44f0830cdb7b9ea9a8e42b60054976e6984db61",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/hal/src/component/pagetable/mod.rs",
+          "raw_url": "https://raw.githubusercontent.com/THRAI/chronix/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/hal/src/component/pagetable/mod.rs",
+          "anchors": [
+            {
+              "needle": "pub trait PageTableEntryHal",
+              "line": 19
+            }
+          ]
+        },
+        {
+          "path": "hal/src/component/pagetable/riscv64.rs",
+          "cache": ".cache/stage3-architecture/Chronix/hal/src/component/pagetable/riscv64.rs",
+          "sha256": "f38fe21428987d4a4f43e2a7a4b50e1971d3f74df4f3de0c25a45838be41d674",
+          "git_blob": "37a25f204442aac25ae44961335e26bb5c48872a",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/hal/src/component/pagetable/riscv64.rs",
+          "raw_url": "https://raw.githubusercontent.com/THRAI/chronix/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/hal/src/component/pagetable/riscv64.rs",
+          "anchors": [
+            {
+              "needle": "fn set_dirty",
+              "line": 229
+            }
+          ]
+        },
+        {
+          "path": "hal/src/component/trap/loongarch64/mod.rs",
+          "cache": ".cache/stage3-architecture/Chronix/hal/src/component/trap/loongarch64/mod.rs",
+          "sha256": "9220ce92b67a13da0287af8acfc19adbd6fd358a0e27b8f488027fa9d76fa02f",
+          "git_blob": "3c059314029703568ed7e213c4a1393a25f70dac",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/hal/src/component/trap/loongarch64/mod.rs",
+          "raw_url": "https://raw.githubusercontent.com/THRAI/chronix/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/hal/src/component/trap/loongarch64/mod.rs",
+          "anchors": [
+            {
+              "needle": "fn handle_page_modify_fault",
+              "line": 457
+            }
+          ]
+        },
+        {
+          "path": "os/src/executor/mod.rs",
+          "cache": ".cache/stage3-architecture/Chronix/os/src/executor/mod.rs",
+          "sha256": "9781171856357a6c17d77e5e735daa7087ce5fc21768657dc78ad304ae5f6b4e",
+          "git_blob": "02cb53bbd14619f0671a044876f603a0bdf8b318",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/executor/mod.rs",
+          "raw_url": "https://raw.githubusercontent.com/THRAI/chronix/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/executor/mod.rs",
+          "anchors": [
+            {
+              "needle": "pub fn spawn",
+              "line": 61
+            }
+          ]
+        },
+        {
+          "path": "os/src/task/task.rs",
+          "cache": ".cache/stage3-architecture/Chronix/os/src/task/task.rs",
+          "sha256": "6eed424ee633f03bc04fb89f0defd6cd7f06284413b24f35c39502c9b0c57c7c",
+          "git_blob": "3454a8ec00123dffa38a26d7fd43d1f4edc169f1",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/task/task.rs",
+          "raw_url": "https://raw.githubusercontent.com/THRAI/chronix/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/task/task.rs",
+          "anchors": [
+            {
+              "needle": "pub struct TaskControlBlock",
+              "line": 81
+            },
+            {
+              "needle": "pub type Shared",
+              "line": 62
+            },
+            {
+              "needle": "pub fn do_exit",
+              "line": 772
+            }
+          ]
+        },
+        {
+          "path": "os/src/task/schedule.rs",
+          "cache": ".cache/stage3-architecture/Chronix/os/src/task/schedule.rs",
+          "sha256": "00da0a134dbe02cb62f71adbbb854c9d716a4eb31911d6e75c8c357c06117dcb",
+          "git_blob": "9948a89c21634327f1075d7b08afe3789cd93b8e",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/task/schedule.rs",
+          "raw_url": "https://raw.githubusercontent.com/THRAI/chronix/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/task/schedule.rs",
+          "anchors": [
+            {
+              "needle": "pub struct UserTaskFuture",
+              "line": 20
+            }
+          ]
+        },
+        {
+          "path": "os/src/utils/async_utils.rs",
+          "cache": ".cache/stage3-architecture/Chronix/os/src/utils/async_utils.rs",
+          "sha256": "b3197e9cc5ffe61515dc6082d433ccdad144075c512203b9b273be9a089cb567",
+          "git_blob": "3526acbcef55c01e9eef9ef00f49a5ed5f830790",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/utils/async_utils.rs",
+          "raw_url": "https://raw.githubusercontent.com/THRAI/chronix/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/utils/async_utils.rs",
+          "anchors": [
+            {
+              "needle": "pub fn block_on",
+              "line": 73
+            },
+            {
+              "needle": "struct SuspendFuture",
+              "line": 213
+            }
+          ]
+        },
+        {
+          "path": "os/src/fs/ext4/inode.rs",
+          "cache": ".cache/stage3-architecture/Chronix/os/src/fs/ext4/inode.rs",
+          "sha256": "899ddc35ecf0429eb6d243729c7b117230bea0826d69ef46ce1df6eb19fd98e4",
+          "git_blob": "93c1f072a537d40b7d9896eee992718495408e79",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/fs/ext4/inode.rs",
+          "raw_url": "https://raw.githubusercontent.com/THRAI/chronix/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/fs/ext4/inode.rs",
+          "anchors": [
+            {
+              "needle": "pub struct Ext4Inode",
+              "line": 38
+            },
+            {
+              "needle": "fn lookup",
+              "line": 132
+            }
+          ]
+        },
+        {
+          "path": "os/src/fs/page/cache.rs",
+          "cache": ".cache/stage3-architecture/Chronix/os/src/fs/page/cache.rs",
+          "sha256": "fd00c1a5db337aae0d5655183ca063d742194c0e06f05d24670ee1e2efb04fd6",
+          "git_blob": "90ba6a280b851b09f66ca94de117d7334b79bf33",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/fs/page/cache.rs",
+          "raw_url": "https://raw.githubusercontent.com/THRAI/chronix/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/fs/page/cache.rs",
+          "anchors": [
+            {
+              "needle": "pub struct PageCache",
+              "line": 15
+            },
+            {
+              "needle": "pub fn truncate",
+              "line": 73
+            }
+          ]
+        },
+        {
+          "path": "os/src/fs/page/page.rs",
+          "cache": ".cache/stage3-architecture/Chronix/os/src/fs/page/page.rs",
+          "sha256": "9ccaedbf093cfa056d03936d89df5d372771a22058d6ecd0446177854149795f",
+          "git_blob": "5d37f4f9e6828133ca6fbd2d7412c5efb45bd846",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/fs/page/page.rs",
+          "raw_url": "https://raw.githubusercontent.com/THRAI/chronix/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/fs/page/page.rs",
+          "anchors": [
+            {
+              "needle": "pub struct Page",
+              "line": 10
+            },
+            {
+              "needle": "pub fn set_dirty",
+              "line": 91
+            }
+          ]
+        },
+        {
+          "path": "os/src/syscall/mod.rs",
+          "cache": ".cache/stage3-architecture/Chronix/os/src/syscall/mod.rs",
+          "sha256": "9ab47ad21ad5f703effc6c98da7061e10329f56902e7986515e44045763d1885",
+          "git_blob": "1204471daaecb3581737cc5cc96a6dec11ef6bfb",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/syscall/mod.rs",
+          "raw_url": "https://raw.githubusercontent.com/THRAI/chronix/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/syscall/mod.rs",
+          "anchors": [
+            {
+              "needle": "SYSCALL_MSYNC =>",
+              "line": 536
+            }
+          ]
+        },
+        {
+          "path": "os/src/syscall/process.rs",
+          "cache": ".cache/stage3-architecture/Chronix/os/src/syscall/process.rs",
+          "sha256": "d97555680d599b72ba21234cbcb1b03c523da8b77fb818ffe2462b56124a13ca",
+          "git_blob": "e62cc958aef879de09da7af41cd5471b6c41ca10",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/syscall/process.rs",
+          "raw_url": "https://raw.githubusercontent.com/THRAI/chronix/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/syscall/process.rs",
+          "anchors": [
+            {
+              "needle": "pub async fn sys_waitpid",
+              "line": 472
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "project": "StarryX",
+      "revision": "3a3971c9047fbcea4ecbf75b22206e5bfbd971ec",
+      "repository": "https://github.com/2zuqisong/StarryX",
+      "role": "architecture/component reference",
+      "license_note": "No root LICENSE or license field found in reviewed xprocess/xcache/xuspace manifests; ArceOS subtree declares its own workspace license expression; no production code imported",
+      "worktree_status_at_review": "",
+      "files": [
+        {
+          "path": "Cargo.toml",
+          "cache": ".cache/stage3-architecture/StarryX/Cargo.toml",
+          "sha256": "cc582b3093e541360f536b019e84afe6345bcd312108531cbbb8134bf29bc962",
+          "git_blob": "e56d97a437e432569947d6b97bb9bdae0cc5ab7a",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/Cargo.toml",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/Cargo.toml",
+          "anchors": [
+            {
+              "needle": "[workspace]",
+              "line": 1
+            }
+          ]
+        },
+        {
+          "path": "xcore/Cargo.toml",
+          "cache": ".cache/stage3-architecture/StarryX/xcore/Cargo.toml",
+          "sha256": "30969497c3dd450e7635136fa9414813d3c985539fba01539f36f6bf70c013eb",
+          "git_blob": "ce3dba476a4607a3b5fedc6e63e76a58f583007e",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xcore/Cargo.toml",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xcore/Cargo.toml",
+          "anchors": [
+            {
+              "needle": "[dependencies]",
+              "line": 9
+            }
+          ]
+        },
+        {
+          "path": "xmodules/xprocess/Cargo.toml",
+          "cache": ".cache/stage3-architecture/StarryX/xmodules/xprocess/Cargo.toml",
+          "sha256": "e72cfacfba461d6b7589b8e2fe634ad7687b3d8cc5e6be5206f9ab070988f432",
+          "git_blob": "1dabd87bfb6cefd75540ce027a9b22251d31fe5f",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xprocess/Cargo.toml",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xprocess/Cargo.toml",
+          "anchors": [
+            {
+              "needle": "[package]",
+              "line": 1
+            }
+          ]
+        },
+        {
+          "path": "xmodules/xcache/Cargo.toml",
+          "cache": ".cache/stage3-architecture/StarryX/xmodules/xcache/Cargo.toml",
+          "sha256": "886ede951492c184a8631341237bb5768893d233c25894278ca1e89697889287",
+          "git_blob": "40dc571c3d5836ec3d287700c139c83864337aac",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xcache/Cargo.toml",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xcache/Cargo.toml",
+          "anchors": [
+            {
+              "needle": "[package]",
+              "line": 1
+            }
+          ]
+        },
+        {
+          "path": "xmodules/xuspace/Cargo.toml",
+          "cache": ".cache/stage3-architecture/StarryX/xmodules/xuspace/Cargo.toml",
+          "sha256": "50e75b45672fad81d3c31b8fb5924187a9d549bd0bd77021e8bff5e4e9c5e302",
+          "git_blob": "899ae025c3448965292ed68d092303201d22d66e",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xuspace/Cargo.toml",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xuspace/Cargo.toml",
+          "anchors": [
+            {
+              "needle": "[package]",
+              "line": 1
+            }
+          ]
+        },
+        {
+          "path": "arceos/Cargo.toml",
+          "cache": ".cache/stage3-architecture/StarryX/arceos/Cargo.toml",
+          "sha256": "25edcb3177c5dd0d562b7fff0387db3737167e92fd117cffc9415d4328dc1c8b",
+          "git_blob": "5a4c3bd3d1833c399f23796e8fb00374e95da2a5",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/arceos/Cargo.toml",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/arceos/Cargo.toml",
+          "anchors": [
+            {
+              "needle": "license =",
+              "line": 38
+            }
+          ]
+        },
+        {
+          "path": "arceos/modules/axtask/Cargo.toml",
+          "cache": ".cache/stage3-architecture/StarryX/arceos/modules/axtask/Cargo.toml",
+          "sha256": "b4d625524a3984e2b0d1408601244d3e724697bfdc18bda3d10c7667f4df6c1e",
+          "git_blob": "de9ba8b5a665c347720f768f7e065cc4f2f39aeb",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/arceos/modules/axtask/Cargo.toml",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/arceos/modules/axtask/Cargo.toml",
+          "anchors": [
+            {
+              "needle": "license.workspace",
+              "line": 7
+            }
+          ]
+        },
+        {
+          "path": "arceos/modules/axhal/src/lib.rs",
+          "cache": ".cache/stage3-architecture/StarryX/arceos/modules/axhal/src/lib.rs",
+          "sha256": "6164a9f82754c6baaa201aaef5f19d7cfb40173b7de87a638ce54b5d4ccb3c8b",
+          "git_blob": "3d4ae1e97279dba667c784a8268d8877bcd624c8",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/arceos/modules/axhal/src/lib.rs",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/arceos/modules/axhal/src/lib.rs",
+          "anchors": [
+            {
+              "needle": "pub mod",
+              "line": 46
+            }
+          ]
+        },
+        {
+          "path": "arceos/modules/axtask/src/wait_queue.rs",
+          "cache": ".cache/stage3-architecture/StarryX/arceos/modules/axtask/src/wait_queue.rs",
+          "sha256": "c533b9b4ecb8c88d21e72241f4b1b74208860f6e54fe65606ac74f640669511d",
+          "git_blob": "3c3bd483e59f55bc9a21b547d119941c9ca7a59b",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/arceos/modules/axtask/src/wait_queue.rs",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/arceos/modules/axtask/src/wait_queue.rs",
+          "anchors": [
+            {
+              "needle": "pub fn wait(&self)",
+              "line": 79
+            },
+            {
+              "needle": "pub fn wait_until",
+              "line": 89
+            },
+            {
+              "needle": "fn cancel_events",
+              "line": 55
+            }
+          ]
+        },
+        {
+          "path": "xmodules/xprocess/src/process.rs",
+          "cache": ".cache/stage3-architecture/StarryX/xmodules/xprocess/src/process.rs",
+          "sha256": "8882fcc412b4915cb02bb38a045b7a9f07943682264974eeaacd09d73971d841",
+          "git_blob": "d29cfebaf8d8bb66e2de7f7703c6fa9086adcba0",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xprocess/src/process.rs",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xprocess/src/process.rs",
+          "anchors": [
+            {
+              "needle": "pub struct Process",
+              "line": 35
+            },
+            {
+              "needle": "pub fn exit",
+              "line": 189
+            }
+          ]
+        },
+        {
+          "path": "xmodules/xprocess/src/thread.rs",
+          "cache": ".cache/stage3-architecture/StarryX/xmodules/xprocess/src/thread.rs",
+          "sha256": "a5e762107ad3a91233c780d9e1d36f356f3f1e354568a753e83217610b502540",
+          "git_blob": "3ea3ccf6b45284b6d2a8843d8b2bd2e091437d39",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xprocess/src/thread.rs",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xprocess/src/thread.rs",
+          "anchors": [
+            {
+              "needle": "pub struct Thread",
+              "line": 7
+            },
+            {
+              "needle": "pub fn exit",
+              "line": 42
+            }
+          ]
+        },
+        {
+          "path": "xcore/src/task/proc.rs",
+          "cache": ".cache/stage3-architecture/StarryX/xcore/src/task/proc.rs",
+          "sha256": "365379c6d93fea5e52d32da7894f5f0cdf01eedb7ba529af26e78ff3f18477f3",
+          "git_blob": "3edf4e03fa456c7a3ce92bc74070d81c816af0ea",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xcore/src/task/proc.rs",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xcore/src/task/proc.rs",
+          "anchors": [
+            {
+              "needle": "pub struct XProcess",
+              "line": 207
+            },
+            {
+              "needle": "pub struct XThread",
+              "line": 129
+            }
+          ]
+        },
+        {
+          "path": "xcore/src/task/signal.rs",
+          "cache": ".cache/stage3-architecture/StarryX/xcore/src/task/signal.rs",
+          "sha256": "90de59165ff6786217e1edd2afa50844d2f83820aa1c75903fe7406a588e67be",
+          "git_blob": "79e836af97120997e0cf1e2e65bba82dd92d0910",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xcore/src/task/signal.rs",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xcore/src/task/signal.rs",
+          "anchors": [
+            {
+              "needle": "impl xsignal::api::WaitQueue",
+              "line": 26
+            }
+          ]
+        },
+        {
+          "path": "xapi/src/task/wait.rs",
+          "cache": ".cache/stage3-architecture/StarryX/xapi/src/task/wait.rs",
+          "sha256": "d658359c093ebc48c0a4f46a7bf2a5ade52f3cb59be95829d72a0b8b63c28e27",
+          "git_blob": "d16cfc1ca87f232a272fdbe9aaf27974de6e4fa8",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xapi/src/task/wait.rs",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xapi/src/task/wait.rs",
+          "anchors": [
+            {
+              "needle": "pub fn sys_wait4",
+              "line": 38
+            },
+            {
+              "needle": "child_exit_wq.wait()",
+              "line": 85
+            }
+          ]
+        },
+        {
+          "path": "xapi/src/task/exit.rs",
+          "cache": ".cache/stage3-architecture/StarryX/xapi/src/task/exit.rs",
+          "sha256": "b4bd0e2ccb0f4c0ec10b69c9f67f40991c7525d15322d3e07d5e320620090fc2",
+          "git_blob": "eebe3db58898100aff75c0baf0d6af908703d9ee",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xapi/src/task/exit.rs",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xapi/src/task/exit.rs",
+          "anchors": [
+            {
+              "needle": "pub fn do_exit",
+              "line": 23
+            },
+            {
+              "needle": "child_exit_wq.notify_all",
+              "line": 58
+            }
+          ]
+        },
+        {
+          "path": "xmodules/xcache/src/lib.rs",
+          "cache": ".cache/stage3-architecture/StarryX/xmodules/xcache/src/lib.rs",
+          "sha256": "7f87ef6e0630e0c5b5419610e9625cb7e23a90b5fa579cba150dedcce6d6a8d9",
+          "git_blob": "25c30582a3a877b5773039bff631daf33ebee4f0",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xcache/src/lib.rs",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xcache/src/lib.rs",
+          "anchors": [
+            {
+              "needle": "pub trait InodeOps",
+              "line": 34
+            },
+            {
+              "needle": "pub trait PageOps",
+              "line": 44
+            },
+            {
+              "needle": "pub enum PageState",
+              "line": 27
+            },
+            {
+              "needle": "pub fn write_back_page",
+              "line": 215
+            },
+            {
+              "needle": "pub fn sync_range",
+              "line": 257
+            },
+            {
+              "needle": "LruCache::unbounded()",
+              "line": 111
+            }
+          ]
+        },
+        {
+          "path": "xcore/src/mm/page_cache.rs",
+          "cache": ".cache/stage3-architecture/StarryX/xcore/src/mm/page_cache.rs",
+          "sha256": "960a4cb742be1d44f30a210d000f038dee2c0fa7b0c3c56c006714d07800c25f",
+          "git_blob": "1841ebb93a81a0eab153add669937872aec8f5ff",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xcore/src/mm/page_cache.rs",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xcore/src/mm/page_cache.rs",
+          "anchors": [
+            {
+              "needle": "pub struct PageCacheManager",
+              "line": 14
+            },
+            {
+              "needle": "pub fn get_or_create",
+              "line": 29
+            }
+          ]
+        },
+        {
+          "path": "xcore/src/mm/uspace.rs",
+          "cache": ".cache/stage3-architecture/StarryX/xcore/src/mm/uspace.rs",
+          "sha256": "11f1ea7892a1541caf30438323eefa88169b3934d80f4bf04146a5ce95865879",
+          "git_blob": "30470042401b7d960ba34cb19b49da2d7b4b0b8b",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xcore/src/mm/uspace.rs",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xcore/src/mm/uspace.rs",
+          "anchors": [
+            {
+              "needle": "pub struct XUserSpace",
+              "line": 19
+            },
+            {
+              "needle": "pub fn populate_file_pages",
+              "line": 74
+            },
+            {
+              "needle": "pub struct InodeWrapper",
+              "line": 175
+            }
+          ]
+        },
+        {
+          "path": "xmodules/xvma/src/lib.rs",
+          "cache": ".cache/stage3-architecture/StarryX/xmodules/xvma/src/lib.rs",
+          "sha256": "9e75a13fc354f151321d6a1175b625c8ec700fd116a3a7f35f738a4f1b3cdeb8",
+          "git_blob": "1620940e12f8a9c73cb51a2cd68b9cf683359c94",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xvma/src/lib.rs",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xvma/src/lib.rs",
+          "anchors": [
+            {
+              "needle": "pub fn get_buf",
+              "line": 126
+            }
+          ]
+        },
+        {
+          "path": "xcore/src/fs/fd/file.rs",
+          "cache": ".cache/stage3-architecture/StarryX/xcore/src/fs/fd/file.rs",
+          "sha256": "2fc630815a4233ffa023657a27123b9e00bec68791f09fd5c5af9b91ebb498c7",
+          "git_blob": "1eda03f962452174dd944dc90ac2da9eb35c8eea",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xcore/src/fs/fd/file.rs",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xcore/src/fs/fd/file.rs",
+          "anchors": [
+            {
+              "needle": "pub fn sync(&self",
+              "line": 85
+            }
+          ]
+        },
+        {
+          "path": "xapi/src/mm/mmap.rs",
+          "cache": ".cache/stage3-architecture/StarryX/xapi/src/mm/mmap.rs",
+          "sha256": "bea562d48bba934e06974819b683c69e3098920eb0915212ac00333f9f33a284",
+          "git_blob": "621f74a2c8db09c4e9ba777514aaea734f7a01c8",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xapi/src/mm/mmap.rs",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xapi/src/mm/mmap.rs",
+          "anchors": [
+            {
+              "needle": "pub fn sys_msync",
+              "line": 212
+            }
+          ]
+        },
+        {
+          "path": "xmodules/xuspace/src/uspace.rs",
+          "cache": ".cache/stage3-architecture/StarryX/xmodules/xuspace/src/uspace.rs",
+          "sha256": "fe8dca8f16cc73f96dbfb62f8c6062d62d4ff055aa669230534ab9eb26f8ef42",
+          "git_blob": "e20574a3c0dab2183dc01455713ab48f310d9d79",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xuspace/src/uspace.rs",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xuspace/src/uspace.rs",
+          "anchors": [
+            {
+              "needle": "pub trait UserSpaceAccess",
+              "line": 36
+            },
+            {
+              "needle": "pub fn check_region",
+              "line": 134
+            }
+          ]
+        },
+        {
+          "path": "xapi/src/fs/io.rs",
+          "cache": ".cache/stage3-architecture/StarryX/xapi/src/fs/io.rs",
+          "sha256": "3947d4e25bf6deb7d57359128b0d33a3e81d7ad29181a9f272bba28b00ac652a",
+          "git_blob": "75a5d2c741582b78556dcd2f1cdb0019756c841d",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xapi/src/fs/io.rs",
+          "raw_url": "https://raw.githubusercontent.com/2zuqisong/StarryX/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xapi/src/fs/io.rs",
+          "anchors": [
+            {
+              "needle": "pub fn sys_fsync",
+              "line": 227
+            },
+            {
+              "needle": "pub fn sys_fdatasync",
+              "line": 239
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "project": "NoAxiom",
+      "revision": "77c4a15c75a7af9b31fa723b7095f3e53f9950e9",
+      "repository": "https://github.com/NoAxiom/NoAxiom-OS",
+      "role": "HAL/runtime/waiting reference",
+      "license_note": "Root GPL v2 text; whether a particular file permits later versions is not established by the license appendix; research only",
+      "worktree_status_at_review": "",
+      "files": [
+        {
+          "path": "LICENSE",
+          "cache": ".cache/stage3-architecture/NoAxiom/LICENSE",
+          "sha256": "4cb5e1b07182a4f4efb6870c149d1ef12ea3bc3fdaf77b93dd90c2001c313f85",
+          "git_blob": "6377645cb9141c577e436b51d626c8dbc20b80af",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/LICENSE",
+          "raw_url": "https://raw.githubusercontent.com/NoAxiom/NoAxiom-OS/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/LICENSE",
+          "anchors": [
+            {
+              "needle": "GNU GENERAL PUBLIC LICENSE",
+              "line": 1
+            }
+          ]
+        },
+        {
+          "path": "NoAxiom/lib/arch/src/lib.rs",
+          "cache": ".cache/stage3-architecture/NoAxiom/NoAxiom/lib/arch/src/lib.rs",
+          "sha256": "bc5138e74992f8bd598fcb391b7cf3e2ce57c072e8b8624432892f1c69586e65",
+          "git_blob": "418580b307f86b9ce14c3a072ab6b5d3008d1a58",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/lib/arch/src/lib.rs",
+          "raw_url": "https://raw.githubusercontent.com/NoAxiom/NoAxiom-OS/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/lib/arch/src/lib.rs",
+          "anchors": [
+            {
+              "needle": "pub type Arch",
+              "line": 48
+            }
+          ]
+        },
+        {
+          "path": "NoAxiom/lib/arch/src/common/full.rs",
+          "cache": ".cache/stage3-architecture/NoAxiom/NoAxiom/lib/arch/src/common/full.rs",
+          "sha256": "29e18ccf51c899f3c44d82b652b7c5b3754b83e24480ccc7f5e16846ba966c40",
+          "git_blob": "d869a53aee2d5bb23c9d2cf146ecfb7b69bc241f",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/lib/arch/src/common/full.rs",
+          "raw_url": "https://raw.githubusercontent.com/NoAxiom/NoAxiom-OS/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/lib/arch/src/common/full.rs",
+          "anchors": [
+            {
+              "needle": "pub trait ArchFull",
+              "line": 4
+            }
+          ]
+        },
+        {
+          "path": "NoAxiom/lib/arch/src/common/memory.rs",
+          "cache": ".cache/stage3-architecture/NoAxiom/NoAxiom/lib/arch/src/common/memory.rs",
+          "sha256": "0a9b5a06f4175964a4c09a9b9caee8352d6563c8bda1debc4bddf9d9b901d369",
+          "git_blob": "bc11867b17cc632bceb2d78140a18985a6f7b5f0",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/lib/arch/src/common/memory.rs",
+          "raw_url": "https://raw.githubusercontent.com/NoAxiom/NoAxiom-OS/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/lib/arch/src/common/memory.rs",
+          "anchors": [
+            {
+              "needle": "pub trait ArchMemory",
+              "line": 55
+            }
+          ]
+        },
+        {
+          "path": "NoAxiom/kernel/src/sched/vsched.rs",
+          "cache": ".cache/stage3-architecture/NoAxiom/NoAxiom/kernel/src/sched/vsched.rs",
+          "sha256": "2ba4cd4e7e97241e96d228a85becd597942c509aee5cd4e24ad8c716b28df399",
+          "git_blob": "a581f355dc4659082932b23d88367da5e37533e0",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/sched/vsched.rs",
+          "raw_url": "https://raw.githubusercontent.com/NoAxiom/NoAxiom-OS/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/sched/vsched.rs",
+          "anchors": [
+            {
+              "needle": "pub trait Scheduler",
+              "line": 8
+            },
+            {
+              "needle": "pub trait Runtime",
+              "line": 14
+            }
+          ]
+        },
+        {
+          "path": "NoAxiom/kernel/src/sched/runtime.rs",
+          "cache": ".cache/stage3-architecture/NoAxiom/NoAxiom/kernel/src/sched/runtime.rs",
+          "sha256": "d68519b6a26a9a8ad104ba8a18db2fcf87192aa39f9f6f32f4d41ad3faae24d3",
+          "git_blob": "c491c9763a8ae1f8a632c81a218deb3cd404a2d2",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/sched/runtime.rs",
+          "raw_url": "https://raw.githubusercontent.com/NoAxiom/NoAxiom-OS/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/sched/runtime.rs",
+          "anchors": [
+            {
+              "needle": "type SchedulerImpl = MultiLevelScheduler",
+              "line": 23
+            },
+            {
+              "needle": "fn schedule",
+              "line": 41
+            }
+          ]
+        },
+        {
+          "path": "NoAxiom/kernel/src/task/task.rs",
+          "cache": ".cache/stage3-architecture/NoAxiom/NoAxiom/kernel/src/task/task.rs",
+          "sha256": "b3c9802a3bfb2d8b5dd5de61e71a23dd205712d4b2d26ca2062a35ecc686e6c6",
+          "git_blob": "4e607bd09fe5a9dff675f18b71b8ae618e5ffb47",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/task/task.rs",
+          "raw_url": "https://raw.githubusercontent.com/NoAxiom/NoAxiom-OS/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/task/task.rs",
+          "anchors": [
+            {
+              "needle": "pub struct Task",
+              "line": 63
+            },
+            {
+              "needle": "pub(super) type SharedMut",
+              "line": 34
+            }
+          ]
+        },
+        {
+          "path": "NoAxiom/kernel/src/task/pcb.rs",
+          "cache": ".cache/stage3-architecture/NoAxiom/NoAxiom/kernel/src/task/pcb.rs",
+          "sha256": "ba498f767c54f743cdded9f523cba65fa959dd1eabc59615482261f6741fe368",
+          "git_blob": "72be37d690290975ecafff747835207c545a5d44",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/task/pcb.rs",
+          "raw_url": "https://raw.githubusercontent.com/NoAxiom/NoAxiom-OS/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/task/pcb.rs",
+          "anchors": [
+            {
+              "needle": "pub struct PCB",
+              "line": 18
+            }
+          ]
+        },
+        {
+          "path": "NoAxiom/kernel/src/task/tcb.rs",
+          "cache": ".cache/stage3-architecture/NoAxiom/NoAxiom/kernel/src/task/tcb.rs",
+          "sha256": "00fc760d30725a29eb460580125326d0f0ad80384c5b802dd7720d3eda6583b7",
+          "git_blob": "1b53ad7827aa92c1738f3a7c9a20a5c496dd79a2",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/task/tcb.rs",
+          "raw_url": "https://raw.githubusercontent.com/NoAxiom/NoAxiom-OS/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/task/tcb.rs",
+          "anchors": [
+            {
+              "needle": "pub struct TCB",
+              "line": 16
+            }
+          ]
+        },
+        {
+          "path": "NoAxiom/kernel/src/task/task_main.rs",
+          "cache": ".cache/stage3-architecture/NoAxiom/NoAxiom/kernel/src/task/task_main.rs",
+          "sha256": "c9f2bcab6528e97b3545c60c1a26d16f81ca093a268e1b35055c766064cf79de",
+          "git_blob": "2a42fa882c8fc2914da27bb4aa86fdaf18ef5845",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/task/task_main.rs",
+          "raw_url": "https://raw.githubusercontent.com/NoAxiom/NoAxiom-OS/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/task/task_main.rs",
+          "anchors": [
+            {
+              "needle": "pub struct UserTaskFuture",
+              "line": 22
+            },
+            {
+              "needle": "assert_no_lock!()",
+              "line": 62
+            }
+          ]
+        },
+        {
+          "path": "NoAxiom/kernel/src/task/wait.rs",
+          "cache": ".cache/stage3-architecture/NoAxiom/NoAxiom/kernel/src/task/wait.rs",
+          "sha256": "b322f000618d59e9865d8d6b387053021a4c8a9b799a27b250de653d892c8e7c",
+          "git_blob": "0284a3e37fa2274413c2e9f7ab7725f647594f34",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/task/wait.rs",
+          "raw_url": "https://raw.githubusercontent.com/NoAxiom/NoAxiom-OS/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/task/wait.rs",
+          "anchors": [
+            {
+              "needle": "pub struct WaitChildFuture",
+              "line": 20
+            }
+          ]
+        },
+        {
+          "path": "NoAxiom/kernel/src/task/exit.rs",
+          "cache": ".cache/stage3-architecture/NoAxiom/NoAxiom/kernel/src/task/exit.rs",
+          "sha256": "cbd863f1f75a1c4085768d31c9b8df4cde0827fef95fec939e2a7c348d063bf1",
+          "git_blob": "fb7ce66c5db64c670bb5def9ef7625d6f68e19d1",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/task/exit.rs",
+          "raw_url": "https://raw.githubusercontent.com/NoAxiom/NoAxiom-OS/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/task/exit.rs",
+          "anchors": [
+            {
+              "needle": "parent.recv_siginfo",
+              "line": 112
+            }
+          ]
+        },
+        {
+          "path": "NoAxiom/kernel/src/task/signal.rs",
+          "cache": ".cache/stage3-architecture/NoAxiom/NoAxiom/kernel/src/task/signal.rs",
+          "sha256": "4556b85f436a523b6bdf61a49c22e0a8f5f238517d046b698ff546feb5da83de",
+          "git_blob": "0a9e3775012eb9be3391b2d07085676506f2f069",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/task/signal.rs",
+          "raw_url": "https://raw.githubusercontent.com/NoAxiom/NoAxiom-OS/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/task/signal.rs",
+          "anchors": [
+            {
+              "needle": "fn try_recv_siginfo_inner",
+              "line": 233
+            },
+            {
+              "needle": "self.wake_unchecked()",
+              "line": 251
+            }
+          ]
+        },
+        {
+          "path": "NoAxiom/kernel/src/fs/pagecache.rs",
+          "cache": ".cache/stage3-architecture/NoAxiom/NoAxiom/kernel/src/fs/pagecache.rs",
+          "sha256": "ecb71f720ef7be5904012cf494611d52cef8ccb0f41010c6dac43a13a3c29aba",
+          "git_blob": "a85426398a01130d1ea3f09217cea1c1c995914a",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/fs/pagecache.rs",
+          "raw_url": "https://raw.githubusercontent.com/NoAxiom/NoAxiom-OS/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/fs/pagecache.rs",
+          "anchors": [
+            {
+              "needle": "pub struct PageCacheManager",
+              "line": 72
+            },
+            {
+              "needle": "block_on(file.base_write",
+              "line": 110
+            }
+          ]
+        },
+        {
+          "path": "NoAxiom/kernel/src/syscall/syscall.rs",
+          "cache": ".cache/stage3-architecture/NoAxiom/NoAxiom/kernel/src/syscall/syscall.rs",
+          "sha256": "b33b22125de1a1eb8ed27237ce35d3616c63712164a695ccc19437cd6dc5ae6e",
+          "git_blob": "2bdf1b9b37f6009a03a4044eaff268a21fa356e0",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/syscall/syscall.rs",
+          "raw_url": "https://raw.githubusercontent.com/NoAxiom/NoAxiom-OS/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/syscall/syscall.rs",
+          "anchors": [
+            {
+              "needle": "SYS_MSYNC =>",
+              "line": 31
+            },
+            {
+              "needle": "SYS_FSYNC =>",
+              "line": 30
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "project": "MangoCore",
+      "revision": "2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac",
+      "repository": "https://github.com/Mango-Iced-Americano/MangoCore",
+      "role": "writeback/rmap/waiting reference",
+      "license_note": "Root GPL v3 text; page cache comment cites DragonOS inspiration, dependency/per-file licenses require separate review; research only",
+      "worktree_status_at_review": "",
+      "files": [
+        {
+          "path": "LICENSE",
+          "cache": ".cache/stage3-architecture/MangoCore/LICENSE",
+          "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+          "git_blob": "f288702d2fa16d3cdf0035b15a9fcbc552cd88e7",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/LICENSE",
+          "raw_url": "https://raw.githubusercontent.com/Mango-Iced-Americano/MangoCore/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/LICENSE",
+          "anchors": [
+            {
+              "needle": "GNU GENERAL PUBLIC LICENSE",
+              "line": 1
+            }
+          ]
+        },
+        {
+          "path": "os/Cargo.toml",
+          "cache": ".cache/stage3-architecture/MangoCore/os/Cargo.toml",
+          "sha256": "388f2586a7591f9d4b69083cb59c322f503247bd624e83f0eb2ce7c44d4e4524",
+          "git_blob": "de7dc498928dc0160493f3e9dcb40320706378e2",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/Cargo.toml",
+          "raw_url": "https://raw.githubusercontent.com/Mango-Iced-Americano/MangoCore/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/Cargo.toml",
+          "anchors": [
+            {
+              "needle": "default =",
+              "line": 98
+            }
+          ]
+        },
+        {
+          "path": "os/src/fs/ext4_backend.rs",
+          "cache": ".cache/stage3-architecture/MangoCore/os/src/fs/ext4_backend.rs",
+          "sha256": "d30f1c21b7d29ec566a3aa2e3f36db44f6c4f9746b4146e418df35009a970952",
+          "git_blob": "c61b3e103de86df1c5c7ffb9b83f7f6ac6bc35c4",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/fs/ext4_backend.rs",
+          "raw_url": "https://raw.githubusercontent.com/Mango-Iced-Americano/MangoCore/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/fs/ext4_backend.rs",
+          "anchors": [
+            {
+              "needle": "features are mutually exclusive",
+              "line": 18
+            }
+          ]
+        },
+        {
+          "path": "os/src/syscall/fs/sys_msync.rs",
+          "cache": ".cache/stage3-architecture/MangoCore/os/src/syscall/fs/sys_msync.rs",
+          "sha256": "b8cbd8b7744968bd9fa07a6197081f3530765ba4d3265248dc34df3e0d217c4f",
+          "git_blob": "781f1266797008e29aef63a6a17fb5b5664bcc70",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/syscall/fs/sys_msync.rs",
+          "raw_url": "https://raw.githubusercontent.com/Mango-Iced-Americano/MangoCore/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/syscall/fs/sys_msync.rs",
+          "anchors": [
+            {
+              "needle": "pub fn sys_msync",
+              "line": 3
+            }
+          ]
+        },
+        {
+          "path": "os/src/syscall/fs/sys_fsync.rs",
+          "cache": ".cache/stage3-architecture/MangoCore/os/src/syscall/fs/sys_fsync.rs",
+          "sha256": "f67fa77f87d2b5fc37aefca01c9e1fd7e7a4204ac2b54ef95a403fecd56b3006",
+          "git_blob": "af859cdaa182f77d347d14c47a02398735a49c6a",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/syscall/fs/sys_fsync.rs",
+          "raw_url": "https://raw.githubusercontent.com/Mango-Iced-Americano/MangoCore/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/syscall/fs/sys_fsync.rs",
+          "anchors": [
+            {
+              "needle": "pub fn sys_fsync",
+              "line": 3
+            }
+          ]
+        },
+        {
+          "path": "os/src/fs/page_cache.rs",
+          "cache": ".cache/stage3-architecture/MangoCore/os/src/fs/page_cache.rs",
+          "sha256": "3a0f5796256081661399b7cc4518dbe9950c0a13df331d714886878cacb76427",
+          "git_blob": "c95f09dda4a22a4c37f69a33df6374b5b1ff9001",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/fs/page_cache.rs",
+          "raw_url": "https://raw.githubusercontent.com/Mango-Iced-Americano/MangoCore/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/fs/page_cache.rs",
+          "anchors": [
+            {
+              "needle": "pub trait PageCacheBackend",
+              "line": 250
+            },
+            {
+              "needle": "fn claim_writeback",
+              "line": 499
+            },
+            {
+              "needle": "fn complete_writeback",
+              "line": 515
+            },
+            {
+              "needle": "struct PageBytesReadGuard",
+              "line": 645
+            },
+            {
+              "needle": "fn mkclean_page",
+              "line": 1031
+            },
+            {
+              "needle": "pub fn writeback_range",
+              "line": 3418
+            },
+            {
+              "needle": "fn writeback_page_impl",
+              "line": 3167
+            }
+          ]
+        },
+        {
+          "path": "os/src/mm/address_space.rs",
+          "cache": ".cache/stage3-architecture/MangoCore/os/src/mm/address_space.rs",
+          "sha256": "73d209bf4e0d4ecaac75cded408bc3ae0d30da5cf14c855de1080345ad17a1d1",
+          "git_blob": "dac0a44390c1b2e2c66c2c3e73ebd212f455cab7",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/mm/address_space.rs",
+          "raw_url": "https://raw.githubusercontent.com/Mango-Iced-Americano/MangoCore/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/mm/address_space.rs",
+          "anchors": [
+            {
+              "needle": "pub fn msync_page_ranges",
+              "line": 746
+            },
+            {
+              "needle": "pub fn validate_msync_range",
+              "line": 701
+            },
+            {
+              "needle": "pub(crate) fn mkclean_file_page",
+              "line": 141
+            }
+          ]
+        },
+        {
+          "path": "os/src/mm/vma.rs",
+          "cache": ".cache/stage3-architecture/MangoCore/os/src/mm/vma.rs",
+          "sha256": "089c0f87375914376aaff40f6cc7114629a2411acb28dff6dcd483042529e435",
+          "git_blob": "6ade745e3a3b1e6b290568788ce2bfb6e8ae8663",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/mm/vma.rs",
+          "raw_url": "https://raw.githubusercontent.com/Mango-Iced-Americano/MangoCore/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/mm/vma.rs",
+          "anchors": [
+            {
+              "needle": "pub(crate) struct FileVmaRmap",
+              "line": 96
+            }
+          ]
+        },
+        {
+          "path": "os/src/mm/vma_set.rs",
+          "cache": ".cache/stage3-architecture/MangoCore/os/src/mm/vma_set.rs",
+          "sha256": "f7d644c0faacd55be266ae81974be040201466c132ad3dbbff226dd25768be07",
+          "git_blob": "b5060c4216f8ada3979b92a0da7295be5ac31fdc",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/mm/vma_set.rs",
+          "raw_url": "https://raw.githubusercontent.com/Mango-Iced-Americano/MangoCore/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/mm/vma_set.rs",
+          "anchors": [
+            {
+              "needle": "fn insert_file_rmap",
+              "line": 139
+            }
+          ]
+        },
+        {
+          "path": "os/src/task/process.rs",
+          "cache": ".cache/stage3-architecture/MangoCore/os/src/task/process.rs",
+          "sha256": "1cc60a9dc00af8235fc50fd2587af006d6a4c5d3211c652318242a2fffa011d9",
+          "git_blob": "5e314b181a299452db43c2605c74214bb2dc9d3f",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/task/process.rs",
+          "raw_url": "https://raw.githubusercontent.com/Mango-Iced-Americano/MangoCore/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/task/process.rs",
+          "anchors": [
+            {
+              "needle": "pub enum ProcessState",
+              "line": 46
+            }
+          ]
+        },
+        {
+          "path": "os/src/task/manager.rs",
+          "cache": ".cache/stage3-architecture/MangoCore/os/src/task/manager.rs",
+          "sha256": "36b391311a80c4340f2583834bcf928a4a9a8543f0853b590f859cdefabf21ac",
+          "git_blob": "4555a4160ab488d62b1abeae33ac9b041b1d01b6",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/task/manager.rs",
+          "raw_url": "https://raw.githubusercontent.com/Mango-Iced-Americano/MangoCore/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/task/manager.rs",
+          "anchors": [
+            {
+              "needle": "pub struct WaitEntry",
+              "line": 974
+            },
+            {
+              "needle": "fn wait_event_impl",
+              "line": 1189
+            }
+          ]
+        },
+        {
+          "path": "os/src/task/completion.rs",
+          "cache": ".cache/stage3-architecture/MangoCore/os/src/task/completion.rs",
+          "sha256": "433cca6b380a6b26cea49f1722f1232b809319059ae148a0f78bb2387575b496",
+          "git_blob": "04cb5c8dcc0f22673c3b137b891ffbfc23a7a690",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/task/completion.rs",
+          "raw_url": "https://raw.githubusercontent.com/Mango-Iced-Americano/MangoCore/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/task/completion.rs",
+          "anchors": [
+            {
+              "needle": "pub struct Completion",
+              "line": 21
+            }
+          ]
+        },
+        {
+          "path": "os/src/task/perf.rs",
+          "cache": ".cache/stage3-architecture/MangoCore/os/src/task/perf.rs",
+          "sha256": "0b160350299ba489269129d043742cd8ebfd3bab6fc82831f6e1eff45a319f82",
+          "git_blob": "8750bd987be3aff3ef68049221128afc74f5be44",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/task/perf.rs",
+          "raw_url": "https://raw.githubusercontent.com/Mango-Iced-Americano/MangoCore/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/task/perf.rs",
+          "anchors": [
+            {
+              "needle": "pub fn record_wake_to_run",
+              "line": 1172
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "alphaos_files": [
+    {
+      "path": "os/src/task/task.rs",
+      "sha256": "6eed424ee633f03bc04fb89f0defd6cd7f06284413b24f35c39502c9b0c57c7c",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6"
+    },
+    {
+      "path": "os/src/task/schedule.rs",
+      "sha256": "00da0a134dbe02cb62f71adbbb854c9d716a4eb31911d6e75c8c357c06117dcb",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6"
+    },
+    {
+      "path": "os/src/executor/mod.rs",
+      "sha256": "9781171856357a6c17d77e5e735daa7087ce5fc21768657dc78ad304ae5f6b4e",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6"
+    },
+    {
+      "path": "os/src/utils/async_utils.rs",
+      "sha256": "b3197e9cc5ffe61515dc6082d433ccdad144075c512203b9b273be9a089cb567",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6"
+    },
+    {
+      "path": "os/src/fs/ext4/inode.rs",
+      "sha256": "e1f5a533f1d6b59470a4ee9478a9dd5f794215a16eb4f8589db774ba2f11a75c",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6"
+    },
+    {
+      "path": "os/src/fs/page/cache.rs",
+      "sha256": "fd00c1a5db337aae0d5655183ca063d742194c0e06f05d24670ee1e2efb04fd6",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6"
+    },
+    {
+      "path": "os/src/fs/page/page.rs",
+      "sha256": "9ccaedbf093cfa056d03936d89df5d372771a22058d6ecd0446177854149795f",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6"
+    },
+    {
+      "path": "os/src/mm/vm/uvm.rs",
+      "sha256": "1afae87ea7c4a3ae0984dab5bcce0ed3b1516667a184e99cf3f20e577e81df84",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6"
+    },
+    {
+      "path": "os/src/syscall/fs.rs",
+      "sha256": "25b8a2e79bf985e901da6f10cbf233851308934569fa74ca1c744ce48184e586",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6"
+    },
+    {
+      "path": "os/src/syscall/mod.rs",
+      "sha256": "6e65eb0a265e14543c6d6f13937641a9be0ff9e90781a9358d0c4892921bdb4f",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6"
+    },
+    {
+      "path": "os/src/syscall/process.rs",
+      "sha256": "d97555680d599b72ba21234cbcb1b03c523da8b77fb818ffe2462b56124a13ca",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6"
+    },
+    {
+      "path": "hal/src/component/pagetable/riscv64.rs",
+      "sha256": "f38fe21428987d4a4f43e2a7a4b50e1971d3f74df4f3de0c25a45838be41d674",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6"
+    },
+    {
+      "path": "hal/src/component/pagetable/loongarch64.rs",
+      "sha256": "ef368a1d9dabdb8a5f0517e44c7bf42c9efb3bc5e97d37ae2345df966ce6920a",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6"
+    },
+    {
+      "path": "hal/src/component/trap/loongarch64/mod.rs",
+      "sha256": "9220ce92b67a13da0287af8acfc19adbd6fd358a0e27b8f488027fa9d76fa02f",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6"
+    }
+  ],
+  "findings": [
+    {
+      "id": "F01",
+      "topic": "Process/thread/resource ownership",
+      "scope": "Static source facts and explicitly labeled inferences; not runtime bug certification",
+      "sources": [
+        {
+          "project": "Chronix",
+          "path": "os/src/task/task.rs",
+          "line": 81,
+          "needle": "pub struct TaskControlBlock",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/task/task.rs#L81"
+        },
+        {
+          "project": "StarryX",
+          "path": "xmodules/xprocess/src/process.rs",
+          "line": 35,
+          "needle": "pub struct Process",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xprocess/src/process.rs#L35"
+        },
+        {
+          "project": "StarryX",
+          "path": "xcore/src/task/proc.rs",
+          "line": 207,
+          "needle": "pub struct XProcess",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xcore/src/task/proc.rs#L207"
+        },
+        {
+          "project": "NoAxiom",
+          "path": "NoAxiom/kernel/src/task/task.rs",
+          "line": 63,
+          "needle": "pub struct Task",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/task/task.rs#L63"
+        },
+        {
+          "project": "MangoCore",
+          "path": "os/src/task/process.rs",
+          "line": 46,
+          "needle": "pub enum ProcessState",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/task/process.rs#L46"
+        }
+      ]
+    },
+    {
+      "id": "F02",
+      "topic": "Cache identity, host/page operations and mapped-page path",
+      "scope": "Static source facts and explicitly labeled inferences; not runtime bug certification",
+      "sources": [
+        {
+          "project": "Chronix",
+          "path": "os/src/fs/ext4/inode.rs",
+          "line": 132,
+          "needle": "fn lookup",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/fs/ext4/inode.rs#L132"
+        },
+        {
+          "project": "StarryX",
+          "path": "xcore/src/mm/page_cache.rs",
+          "line": 29,
+          "needle": "pub fn get_or_create",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xcore/src/mm/page_cache.rs#L29"
+        },
+        {
+          "project": "StarryX",
+          "path": "xmodules/xcache/src/lib.rs",
+          "line": 34,
+          "needle": "pub trait InodeOps",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xcache/src/lib.rs#L34"
+        },
+        {
+          "project": "StarryX",
+          "path": "xmodules/xvma/src/lib.rs",
+          "line": 126,
+          "needle": "pub fn get_buf",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xvma/src/lib.rs#L126"
+        },
+        {
+          "project": "StarryX",
+          "path": "xcore/src/mm/uspace.rs",
+          "line": 74,
+          "needle": "pub fn populate_file_pages",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xcore/src/mm/uspace.rs#L74"
+        }
+      ]
+    },
+    {
+      "id": "F03",
+      "topic": "Explicit cache states do not establish retry/short-write/rmap correctness",
+      "scope": "Static source facts and explicitly labeled inferences; not runtime bug certification",
+      "sources": [
+        {
+          "project": "StarryX",
+          "path": "xmodules/xcache/src/lib.rs",
+          "line": 215,
+          "needle": "pub fn write_back_page",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xcache/src/lib.rs#L215"
+        },
+        {
+          "project": "StarryX",
+          "path": "xmodules/xcache/src/lib.rs",
+          "line": 111,
+          "needle": "LruCache::unbounded()",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xmodules/xcache/src/lib.rs#L111"
+        },
+        {
+          "project": "StarryX",
+          "path": "xapi/src/mm/mmap.rs",
+          "line": 212,
+          "needle": "pub fn sys_msync",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xapi/src/mm/mmap.rs#L212"
+        },
+        {
+          "project": "NoAxiom",
+          "path": "NoAxiom/kernel/src/syscall/syscall.rs",
+          "line": 31,
+          "needle": "SYS_MSYNC =>",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/syscall/syscall.rs#L31"
+        }
+      ]
+    },
+    {
+      "id": "F04",
+      "topic": "Wait registration, notification, signal and cancellation boundaries",
+      "scope": "Static source facts and explicitly labeled inferences; not runtime bug certification",
+      "sources": [
+        {
+          "project": "Chronix",
+          "path": "os/src/utils/async_utils.rs",
+          "line": 213,
+          "needle": "struct SuspendFuture",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/os/src/utils/async_utils.rs#L213"
+        },
+        {
+          "project": "StarryX",
+          "path": "arceos/modules/axtask/src/wait_queue.rs",
+          "line": 89,
+          "needle": "pub fn wait_until",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/arceos/modules/axtask/src/wait_queue.rs#L89"
+        },
+        {
+          "project": "StarryX",
+          "path": "xapi/src/task/wait.rs",
+          "line": 85,
+          "needle": "child_exit_wq.wait()",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xapi/src/task/wait.rs#L85"
+        },
+        {
+          "project": "NoAxiom",
+          "path": "NoAxiom/kernel/src/task/wait.rs",
+          "line": 20,
+          "needle": "pub struct WaitChildFuture",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/task/wait.rs#L20"
+        },
+        {
+          "project": "NoAxiom",
+          "path": "NoAxiom/kernel/src/task/signal.rs",
+          "line": 251,
+          "needle": "self.wake_unchecked()",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/task/signal.rs#L251"
+        },
+        {
+          "project": "MangoCore",
+          "path": "os/src/task/manager.rs",
+          "line": 1189,
+          "needle": "fn wait_event_impl",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/task/manager.rs#L1189"
+        }
+      ]
+    },
+    {
+      "id": "F05",
+      "topic": "Range extraction, all-alias ownership and VM/I/O separation",
+      "scope": "Static source facts and explicitly labeled inferences; not runtime bug certification",
+      "sources": [
+        {
+          "project": "MangoCore",
+          "path": "os/src/syscall/fs/sys_msync.rs",
+          "line": 3,
+          "needle": "pub fn sys_msync",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/syscall/fs/sys_msync.rs#L3"
+        },
+        {
+          "project": "MangoCore",
+          "path": "os/src/mm/address_space.rs",
+          "line": 746,
+          "needle": "pub fn msync_page_ranges",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/mm/address_space.rs#L746"
+        },
+        {
+          "project": "MangoCore",
+          "path": "os/src/mm/vma.rs",
+          "line": 96,
+          "needle": "pub(crate) struct FileVmaRmap",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/mm/vma.rs#L96"
+        },
+        {
+          "project": "MangoCore",
+          "path": "os/src/fs/page_cache.rs",
+          "line": 1031,
+          "needle": "fn mkclean_page",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/fs/page_cache.rs#L1031"
+        }
+      ]
+    },
+    {
+      "id": "F06",
+      "topic": "Borrowed locked bytes and drain-to-quiescence differ from controlled B",
+      "scope": "Static source facts and explicitly labeled inferences; not runtime bug certification",
+      "sources": [
+        {
+          "project": "MangoCore",
+          "path": "os/src/fs/page_cache.rs",
+          "line": 645,
+          "needle": "struct PageBytesReadGuard",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/fs/page_cache.rs#L645"
+        },
+        {
+          "project": "MangoCore",
+          "path": "os/src/fs/page_cache.rs",
+          "line": 3167,
+          "needle": "fn writeback_page_impl",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/fs/page_cache.rs#L3167"
+        },
+        {
+          "project": "MangoCore",
+          "path": "os/src/fs/page_cache.rs",
+          "line": 3418,
+          "needle": "pub fn writeback_range",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/fs/page_cache.rs#L3418"
+        },
+        {
+          "project": "MangoCore",
+          "path": "os/src/fs/page_cache.rs",
+          "line": 515,
+          "needle": "fn complete_writeback",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/fs/page_cache.rs#L515"
+        }
+      ]
+    },
+    {
+      "id": "F07",
+      "topic": "HAL layering is not the semantic guarantee of write re-observation",
+      "scope": "Static source facts and explicitly labeled inferences; not runtime bug certification",
+      "sources": [
+        {
+          "project": "Chronix",
+          "path": "hal/src/component/pagetable/riscv64.rs",
+          "line": 229,
+          "needle": "fn set_dirty",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/hal/src/component/pagetable/riscv64.rs#L229"
+        },
+        {
+          "project": "Chronix",
+          "path": "hal/src/component/trap/loongarch64/mod.rs",
+          "line": 457,
+          "needle": "fn handle_page_modify_fault",
+          "url": "https://github.com/THRAI/chronix/blob/413b2c0f774c3e88f426ae7a1024cabcdc1a821c/hal/src/component/trap/loongarch64/mod.rs#L457"
+        },
+        {
+          "project": "NoAxiom",
+          "path": "NoAxiom/lib/arch/src/common/full.rs",
+          "line": 4,
+          "needle": "pub trait ArchFull",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/lib/arch/src/common/full.rs#L4"
+        },
+        {
+          "project": "NoAxiom",
+          "path": "NoAxiom/lib/arch/src/common/memory.rs",
+          "line": 55,
+          "needle": "pub trait ArchMemory",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/lib/arch/src/common/memory.rs#L55"
+        }
+      ]
+    },
+    {
+      "id": "F08",
+      "topic": "Backend/error/measurement boundaries and integration cost",
+      "scope": "Static source facts and explicitly labeled inferences; not runtime bug certification",
+      "sources": [
+        {
+          "project": "StarryX",
+          "path": "xapi/src/fs/io.rs",
+          "line": 227,
+          "needle": "pub fn sys_fsync",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xapi/src/fs/io.rs#L227"
+        },
+        {
+          "project": "StarryX",
+          "path": "xcore/src/fs/fd/file.rs",
+          "line": 85,
+          "needle": "pub fn sync(&self",
+          "url": "https://github.com/2zuqisong/StarryX/blob/3a3971c9047fbcea4ecbf75b22206e5bfbd971ec/xcore/src/fs/fd/file.rs#L85"
+        },
+        {
+          "project": "NoAxiom",
+          "path": "NoAxiom/kernel/src/fs/pagecache.rs",
+          "line": 110,
+          "needle": "block_on(file.base_write",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/fs/pagecache.rs#L110"
+        },
+        {
+          "project": "NoAxiom",
+          "path": "NoAxiom/kernel/src/syscall/syscall.rs",
+          "line": 30,
+          "needle": "SYS_FSYNC =>",
+          "url": "https://github.com/NoAxiom/NoAxiom-OS/blob/77c4a15c75a7af9b31fa723b7095f3e53f9950e9/NoAxiom/kernel/src/syscall/syscall.rs#L30"
+        },
+        {
+          "project": "MangoCore",
+          "path": "os/src/fs/ext4_backend.rs",
+          "line": 18,
+          "needle": "features are mutually exclusive",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/fs/ext4_backend.rs#L18"
+        },
+        {
+          "project": "MangoCore",
+          "path": "os/Cargo.toml",
+          "line": 98,
+          "needle": "default =",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/Cargo.toml#L98"
+        },
+        {
+          "project": "MangoCore",
+          "path": "os/src/task/perf.rs",
+          "line": 1172,
+          "needle": "pub fn record_wake_to_run",
+          "url": "https://github.com/Mango-Iced-Americano/MangoCore/blob/2c9691974f9cb6a7de4da46e1a37d1e64d9a98ac/os/src/task/perf.rs#L1172"
+        }
+      ]
+    }
+  ]
+}

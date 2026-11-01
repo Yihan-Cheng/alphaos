@@ -1,0 +1,741 @@
+{
+  "task": "S3-R03",
+  "planned_date": "2026-10-31",
+  "actual_date": "2026-10-29",
+  "timezone": "Asia/Shanghai",
+  "task_status": "COMPLETE_COMPARISON_USER_ACCEPTED_O2",
+  "comparison_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+  "R04": {
+    "planned_date": "2026-11-01",
+    "material_ready_date": "2026-10-29",
+    "status": "ARCHITECTURE_DIRECTION_AND_RESPONSIBILITY_ACCEPTED",
+    "user_selection": "O2",
+    "confirmed_date": "2026-11-01",
+    "detailed_risks": "Continue in R05; not verified"
+  },
+  "decision_record": "docs/04-technical-decisions.md#d03-03--受控-b-的架构职责与所有权",
+  "candidate_architectures": "docs/03-architecture-and-research.md#s3-r03--架构演进备选",
+  "mechanism_constraint": "D03-01 accepted controlled B remains unchanged; O1/O2/O3 are ownership/architecture alternatives, not A/B/C writeback mechanisms",
+  "candidates": [
+    {
+      "id": "O1",
+      "name": "Canonical inode as coordination owner"
+    },
+    {
+      "id": "O2",
+      "name": "Independent shared file-state object"
+    },
+    {
+      "id": "O3",
+      "name": "Per-file coordination service with bounded request queue"
+    }
+  ],
+  "recommendation": "O2",
+  "recommendation_status": "Accepted",
+  "selected_option": "O2",
+  "user_confirmation": {
+    "date": "2026-11-01",
+    "authority": "Explicit user decision in conversation",
+    "scope": "existing ext4; riscv64/loongarch64; single-core multiprocess and asynchronous concurrency",
+    "accepted": "Architecture direction, responsibility boundaries and all ten technical constraints",
+    "constraints_record": "docs/04-technical-decisions.md#d03-03-完整决定与技术约束",
+    "executor": "Existing executor/scheduler and direct async calls; no dedicated O3 service",
+    "not_selected": {
+      "O1": "Canonical inode/name lifetime has not been proven low cost; whole inode unification expands scope",
+      "O3": "Insufficient benefit for dedicated service/queue/backpressure/exit protocol"
+    }
+  },
+  "detailed_protocol_complete": false,
+  "implementation_gates": "NOT_RUN",
+  "source_inputs": [
+    {
+      "path": "os/src/fs/vfs/inode.rs",
+      "sha256": "749f8ffa64cb005df392c14a5b965ff6d184f50dd46f51aba886979b7d8e2f90",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+      "anchors": [
+        {
+          "line": 45,
+          "needle": "ino: inode_alloc()"
+        },
+        {
+          "line": 212,
+          "needle": "fn inode_alloc()"
+        }
+      ]
+    },
+    {
+      "path": "os/src/fs/vfs/superblock.rs",
+      "sha256": "7ba516e89a7e0397cf49a54d21fa68e0c499097be9211b9c50e39822e69cafba",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+      "anchors": [
+        {
+          "line": 15,
+          "needle": "pub struct SuperBlockInner"
+        }
+      ]
+    },
+    {
+      "path": "os/src/fs/vfs/dentry.rs",
+      "sha256": "468390ca5488bb57bff805c4102ef32b4dfa8e9ab46f5ecfa78624a81d5ce298",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+      "anchors": [
+        {
+          "line": 16,
+          "needle": "pub struct DentryInner"
+        }
+      ]
+    },
+    {
+      "path": "os/src/fs/ext4/inode.rs",
+      "sha256": "e1f5a533f1d6b59470a4ee9478a9dd5f794215a16eb4f8589db774ba2f11a75c",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+      "anchors": [
+        {
+          "line": 68,
+          "needle": "cache: Arc::new(PageCache::new())"
+        },
+        {
+          "line": 154,
+          "needle": "fn lookup"
+        }
+      ]
+    },
+    {
+      "path": "os/src/fs/ext4/dentry.rs",
+      "sha256": "3ff02e62645a8aa6bd8977344e3f24502440de3ac86a5343f27ad8793d86fc44",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+      "anchors": [
+        {
+          "line": 46,
+          "needle": "fn load_child_dentry"
+        }
+      ]
+    },
+    {
+      "path": "os/src/fs/ext4/file.rs",
+      "sha256": "993c408a324a43a05395b325d20672a010fd871a4a81d756b83c8c8a52bd0d37",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+      "anchors": [
+        {
+          "line": 107,
+          "needle": "async fn write"
+        }
+      ]
+    },
+    {
+      "path": "third_party/lwext4_rust/src/file.rs",
+      "sha256": "5117f3375e89364780b093a60a04121e5955b9ccaab91963c6601be8e8204e71",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+      "anchors": [
+        {
+          "line": 9,
+          "needle": "file_desc: ext4_file"
+        },
+        {
+          "line": 82,
+          "needle": "pub fn file_close"
+        }
+      ]
+    },
+    {
+      "path": "third_party/lwext4_rust/c/lwext4/include/ext4.h",
+      "sha256": "26049dd1dae003a55d98c2112ba44d2837532339ff0051f853664f10e41fedfa",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+      "anchors": [
+        {
+          "line": 71,
+          "needle": "typedef struct ext4_file"
+        },
+        {
+          "line": 77,
+          "needle": "uint32_t inode;"
+        }
+      ]
+    },
+    {
+      "path": "third_party/lwext4_rust/c/lwext4/src/ext4.c",
+      "sha256": "a8948ff8172308443752752317471cf9e2d5a453d3b520e52cb30d03f2a302bf",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+      "anchors": [
+        {
+          "line": 1598,
+          "needle": "file->inode = 0;"
+        }
+      ]
+    },
+    {
+      "path": "os/src/mm/vm/uvm.rs",
+      "sha256": "1afae87ea7c4a3ae0984dab5bcce0ed3b1516667a184e99cf3f20e577e81df84",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+      "anchors": [
+        {
+          "line": 413,
+          "needle": "pub fn handle_page_fault"
+        },
+        {
+          "line": 651,
+          "needle": "fn split_off"
+        },
+        {
+          "line": 701,
+          "needle": "fn clone_cow"
+        },
+        {
+          "line": 1212,
+          "needle": "pub struct UserVmPagesLocker"
+        }
+      ]
+    },
+    {
+      "path": "os/src/mm/user.rs",
+      "sha256": "7fb9a72b2a089d21014008ee59719addba5d804c1d4393257ab028e9883053d8",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+      "anchors": [
+        {
+          "line": 63,
+          "needle": "pub fn ensure_read(self"
+        },
+        {
+          "line": 75,
+          "needle": "pub fn ensure_write(self"
+        }
+      ]
+    },
+    {
+      "path": "os/src/trap/mod.rs",
+      "sha256": "6efbdbd98f559b7ca7f5d90f3357806d304cc9da8cc7c721fad2f28381d6ab30",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+      "anchors": [
+        {
+          "line": 107,
+          "needle": "let res = task.with_mut_vm_space(|vm_space| vm_space.handle_page_fault"
+        }
+      ]
+    },
+    {
+      "path": "os/src/task/task.rs",
+      "sha256": "6eed424ee633f03bc04fb89f0defd6cd7f06284413b24f35c39502c9b0c57c7c",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+      "anchors": [
+        {
+          "line": 62,
+          "needle": "pub type Shared<T>"
+        }
+      ]
+    },
+    {
+      "path": "os/src/executor/mod.rs",
+      "sha256": "9781171856357a6c17d77e5e735daa7087ce5fc21768657dc78ad304ae5f6b4e",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+      "anchors": [
+        {
+          "line": 61,
+          "needle": "pub fn spawn"
+        }
+      ]
+    },
+    {
+      "path": "os/src/utils/async_utils.rs",
+      "sha256": "b3197e9cc5ffe61515dc6082d433ccdad144075c512203b9b273be9a089cb567",
+      "matches_commit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+      "anchors": [
+        {
+          "line": 213,
+          "needle": "struct SuspendFuture"
+        }
+      ]
+    }
+  ],
+  "reference_lock": "docs/baseline/stage3-architecture-sources.json",
+  "reference_lock_sha256": "4b990fa02c3c2154a55014a2ab7f07f44b158e389b84167486ea017e320dc82d",
+  "reference_research": "docs/baseline/stage3-architecture-results.json",
+  "kernel_modified": false,
+  "runtime_retested": false,
+  "performance_measured": false,
+  "production_reference_code_imported": false,
+  "core_architecture_selected": true,
+  "committed_or_pushed": false,
+  "execution_readme": "tests/results/20261029T100913.634069Z-r03-review/README.md",
+  "validation_evidence": "tests/results/20261029T100913.634069Z-r03-review/result.json",
+  "validation_status": "PASS_DOCUMENT_AND_SOURCE_CHECKS_ONLY",
+  "next_checkpoint": "S4-01 interface/allocation/prototype preparation review, not started; keep original prototype checkpoints and decide full delivery dates after evidence",
+  "source_check": {
+    "evidence": "tests/results/20261029T100913.634069Z-r03-review/source-check.json",
+    "sha256": "f42ff6697e5632778a787d7e006315ba23bccd5afb3123644eb759e545c2d02d"
+  },
+  "decision_notification": {
+    "required_channels": [
+      "conversation",
+      "document"
+    ],
+    "reminded_in_conversation": true,
+    "document_status": "B/O2/backend session and prototype-first checkpoint policy Accepted; no current pending user decisions",
+    "basis": "Explicit user decision 2026-11-01; prior chat/document notification requirement remains"
+  },
+  "status_as_of": "2026-11-01",
+  "R05": {
+    "planned_date": "2026-11-02",
+    "started_date": "2026-11-01",
+    "status": "COMPLETE_V1_RESEARCH_DESIGN_AND_CHECKPOINT_PLAN",
+    "design": "docs/03-architecture-and-research.md#s3-r05--详细协议设计",
+    "pending_discussion": null,
+    "selected_backend_reclamation": "SESSION_PINNING_AND_DEFERRED_RECLAMATION",
+    "detailed_protocol_complete": false,
+    "numeric_budgets_fixed": true,
+    "complete_lock_dependency_proof": false,
+    "finite_sync_boundary_proof_complete": false,
+    "prerequisite_prototypes_started": false,
+    "architecture_acceptance": "NOT_RUN",
+    "kernel_modified": false,
+    "runtime_retested": false,
+    "performance_measured": false,
+    "validation_evidence": "tests/results/20261101T064802.975534Z-r05-checkpoint-decision/result.json",
+    "source_evidence": "tests/results/20261101T062423.841900Z-r05-protocol-design/source-check.json",
+    "source_inputs": [
+      {
+        "path": "third_party/lwext4_rust/c/lwext4/src/ext4.c",
+        "sha256": "a8948ff8172308443752752317471cf9e2d5a453d3b520e52cb30d03f2a302bf",
+        "fixed_commit_sha256": "a8948ff8172308443752752317471cf9e2d5a453d3b520e52cb30d03f2a302bf",
+        "matches_commit": true
+      },
+      {
+        "path": "third_party/lwext4_rust/c/lwext4/src/ext4_fs.c",
+        "sha256": "64895e42067c83d9d1b7f6c6c2122f1ee421c407f7009c985352c5db67949c7d",
+        "fixed_commit_sha256": "64895e42067c83d9d1b7f6c6c2122f1ee421c407f7009c985352c5db67949c7d",
+        "matches_commit": true
+      },
+      {
+        "path": "third_party/lwext4_rust/src/file.rs",
+        "sha256": "5117f3375e89364780b093a60a04121e5955b9ccaab91963c6601be8e8204e71",
+        "fixed_commit_sha256": "5117f3375e89364780b093a60a04121e5955b9ccaab91963c6601be8e8204e71",
+        "matches_commit": true
+      },
+      {
+        "path": "os/src/fs/ext4/inode.rs",
+        "sha256": "e1f5a533f1d6b59470a4ee9478a9dd5f794215a16eb4f8589db774ba2f11a75c",
+        "fixed_commit_sha256": "e1f5a533f1d6b59470a4ee9478a9dd5f794215a16eb4f8589db774ba2f11a75c",
+        "matches_commit": true
+      },
+      {
+        "path": "os/src/mm/vm/uvm.rs",
+        "sha256": "1afae87ea7c4a3ae0984dab5bcce0ed3b1516667a184e99cf3f20e577e81df84",
+        "fixed_commit_sha256": "1afae87ea7c4a3ae0984dab5bcce0ed3b1516667a184e99cf3f20e577e81df84",
+        "matches_commit": true
+      },
+      {
+        "path": "os/src/mm/user.rs",
+        "sha256": "7fb9a72b2a089d21014008ee59719addba5d804c1d4393257ab028e9883053d8",
+        "fixed_commit_sha256": "7fb9a72b2a089d21014008ee59719addba5d804c1d4393257ab028e9883053d8",
+        "matches_commit": true
+      },
+      {
+        "path": "os/src/trap/mod.rs",
+        "sha256": "6efbdbd98f559b7ca7f5d90f3357806d304cc9da8cc7c721fad2f28381d6ab30",
+        "fixed_commit_sha256": "6efbdbd98f559b7ca7f5d90f3357806d304cc9da8cc7c721fad2f28381d6ab30",
+        "matches_commit": true
+      },
+      {
+        "path": "os/src/executor/mod.rs",
+        "sha256": "9781171856357a6c17d77e5e735daa7087ce5fc21768657dc78ad304ae5f6b4e",
+        "fixed_commit_sha256": "9781171856357a6c17d77e5e735daa7087ce5fc21768657dc78ad304ae5f6b4e",
+        "matches_commit": true
+      },
+      {
+        "path": "os/src/fs/page/cache.rs",
+        "sha256": "fd00c1a5db337aae0d5655183ca063d742194c0e06f05d24670ee1e2efb04fd6",
+        "fixed_commit_sha256": "fd00c1a5db337aae0d5655183ca063d742194c0e06f05d24670ee1e2efb04fd6",
+        "matches_commit": true
+      },
+      {
+        "path": "os/src/fs/page/page.rs",
+        "sha256": "9ccaedbf093cfa056d03936d89df5d372771a22058d6ecd0446177854149795f",
+        "fixed_commit_sha256": "9ccaedbf093cfa056d03936d89df5d372771a22058d6ecd0446177854149795f",
+        "matches_commit": true
+      },
+      {
+        "path": "third_party/lwext4_rust/src/blockdev.rs",
+        "sha256": "93d6dc5b3eef9fc4a34fb9559f2520fa1446030489f2ca685a7d6d67b30a4d12",
+        "fixed_commit_sha256": "93d6dc5b3eef9fc4a34fb9559f2520fa1446030489f2ca685a7d6d67b30a4d12",
+        "matches_commit": true
+      },
+      {
+        "path": "third_party/lwext4_rust/c/lwext4/src/ext4_mkfs.c",
+        "sha256": "018c843f38f02a5fb36b1129deb1287fda30cccdf4163a2980b9026aa6ea1a33",
+        "fixed_commit_sha256": "018c843f38f02a5fb36b1129deb1287fda30cccdf4163a2980b9026aa6ea1a33",
+        "matches_commit": true
+      },
+      {
+        "path": "third_party/lwext4_rust/c/lwext4/src/ext4_ialloc.c",
+        "sha256": "4a7873fd55f21ae1454effc2daa6ee8477e1b2754a6cd11106c39988827f612a",
+        "fixed_commit_sha256": "4a7873fd55f21ae1454effc2daa6ee8477e1b2754a6cd11106c39988827f612a",
+        "matches_commit": true
+      },
+      {
+        "path": "third_party/lwext4_rust/c/lwext4/include/ext4.h",
+        "sha256": "26049dd1dae003a55d98c2112ba44d2837532339ff0051f853664f10e41fedfa",
+        "fixed_commit_sha256": "26049dd1dae003a55d98c2112ba44d2837532339ff0051f853664f10e41fedfa",
+        "matches_commit": true
+      },
+      {
+        "path": "os/src/devices/mod.rs",
+        "sha256": "0bfe951294eaf2f31ecb1c7ef772b9f0cc1ddbb63211432d71c3bc1d747a4ee6",
+        "fixed_commit_sha256": "0bfe951294eaf2f31ecb1c7ef772b9f0cc1ddbb63211432d71c3bc1d747a4ee6",
+        "matches_commit": true
+      },
+      {
+        "path": "os/src/fs/ext4/disk.rs",
+        "sha256": "45e0d023911b73e882237e22e5ce0575b54d9272fc4b9cb17fcaea83cad79668",
+        "fixed_commit_sha256": "45e0d023911b73e882237e22e5ce0575b54d9272fc4b9cb17fcaea83cad79668",
+        "matches_commit": true
+      },
+      {
+        "path": "os/src/mm/allocator/heap_allocator.rs",
+        "sha256": "5b162a3ebe488fc66a488e06b574105c5065185eb9319ca1deeb5e1910db05ac",
+        "fixed_commit_sha256": "5b162a3ebe488fc66a488e06b574105c5065185eb9319ca1deeb5e1910db05ac",
+        "matches_commit": true
+      },
+      {
+        "path": "os/src/syscall/mod.rs",
+        "sha256": "6e65eb0a265e14543c6d6f13937641a9be0ff9e90781a9358d0c4892921bdb4f",
+        "fixed_commit_sha256": "6e65eb0a265e14543c6d6f13937641a9be0ff9e90781a9358d0c4892921bdb4f",
+        "matches_commit": true
+      },
+      {
+        "path": "os/src/syscall/fs.rs",
+        "sha256": "25b8a2e79bf985e901da6f10cbf233851308934569fa74ca1c744ce48184e586",
+        "fixed_commit_sha256": "25b8a2e79bf985e901da6f10cbf233851308934569fa74ca1c744ce48184e586",
+        "matches_commit": true
+      },
+      {
+        "path": "hal/src/component/pagetable/riscv64.rs",
+        "sha256": "f38fe21428987d4a4f43e2a7a4b50e1971d3f74df4f3de0c25a45838be41d674",
+        "fixed_commit_sha256": "f38fe21428987d4a4f43e2a7a4b50e1971d3f74df4f3de0c25a45838be41d674",
+        "matches_commit": true
+      },
+      {
+        "path": "hal/src/component/pagetable/loongarch64.rs",
+        "sha256": "ef368a1d9dabdb8a5f0517e44c7bf42c9efb3bc5e97d37ae2345df966ce6920a",
+        "fixed_commit_sha256": "ef368a1d9dabdb8a5f0517e44c7bf42c9efb3bc5e97d37ae2345df966ce6920a",
+        "matches_commit": true
+      },
+      {
+        "path": "hal/src/component/trap/loongarch64/mod.rs",
+        "sha256": "9220ce92b67a13da0287af8acfc19adbd6fd358a0e27b8f488027fa9d76fa02f",
+        "fixed_commit_sha256": "9220ce92b67a13da0287af8acfc19adbd6fd358a0e27b8f488027fa9d76fa02f",
+        "matches_commit": true
+      },
+      {
+        "path": "os/src/signal/mod.rs",
+        "sha256": "2b02b1700601125f909c847ba3e022b7f4de140c961eb3c2651c03906757b1b9",
+        "fixed_commit_sha256": "2b02b1700601125f909c847ba3e022b7f4de140c961eb3c2651c03906757b1b9",
+        "matches_commit": true
+      }
+    ],
+    "execution_readme": "tests/results/20261101T064802.975534Z-r05-checkpoint-decision/README.md",
+    "user_constraint_sections": 10,
+    "added_architecture_acceptance_categories": 8,
+    "documentation_check_status": "PASS_DOCUMENT_FIXED_SOURCE_AND_CALL_INVENTORY_ONLY",
+    "findings": [
+      {
+        "source": "third_party/lwext4_rust/c/lwext4/src/ext4.c",
+        "symbol": "ext4_fremove",
+        "line": 1439,
+        "fact": "Last-link removal truncates content then frees inode; ext4_file alone is not validated session pinning"
+      },
+      {
+        "source": "third_party/lwext4_rust/c/lwext4/src/ext4.c",
+        "symbol": "ext4_fclose",
+        "line": 1592,
+        "fact": "Close only clears descriptor fields; no matching live-session pin accounting in this function"
+      },
+      {
+        "source": "third_party/lwext4_rust/c/lwext4/src/ext4_fs.c",
+        "symbol": "ext4_fs_alloc_inode",
+        "line": 855,
+        "fact": "New inode initialization sets generation to 0 at line 921; existing generation is not sufficient reuse protection"
+      },
+      {
+        "source": "third_party/lwext4_rust/c/lwext4/src/ext4.c",
+        "symbol": "ext4_ftruncate_no_lock",
+        "line": 1605,
+        "fact": "Requested size >= current size returns success without extending; unified EOF needs explicit extension protocol"
+      }
+    ],
+    "backend_reclamation_decision": {
+      "status": "Accepted",
+      "confirmed_date": "2026-11-01",
+      "authority": "Explicit user answer to the conversation choice",
+      "user_answer": "后端会话固定＋延迟回收（推荐，需补 C/Rust 后端回归）",
+      "record": "docs/04-technical-decisions.md#r05--后端会话与最终-unlink已决定",
+      "scope": "C/Rust backend session pinning, deferred reclaim and regression; original B/O2 scope and all gates retained",
+      "not_selected": "Managed internal retention hard links"
+    },
+    "initial_design_evidence": "tests/results/20261101T053120.114643Z-d03-03-accept-r05/result.json",
+    "backend_protocol": {
+      "status": "REFINED_DESIGN_DRAFT_NOT_IMPLEMENTED",
+      "design": "docs/03-architecture-and-research.md#r05-后端会话固定与延迟回收协议",
+      "source_evidence": "tests/results/20261101T060303.109066Z-r05-backend-session-decision/source-check.json",
+      "call_inventory": "tests/results/20261101T060303.109066Z-r05-backend-session-decision/backend-call-inventory.json",
+      "classified_call_sites": 15,
+      "source_files_checked": 16,
+      "implementation_status": "NOT_IMPLEMENTED",
+      "C_Rust_runtime_regression": "NOT_RUN",
+      "new_regression_groups": 12,
+      "pending_user_selection": false,
+      "design_scope": [
+        "Backend-derived FileKey and two-level unique publication",
+        "Session pin versus namespace link and content lifetime",
+        "Deferred reclaim with allocator/bitmap failure coordination",
+        "External retention root and no strong mount-state cycle",
+        "O_TRUNC, recursive deletion, rename replacement, allocation rollback and unmount entry coverage",
+        "Offset/EOF and device byte-count/error propagation regression"
+      ]
+    },
+    "backend_regression_plan": "docs/03-architecture-and-research.md#r05-crust-后端回归计划",
+    "v1_delivered_date": "2026-11-01",
+    "protocol_v1_delivered": true,
+    "detail_status": "V1 specification delivered; S4-01 interface/allocation review and actual protocol verification not performed",
+    "budgets": {
+      "scope": "V1_SINGLE_CORE_PREREQUISITE_CONFIGURATION_NOT_MEASURED",
+      "cached_pages_global": 16384,
+      "cached_pages_per_file": 8192,
+      "dirty_pages_global": 8192,
+      "dirty_pages_per_file": 4096,
+      "snapshots_and_ops_global": 64,
+      "snapshots_and_ops_per_file": 8,
+      "progress_reserved_slots": 4,
+      "user_staging_pages_global": 16,
+      "user_staging_pages_per_task": 2,
+      "active_file_states_global": 4096,
+      "backend_identity_records_global": 8192,
+      "mapping_tokens_global": 16384,
+      "mapping_tokens_per_vm": 2048,
+      "mapping_tokens_per_file": 8192,
+      "sync_tickets_global": 32,
+      "sync_tickets_per_file": 8,
+      "sync_tickets_per_task": 4,
+      "sync_targets_global": 65536,
+      "sync_targets_per_ticket": 8192,
+      "wait_registrations_global": 8192,
+      "exact_errors_per_file": 64,
+      "error_summary_per_file": 1,
+      "metadata_allocated_bytes_global": 16777216,
+      "page_bytes": 4096,
+      "charge_actual_allocated_layout": true,
+      "fallible_allocation_required": true,
+      "production_capacity_verified": false
+    },
+    "design_lock_dependency_review_complete": true,
+    "finite_sync_boundary_design_complete": true,
+    "timebox": {
+      "status": "Accepted",
+      "original_hours": [
+        40,
+        60
+      ],
+      "estimate_hours": [
+        80,
+        126
+      ],
+      "basis": "Forward task estimates, not measured runtime or guaranteed schedule",
+      "work_packages": [
+        {
+          "id": "wait_budget_retention",
+          "low_hours": 8,
+          "high_hours": 12
+        },
+        {
+          "id": "C_session_identity_reclaim",
+          "low_hours": 14,
+          "high_hours": 22
+        },
+        {
+          "id": "Rust_state_cache_EOF",
+          "low_hours": 10,
+          "high_hours": 16
+        },
+        {
+          "id": "HAL_G_B1",
+          "low_hours": 8,
+          "high_hours": 14
+        },
+        {
+          "id": "VM_uaccess_G_B2_G_B3",
+          "low_hours": 16,
+          "high_hours": 24
+        },
+        {
+          "id": "finite_sync_conditional_integration",
+          "low_hours": 12,
+          "high_hours": 20
+        },
+        {
+          "id": "dual_arch_regression_basic_costs",
+          "low_hours": 12,
+          "high_hours": 18
+        }
+      ],
+      "example_hours_per_day": 5,
+      "example_days": [
+        16,
+        26
+      ],
+      "example_start": "2026-11-03",
+      "arithmetic_end_dates": [
+        "2026-11-18",
+        "2026-11-28"
+      ],
+      "dates_approved": false,
+      "selected_response": "PROTOTYPE_CHECKPOINTS_FIRST_THEN_SET_FULL_DELIVERY",
+      "recommendation": "Keep complete B/O2 scope and extend delivery window; calibrate after prototypes",
+      "confirmed_date": "2026-11-01",
+      "authority": "Explicit user answer in conversation",
+      "user_answer": "先按原日期检查原型，再决定完整交付日期",
+      "decision_record": "docs/04-technical-decisions.md#r05--工期时间盒与后续检查点已决定",
+      "dates_approved_definition": "New full delivery dates only; illustrative dates remain unapproved",
+      "retained_checkpoint_dates_approved": true,
+      "full_delivery_date": null,
+      "full_schedule_pending_until": "Prototype evidence, blockers, remaining work and available effective time reviewed with user",
+      "checkpoint_dates": [
+        {
+          "task": "S4-01",
+          "from": "2026-11-03",
+          "to": "2026-11-04",
+          "kind": "Interface/allocation/prototype preparation review"
+        },
+        {
+          "task": "S4-02",
+          "from": "2026-11-05",
+          "to": "2026-11-06",
+          "kind": "Actual prototype evidence and per-architecture gate status checkpoint; not a promise that all gates pass"
+        },
+        {
+          "task": "S4-03",
+          "from": "2026-11-07",
+          "to": "2026-11-09",
+          "kind": "Conditional integration only after all gates pass"
+        },
+        {
+          "task": "S4-04",
+          "from": "2026-11-10",
+          "to": "2026-11-12",
+          "kind": "Conditional regression progress, not full delivery deadline"
+        },
+        {
+          "task": "internal_demo",
+          "from": "2026-11-19",
+          "to": "2026-11-19",
+          "kind": "Only actually verified workflows/prototype evidence"
+        }
+      ]
+    },
+    "model_evidence": "tests/results/20261101T063517.095967Z-r05-protocol-model/result.json",
+    "model_status": "PASS_BOUNDED_ABSTRACT_ONLY",
+    "model_checks": 17,
+    "model_implementation_gates": "NOT_RUN",
+    "previous_validation_evidence": "tests/results/20261101T060303.109066Z-r05-backend-session-decision/result.json",
+    "spec_review_status": "PASS_V1_DOCUMENT_FIXED_SOURCE_AND_BOUNDED_MODEL_CHECKS_ONLY",
+    "all_prerequisite_runtime_gates": "NOT_RUN",
+    "model_assumptions_and_limits": "Model assumes atomic transitions, effective TLB acknowledgment and fair completed service; actual implementation gates NOT_RUN",
+    "runtime_lock_verified": false,
+    "production_capacity_verified": false,
+    "api_migration_review": "S4-01 must verify async syscall dispatch, fault retry, staged copy, fallible allocation and all kernel writes to shared file mappings",
+    "previous_model_attempts": [
+      "tests/results/20261101T062715.249174Z-r05-protocol-model/result.json"
+    ],
+    "completed_date": "2026-11-01",
+    "completion_scope": "Research/design specification, resource budgets, verification/task decomposition and user-confirmed checkpoint policy only; S4-01 interface review, prototypes and actual runtime verification not started",
+    "prior_v1_design_validation_evidence": "tests/results/20261101T062423.841900Z-r05-protocol-design/result.json",
+    "checkpoint_decision_validation_evidence": "tests/results/20261101T064802.975534Z-r05-checkpoint-decision/result.json"
+  },
+  "next_task": {
+    "id": "S4-01",
+    "status": "NOT_STARTED",
+    "all_runtime_gates": "NOT_RUN"
+  },
+  "handoff_release": {
+    "as_of": "2026-11-01",
+    "entrypoint": "docs/stage-records/README.md#第四阶段新对话交接",
+    "stage3_summary": "docs/stage-records/S03-简要总结-基准研究与第四阶段交接.md",
+    "requirements": "AGENTS.md",
+    "next_task": {
+      "id": "S4-01",
+      "status": "NOT_STARTED"
+    },
+    "kernel_baseline": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+    "no_production_kernel_changes": true,
+    "current_pending_user_decisions": [],
+    "verification_evidence": "tests/results/20261101T065757.901512Z-stage123-handoff-release/result.json",
+    "verification_checks": [
+      {
+        "name": "input-audit",
+        "command": [
+          "python3",
+          "automation/stage3_snapshot.py"
+        ],
+        "exit_code": 0,
+        "evidence": "tests/results/20261101T070336.950648Z-stage3-inputs/result.json",
+        "scope": "INPUT_OR_SOURCE_TRACEABILITY_ONLY"
+      },
+      {
+        "name": "reference-audit",
+        "command": [
+          "python3",
+          "automation/check_architecture_references.py"
+        ],
+        "exit_code": 0,
+        "evidence": "tests/results/20261101T070336.996917Z-stage3-architecture/result.json",
+        "scope": "INPUT_OR_SOURCE_TRACEABILITY_ONLY"
+      },
+      {
+        "name": "capability-audit",
+        "command": [
+          "python3",
+          "automation/check_capabilities.py"
+        ],
+        "exit_code": 0,
+        "evidence": "tests/results/20261101T070336.962074Z-capabilities/result.json",
+        "scope": "INPUT_OR_SOURCE_TRACEABILITY_ONLY"
+      },
+      {
+        "name": "writeback-model",
+        "command": [
+          "python3",
+          "tests/research/writeback_model.py"
+        ],
+        "exit_code": 0,
+        "evidence": "tests/results/20261101T070336.960925Z-writeback-model/result.json",
+        "scope": "ABSTRACT_MODEL_ONLY"
+      },
+      {
+        "name": "file-state-model",
+        "command": [
+          "python3",
+          "tests/research/file_state_protocol_model.py"
+        ],
+        "exit_code": 0,
+        "evidence": "tests/results/20261101T070338.024296Z-r05-protocol-model/result.json",
+        "scope": "ABSTRACT_MODEL_ONLY"
+      }
+    ],
+    "runtime_retested": false,
+    "runtime_implementation_gates": "NOT_RUN",
+    "publication": {
+      "user_authorized_once": true,
+      "remote": "origin",
+      "branch": "main",
+      "commit_message_file": "tests/results/20261101T065757.901512Z-stage123-handoff-release/commit-message.txt",
+      "receipt_source": "Git history and origin/main; raw publication-receipt.json is written only after successful push",
+      "excluded": [
+        ".cache",
+        "vendor",
+        "target",
+        "kernel-rv",
+        "kernel-la",
+        "disk images",
+        "tests/results raw logs"
+      ]
+    }
+  },
+  "publication_flags_scope_note": "Existing committed_or_pushed fields describe the original research validation time; actual handoff publication is determined by Git history/origin refs, not these historical fields."
+}
