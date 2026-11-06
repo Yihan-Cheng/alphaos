@@ -23,6 +23,7 @@ prepare-tests:
 	python3 automation/prepare_tests.py
 check:
 	python3 automation/check_project.py
+	python3 automation/update_dashboard.py --check
 handoff:
 	python3 automation/handoff.py
 .PHONY: verify-clean
@@ -52,3 +53,8 @@ license-check:
 .PHONY: validate-runtime
 validate-runtime:
 	python3 automation/validate_runtime.py --mode $(or $(MODE),all)
+.PHONY: dashboard dashboard-check
+dashboard:
+	python3 automation/update_dashboard.py
+dashboard-check:
+	python3 automation/update_dashboard.py --check

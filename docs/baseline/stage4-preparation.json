@@ -1,0 +1,1865 @@
+{
+  "task": "S4-01",
+  "date": "2026-11-06",
+  "timezone": "Asia/Shanghai",
+  "base_head": "f6f30c8d5683e4f90fb1351a10a41fd47b0d2ddf",
+  "state": "BACKEND_PARTIAL_A_COMPLETE_REQUEST_POOL_PASS_NEXT_WIRING_AWAITING_REVIEW",
+  "interfaces": [
+    "tests/prototypes/s4_interfaces/contracts.rs",
+    "tests/prototypes/s4_interfaces/backend.h"
+  ],
+  "runner": "automation/prepare_stage4.py",
+  "evidence": "tests/results/20261101T111127.645381Z-s4-prepare/result.json",
+  "evidence_scope": "HOST_INTERFACE_DECLARATION_COMPILE_AND_SOURCE_EXPORT_ONLY",
+  "backend_regression": "PARTIAL_HOST_ONLY",
+  "gates": {
+    "riscv64": {
+      "G-B1": "NOT_RUN",
+      "G-B2": "NOT_RUN",
+      "G-B3": "NOT_RUN"
+    },
+    "loongarch64": {
+      "G-B1": "NOT_RUN",
+      "G-B2": "NOT_RUN",
+      "G-B3": "NOT_RUN"
+    }
+  },
+  "production_bug": "UNCHANGED",
+  "kernel_runtime": "PRIVATE_A_COMPLETE_REQUEST_IO_PASS_REAL_METADATA_RECOVERY_NOT_RUN",
+  "committed": false,
+  "checks": [
+    {
+      "argv": [
+        "make",
+        "check"
+      ],
+      "cwd": "/home/yihan/workspace/kernel-contest/ours/alphaos",
+      "exit_code": 0,
+      "log": "tests/results/20261106T022301.827521Z-s4-device-pool/final-structure.log"
+    },
+    {
+      "argv": [
+        "git",
+        "diff",
+        "--check"
+      ],
+      "cwd": "/home/yihan/workspace/kernel-contest/ours/alphaos",
+      "exit_code": 0,
+      "log": "tests/results/20261106T022301.827521Z-s4-device-pool/final-diff.log"
+    },
+    {
+      "argv": [
+        "python3",
+        "-m",
+        "py_compile",
+        "automation/check_stage4_device_pool.py",
+        "tests/prototypes/s4_device_pool/apply_overlay.py"
+      ],
+      "cwd": "/home/yihan/workspace/kernel-contest/ours/alphaos",
+      "exit_code": 0,
+      "log": "tests/results/20261106T022301.827521Z-s4-device-pool/final-python.log"
+    }
+  ],
+  "uaccess_inventory": {
+    "path": "tests/results/20261101T111127.645381Z-s4-prepare/uaccess-inventory.json",
+    "lexical_hits": 417,
+    "coverage": "CONSERVATIVE_LEXICAL_INVENTORY_NOT_COMPLETE_CALLGRAPH_PROOF"
+  },
+  "not_run": [
+    "production kernel regression (unchanged; private executor export make test passed)",
+    "HAL/VM prototype runtime",
+    "G-B1/G-B2/G-B3",
+    "performance",
+    "joint C/Rust backend runtime regression",
+    "general nonempty/indirect/extent/xattr recovery"
+  ],
+  "current_task": "S4-02-A-device-prototype-evidence-checkpoint-before-C-barrier-real-reclaim",
+  "runtime_foundation": {
+    "state": "IMPLEMENTED_AND_HOST_TESTED_CROSS_COMPILED",
+    "evidence": "tests/results/20261101T112651.237450Z-s4-runtime/result.json",
+    "sources": [
+      "tests/prototypes/s4_runtime/lib.rs",
+      "tests/prototypes/s4_runtime/runtime_tests.rs"
+    ],
+    "host_tests_passed": 13,
+    "notification_poll_races": 300,
+    "actual_allocator_failure_points": 2,
+    "measured_completion_allocations": 0,
+    "cross_compile_targets": [
+      "riscv64gc-unknown-none-elf",
+      "loongarch64-unknown-none"
+    ],
+    "production_unchanged": true,
+    "runtime_kernel_gates": "NOT_RUN",
+    "kernel_make_test": "NOT_RUN_NO_PRODUCTION_KERNEL_CHANGES",
+    "known_limits": [
+      "prototype ShortLock has no IRQ/task lock-rank adapter",
+      "full quotas, range and page state not connected",
+      "real executor, backend, HAL and VM not connected",
+      "generic payload and Waker allocation behavior needs production audit"
+    ],
+    "earlier_failed_attempt": "tests/results/20261101T112546.481864Z-s4-runtime/result.json",
+    "failure_resolution": "Enabled must_not_suspend feature in the test crate so the fixed nightly accepts its deny lint; final host and both target compiles pass"
+  },
+  "page_range_protocol": {
+    "state": "IMPLEMENTED_HOST_TESTED_AND_CROSS_COMPILED",
+    "evidence": "tests/results/20261101T121442.614875Z-s4-runtime/result.json",
+    "host_tests": {
+      "passed": 29,
+      "failed": 0
+    },
+    "new_tests": 16,
+    "source_sha256": {
+      "tests/prototypes/s4_runtime/lib.rs": "641c5114a1fea58d3a1f6d7a83821223387f9188c3f9d4e1e4dc7625f103cab4",
+      "tests/prototypes/s4_runtime/page.rs": "988d159e6583fd88e3277a9b94ff0f5f53e4d33889e5b7d6f73a666ecdf9ef04",
+      "tests/prototypes/s4_runtime/page_range_tests.rs": "91eb66bf39cf1232862dbe1f239576b1a64efaec94b0e7c66bd8541b2f52119d",
+      "tests/prototypes/s4_runtime/range.rs": "b198b55265e34bbded56d0de52ea7b5d28b8f4c5d29d9e199827e58487043cf1",
+      "tests/prototypes/s4_runtime/runtime_tests.rs": "cb7f2c5a159b7d485abf75cc87dc899c17a654a22d8d77d76d6fd9a4a720506c",
+      "automation/check_stage4_runtime.py": "7e844876b243aa52d1f9f818192e4408d6ffe493bf121af319c54d9ad8783444"
+    },
+    "cross_compile_targets": [
+      "riscv64gc-unknown-none-elf",
+      "loongarch64-unknown-none"
+    ],
+    "features": [
+      "bounded FIFO EOF change queue",
+      "shared permits with finite non-recursive child allowance",
+      "cancellation and uncertain resize failure isolation",
+      "EOF epoch rejects stale page trackers",
+      "page generation plus same-page single inflight",
+      "fixed target and pending=false entry wait",
+      "redirty, failure preservation and independent completion observations",
+      "page/range/quota runtime ownership after caller cancellation"
+    ],
+    "actual_allocator_failure_points_total": 6,
+    "measured_page_completion_allocations": 0,
+    "production_unchanged": true,
+    "not_run": [
+      "real backend session and resize",
+      "FileState/page canonicalization",
+      "physical page snapshot and ordinary content writer exclusion",
+      "PTE/TLB/alias protocol and real kernel execution",
+      "full quota/fairness and IRQ/executor integration",
+      "G-B1/G-B2/G-B3"
+    ],
+    "known_limits": [
+      "seal_metadata is software state only, not a physical page snapshot",
+      "epoch invalidation must not be used to discard dirty pages",
+      "shared per-file error ledger and final backend flush are not wired",
+      "pending dirty FileState preservation outside submitted operations remains future integration"
+    ]
+  },
+  "backend_sessions": {
+    "state": "PARTIAL",
+    "evidence": "tests/results/20261104T015320.451530Z-s4-backend/result.json",
+    "runner": "automation/check_stage4_backend.py",
+    "exit_code": 0,
+    "cases": {
+      "minimal-negative": {
+        "status": "DIAGNOSTIC_CONFIRMED",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-negative.log",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-negative.img",
+        "sha256_after": "990ab496cb8092303a509128e828b4bb5182e9488f6ee4e4acaf41eb9f8cfc21"
+      },
+      "minimal-normal": {
+        "status": "PASS",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-normal.log",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-normal.img",
+        "sha256_after": "3a7d0dc7da693f1d386e9f9c8b2ffbfd360d8aa4c2e68673e3a09f84036ed14e",
+        "offline_fsck": "PASS_READ_ONLY"
+      },
+      "minimal-write_error": {
+        "status": "PASS",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-write_error.log",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-write_error.img",
+        "sha256_after": "070bf3db983b400432be50e8a661e2c53de2f880bb3729582446ce8282ff4519"
+      },
+      "minimal-reclaim_error": {
+        "status": "DIAGNOSTIC_CONFIRMED",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-reclaim_error.log",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-reclaim_error.img",
+        "sha256_after": "03d4df88d58eb1776828bd1b0132fcc9f6596cb8cbf482a6e41c4f9d298c7dec"
+      },
+      "baseline_features-negative": {
+        "status": "DIAGNOSTIC_CONFIRMED",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-negative.log",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-negative.img",
+        "sha256_after": "0f589d3e5268d92c9d4c3a3b124b39352244df17ecc8ebe9fdd8c8d2bda45de6"
+      },
+      "baseline_features-normal": {
+        "status": "PASS",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-normal.log",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-normal.img",
+        "sha256_after": "bb2b65bc3ba515f09fef7177fe822281dc9ff8ac954bff388a337c7de2dcc559",
+        "offline_fsck": "PASS_READ_ONLY"
+      },
+      "baseline_features-write_error": {
+        "status": "PASS",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-write_error.log",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-write_error.img",
+        "sha256_after": "3dd3cb7235851a8751e51afd1c40c167a45a37a141896b4d2b47827708b0c79f"
+      },
+      "baseline_features-reclaim_error": {
+        "status": "DIAGNOSTIC_CONFIRMED",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-reclaim_error.log",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-reclaim_error.img",
+        "sha256_after": "278472ad64f5fef8f566553d56226bd5d027203fbc70a079dc68c99d9075f69f"
+      }
+    },
+    "cross_compile": {
+      "riscv64": "PASS_COMPILE_ONLY",
+      "loongarch64": "PASS_COMPILE_ONLY"
+    },
+    "production_unchanged": true,
+    "blocker_traces": {
+      "minimal": "RECLAIM_PARTIAL errno=5 sb_before=1012 bitmap_before=1012 sb_after=1012 bitmap_after=1013 device_errors=1\nBLOCKER allocator_inode_quarantine_prevents_reuse_but_shared_counters_need_repair recovery=NOT_IMPLEMENTED\nDIAGNOSTIC_CONFIRMED partial_bitmap_failure_requires_recovery_protocol\n",
+      "baseline_features": "RECLAIM_PARTIAL errno=5 sb_before=1012 bitmap_before=1012 sb_after=1012 bitmap_after=1013 device_errors=1\nBLOCKER allocator_inode_quarantine_prevents_reuse_but_shared_counters_need_repair recovery=NOT_IMPLEMENTED\nDIAGNOSTIC_CONFIRMED partial_bitmap_failure_requires_recovery_protocol\n"
+    },
+    "decision_card": "docs/04-technical-decisions.md#s4-02-原卡补充--回收失败后的元数据恢复机制已确认",
+    "decision_status": "ACCEPTED_ROUTE_AND_MINIMAL_SCOPE_FULL_ADMISSION_UNVERIFIED",
+    "recommendation": "bounded_step_recovery_records_with_mount_recovery_gate",
+    "alternatives": [
+      "bounded_step_recovery_records_with_mount_recovery_gate",
+      "integrate_existing_JBD_transactions_and_repair_failure_paths"
+    ],
+    "accepted_routes_unchanged": [
+      "controlled B",
+      "O2",
+      "backend pinning plus deferred reclaim",
+      "prototype checkpoints then delivery date"
+    ],
+    "source_lock": "docs/baseline/lwext4-source-lock.json",
+    "twelve_group_status": [
+      {
+        "id": 1,
+        "C": "PASS_NORMAL_CASES",
+        "Rust_VM": "NOT_RUN"
+      },
+      {
+        "id": 2,
+        "C": "PASS_NORMAL_UNLINK_READ_WRITE_FLUSH",
+        "Rust_VM": "NOT_RUN"
+      },
+      {
+        "id": 3,
+        "C": "PASS_NORMAL_SAME_NAME_NEW_OBJECT",
+        "Rust_VM": "NOT_RUN"
+      },
+      {
+        "id": 4,
+        "C": "PASS_ACTUAL_INODE_REUSE_AND_STALE_TOKEN",
+        "Rust_VM": "NOT_RUN"
+      },
+      {
+        "id": 5,
+        "C": "PARTIAL_CLONE_RELEASE_ORDER_PASS_LIMITS_NOT_RUN",
+        "Rust_VM": "NOT_RUN"
+      },
+      {
+        "id": 6,
+        "C": "PARTIAL_NORMAL_RENAME_REPLACE_PASS_FAILURE_ROLLBACK_NOT_RUN",
+        "Rust_VM": "NOT_RUN"
+      },
+      {
+        "id": 7,
+        "C": "PARTIAL_TRUNC_INTENT_RESIZE_ZERO_FILL_PASS_CONCURRENT_IO_NOT_RUN",
+        "Rust_VM": "NOT_RUN"
+      },
+      {
+        "id": 8,
+        "C": "PARTIAL_DIRECTORY_HARDLINK_NORMAL_PASS_FAILURES_NOT_RUN",
+        "Rust_VM": "NOT_RUN"
+      },
+      {
+        "id": 9,
+        "C": "NOT_RUN",
+        "Rust_VM": "NOT_RUN"
+      },
+      {
+        "id": 10,
+        "C": "EMPTY_INODE_AND_BOUNDED_DIRECT_TAIL_HOST_PASS_FULL_BOUNDARIES_NOT_RUN",
+        "Rust_VM": "NOT_RUN"
+      },
+      {
+        "id": 11,
+        "C": "REAL_C_RUST_HOST_OWNER_AND_INITIATOR_THREAD_EXIT_PASS_KERNEL_CANCELLATION_NOT_RUN",
+        "Rust_VM": "NOT_RUN"
+      },
+      {
+        "id": 12,
+        "C": "PARTIAL_LIVE_SESSION_UNMOUNT_REJECTION_PASS_LIMITS_NOT_RUN",
+        "Rust_VM": "NOT_RUN"
+      }
+    ],
+    "not_run": [
+      "C/Rust session integration",
+      "unique FileState and page identity",
+      "general nonempty/indirect/extent/xattr recovery",
+      "full twelve-group regression",
+      "real architecture kernel runtime",
+      "G-B1/G-B2/G-B3"
+    ],
+    "historical_counterexample_evidence": "tests/results/20261101T125418.686467Z-s4-backend/result.json",
+    "decision_date": "2026-11-02",
+    "recovery_scope": "same-runtime bounded forward completion; no power loss or cross-start recovery"
+  },
+  "recovery_minimal": {
+    "state": "PASS_MINIMAL_HOST_PROTOTYPE_ONLY",
+    "overall_backend_status": "PARTIAL",
+    "evidence": "tests/results/20261104T015320.451530Z-s4-backend/result.json",
+    "runner": "python3 automation/check_stage4_backend.py --recovery",
+    "exit_code": 0,
+    "cases_passed": 30,
+    "cases": {
+      "minimal-recovery-before": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-before.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-before.img",
+        "sha256_after": "9e5db7b79ffbda7d4584c318a77aa0e61113114e905c815c72096f0b2f6baf80",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nFAULT mode=1 failed_bytes=0 callback_errors=1\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=before inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "minimal-recovery-repeat": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-repeat.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-repeat.img",
+        "sha256_after": "9e5db7b79ffbda7d4584c318a77aa0e61113114e905c815c72096f0b2f6baf80",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nFAULT mode=1 failed_bytes=0 callback_errors=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nPASS repeated_failures_keep_confirmed_progress_and_bounded_record\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=repeat inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "minimal-recovery-after": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-after.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-after.img",
+        "sha256_after": "9e5db7b79ffbda7d4584c318a77aa0e61113114e905c815c72096f0b2f6baf80",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nFAULT mode=2 failed_bytes=4096 callback_errors=1\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=after inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "minimal-recovery-inode_after": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-inode_after.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-inode_after.img",
+        "sha256_after": "9e5db7b79ffbda7d4584c318a77aa0e61113114e905c815c72096f0b2f6baf80",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=7 uncertain=8 active=1 used=39144 error=5 error_seq=1\nFAULT mode=2 failed_bytes=4096 callback_errors=1\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=inode_after inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "minimal-recovery-partial": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-partial.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-partial.img",
+        "sha256_after": "9e5db7b79ffbda7d4584c318a77aa0e61113114e905c815c72096f0b2f6baf80",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=3 uncertain=4 active=1 used=39144 error=5 error_seq=1\nFAULT mode=3 failed_bytes=1536 callback_errors=1\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=partial inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "minimal-recovery-cancel": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-cancel.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-cancel.img",
+        "sha256_after": "9e5db7b79ffbda7d4584c318a77aa0e61113114e905c815c72096f0b2f6baf80",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nPASS initiating_host_thread_exits_mount_retains_operation\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nFAULT mode=1 failed_bytes=0 callback_errors=1\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=cancel inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "minimal-recovery-budget": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-budget.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-budget.img",
+        "sha256_after": "9e5db7b79ffbda7d4584c318a77aa0e61113114e905c815c72096f0b2f6baf80",
+        "trace": "STATE label=verified-and-reopened serial=0 phase=0 confirmed=0 uncertain=0 active=0 used=0 error=0 error_seq=0\nPASS budget_rejects_before_mutation_and_preserves_session\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=0 error_seq=0\nRECOVERY case=budget inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=0\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "minimal-recovery-admitted": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-admitted.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-admitted.img",
+        "sha256_after": "9e5db7b79ffbda7d4584c318a77aa0e61113114e905c815c72096f0b2f6baf80",
+        "trace": "PASS preexisting_admission_and_memory_access_drain_before_batch\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=0 error_seq=0\nRECOVERY case=admitted inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=0\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "minimal-recovery-cache_pin": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-cache_pin.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-cache_pin.img",
+        "sha256_after": "9e5db7b79ffbda7d4584c318a77aa0e61113114e905c815c72096f0b2f6baf80",
+        "trace": "PASS real_old_cache_reference_drains_before_target_capture\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=0 error_seq=0\nRECOVERY case=cache_pin inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=0\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "minimal-recovery-persistent": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-persistent.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-persistent.img",
+        "sha256_after": "9e5db7b79ffbda7d4584c318a77aa0e61113114e905c815c72096f0b2f6baf80",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nFAULT mode=1 failed_bytes=0 callback_errors=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nPASS repeated_failures_keep_confirmed_progress_and_bounded_record\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=persistent inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "minimal-recovery-flush_before": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-flush_before.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-flush_before.img",
+        "sha256_after": "9e5db7b79ffbda7d4584c318a77aa0e61113114e905c815c72096f0b2f6baf80",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nFAULT mode=1 failed_bytes=0 callback_errors=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=15 uncertain=0 active=1 used=39144 error=5 error_seq=1\nPASS barrier_failure_retains_record_without_rewriting_confirmed_blocks\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=flush_before inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "minimal-recovery-flush_after": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-flush_after.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-flush_after.img",
+        "sha256_after": "9e5db7b79ffbda7d4584c318a77aa0e61113114e905c815c72096f0b2f6baf80",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nFAULT mode=1 failed_bytes=0 callback_errors=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=15 uncertain=0 active=1 used=39144 error=5 error_seq=1\nPASS barrier_failure_retains_record_without_rewriting_confirmed_blocks\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=flush_after inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "minimal-recovery-verify_read": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-verify_read.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-verify_read.img",
+        "sha256_after": "9e5db7b79ffbda7d4584c318a77aa0e61113114e905c815c72096f0b2f6baf80",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nFAULT mode=1 failed_bytes=0 callback_errors=1\nPASS readback_error_keeps_isolation_until_independent_readback_succeeds\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=verify_read inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "minimal-recovery-mount_reuse": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-mount_reuse.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-mount_reuse.img",
+        "sha256_after": "3d7fb11b4544ca666ea703e2672d7f700ec794131ac0142e7a2dfdd2506a990b",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nFAULT mode=1 failed_bytes=0 callback_errors=1\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=mount_reuse inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS remount_rejects_old_recovery_owner_token_before_any_IO\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "minimal-recovery-unsupported_resize": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-unsupported_resize.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/minimal-recovery-unsupported_resize.img",
+        "sha256_after": "9e5db7b79ffbda7d4584c318a77aa0e61113114e905c815c72096f0b2f6baf80",
+        "trace": "PASS unsupported_shrink_rejected_before_mutation_equal_size_noop\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=0 error_seq=0\nRECOVERY case=unsupported_resize inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=0\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "baseline_features-recovery-before": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-before.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-before.img",
+        "sha256_after": "9a1c129cec7a09a96d72355386de8f7bd4a41fcb9a03940e254a5babd66a0134",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nFAULT mode=1 failed_bytes=0 callback_errors=1\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=before inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "baseline_features-recovery-repeat": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-repeat.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-repeat.img",
+        "sha256_after": "9a1c129cec7a09a96d72355386de8f7bd4a41fcb9a03940e254a5babd66a0134",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nFAULT mode=1 failed_bytes=0 callback_errors=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nPASS repeated_failures_keep_confirmed_progress_and_bounded_record\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=repeat inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "baseline_features-recovery-after": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-after.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-after.img",
+        "sha256_after": "9a1c129cec7a09a96d72355386de8f7bd4a41fcb9a03940e254a5babd66a0134",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nFAULT mode=2 failed_bytes=4096 callback_errors=1\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=after inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "baseline_features-recovery-inode_after": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-inode_after.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-inode_after.img",
+        "sha256_after": "9a1c129cec7a09a96d72355386de8f7bd4a41fcb9a03940e254a5babd66a0134",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=7 uncertain=8 active=1 used=39144 error=5 error_seq=1\nFAULT mode=2 failed_bytes=4096 callback_errors=1\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=inode_after inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "baseline_features-recovery-partial": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-partial.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-partial.img",
+        "sha256_after": "9a1c129cec7a09a96d72355386de8f7bd4a41fcb9a03940e254a5babd66a0134",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=3 uncertain=4 active=1 used=39144 error=5 error_seq=1\nFAULT mode=3 failed_bytes=1536 callback_errors=1\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=partial inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "baseline_features-recovery-cancel": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-cancel.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-cancel.img",
+        "sha256_after": "9a1c129cec7a09a96d72355386de8f7bd4a41fcb9a03940e254a5babd66a0134",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nPASS initiating_host_thread_exits_mount_retains_operation\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nFAULT mode=1 failed_bytes=0 callback_errors=1\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=cancel inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "baseline_features-recovery-budget": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-budget.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-budget.img",
+        "sha256_after": "9a1c129cec7a09a96d72355386de8f7bd4a41fcb9a03940e254a5babd66a0134",
+        "trace": "STATE label=verified-and-reopened serial=0 phase=0 confirmed=0 uncertain=0 active=0 used=0 error=0 error_seq=0\nPASS budget_rejects_before_mutation_and_preserves_session\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=0 error_seq=0\nRECOVERY case=budget inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=0\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "baseline_features-recovery-admitted": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-admitted.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-admitted.img",
+        "sha256_after": "9a1c129cec7a09a96d72355386de8f7bd4a41fcb9a03940e254a5babd66a0134",
+        "trace": "PASS preexisting_admission_and_memory_access_drain_before_batch\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=0 error_seq=0\nRECOVERY case=admitted inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=0\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "baseline_features-recovery-cache_pin": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-cache_pin.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-cache_pin.img",
+        "sha256_after": "9a1c129cec7a09a96d72355386de8f7bd4a41fcb9a03940e254a5babd66a0134",
+        "trace": "PASS real_old_cache_reference_drains_before_target_capture\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=0 error_seq=0\nRECOVERY case=cache_pin inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=0\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "baseline_features-recovery-persistent": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-persistent.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-persistent.img",
+        "sha256_after": "9a1c129cec7a09a96d72355386de8f7bd4a41fcb9a03940e254a5babd66a0134",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nFAULT mode=1 failed_bytes=0 callback_errors=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nPASS repeated_failures_keep_confirmed_progress_and_bounded_record\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=persistent inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "baseline_features-recovery-flush_before": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-flush_before.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-flush_before.img",
+        "sha256_after": "9a1c129cec7a09a96d72355386de8f7bd4a41fcb9a03940e254a5babd66a0134",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nFAULT mode=1 failed_bytes=0 callback_errors=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=15 uncertain=0 active=1 used=39144 error=5 error_seq=1\nPASS barrier_failure_retains_record_without_rewriting_confirmed_blocks\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=flush_before inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "baseline_features-recovery-flush_after": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-flush_after.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-flush_after.img",
+        "sha256_after": "9a1c129cec7a09a96d72355386de8f7bd4a41fcb9a03940e254a5babd66a0134",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nFAULT mode=1 failed_bytes=0 callback_errors=1\nSTATE label=retry-EIO serial=1 phase=2 confirmed=15 uncertain=0 active=1 used=39144 error=5 error_seq=1\nPASS barrier_failure_retains_record_without_rewriting_confirmed_blocks\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=flush_after inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "baseline_features-recovery-verify_read": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-verify_read.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-verify_read.img",
+        "sha256_after": "9a1c129cec7a09a96d72355386de8f7bd4a41fcb9a03940e254a5babd66a0134",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nFAULT mode=1 failed_bytes=0 callback_errors=1\nPASS readback_error_keeps_isolation_until_independent_readback_succeeds\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=verify_read inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "baseline_features-recovery-mount_reuse": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-mount_reuse.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-mount_reuse.img",
+        "sha256_after": "43ac3f731238101b0061f11b5a9a543afd4dd23f3270b209ebd7e574164e44a4",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=after-initial-EIO serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nFAULT mode=1 failed_bytes=0 callback_errors=1\nPASS original_EIO_case_forward_recovery_without_repeating_free\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=5 error_seq=1\nRECOVERY case=mount_reuse inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=1\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS remount_rejects_old_recovery_owner_token_before_any_IO\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      },
+      "baseline_features-recovery-unsupported_resize": {
+        "resource_bytes": {
+          "record": 39144,
+          "peak_reservation": 39144,
+          "preallocated_record_pool": 78288,
+          "coordination_table_sizeof_sum": 602832
+        },
+        "status": "PASS_HOST_MINIMAL_SCOPE",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-unsupported_resize.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "image": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-recovery-unsupported_resize.img",
+        "sha256_after": "9a1c129cec7a09a96d72355386de8f7bd4a41fcb9a03940e254a5babd66a0134",
+        "trace": "PASS unsupported_shrink_rejected_before_mutation_equal_size_noop\nSTATE label=verified-and-reopened serial=1 phase=0 confirmed=15 uncertain=0 active=0 used=0 error=0 error_seq=0\nRECOVERY case=unsupported_resize inode=13 new_incarnation=3 old_incarnation=2 free_before=1011 free_after=1012 record=39144 peak=39144 pool=78288 coordination=602832 error_seq=0\nPASS completed_inode_left_unreused_for_independent_fsck\nPASS isolated_resources_reused_only_after_verified_completion_and_clean_close\n"
+      }
+    },
+    "production_unchanged": true,
+    "cross_compile": {
+      "riscv64": "PASS_COMPILE_ONLY",
+      "loongarch64": "PASS_COMPILE_ONLY"
+    },
+    "cross_compile_scope": "seven modified C translation units each architecture; not full kernel link or runtime",
+    "batch_max_metadata_blocks": 4,
+    "block_bytes": 4096,
+    "record_bytes": 39144,
+    "record_limit_bytes": 40960,
+    "record_count": 2,
+    "records_pool_bytes": 78288,
+    "records_pool_limit_bytes": 81920,
+    "coordination_tables_sizeof_sum_bytes": 602832,
+    "coordination_size_scope": "records, identity, session, mount and test held-reference tables; excludes linker padding, scalar counters and existing FS cache",
+    "cache_blocks": 16,
+    "pinned_cache_blocks_per_batch": 3,
+    "required_scenarios": {
+      "real_bitmap_counter_EIO": "PASS_HOST_SYNCHRONOUS_EMPTY_INODE_SCOPE",
+      "recovery_EIO_then_success_no_double_count": "PASS_HOST_SYNCHRONOUS_EMPTY_INODE_SCOPE",
+      "write_occurred_callback_EIO": "PASS_HOST_SYNCHRONOUS_EMPTY_INODE_SCOPE",
+      "same_mount_conflict_and_no_reuse": "PASS_HOST_SYNCHRONOUS_EMPTY_INODE_SCOPE",
+      "initiator_exit_mount_owner_continues": "PASS_HOST_SYNCHRONOUS_EMPTY_INODE_SCOPE",
+      "budget_exhaustion_before_mutation": "PASS_HOST_SYNCHRONOUS_EMPTY_INODE_SCOPE",
+      "reallocate_content_and_identity": "PASS_HOST_SYNCHRONOUS_EMPTY_INODE_SCOPE"
+    },
+    "ownership_limit": "host initiator pthread exits; existing kernel executor and Rust root not wired",
+    "io_model": "synchronous pread/pwrite/fsync, no delayed callbacks after return; C calls externally serialized",
+    "offline_acceptance": "e2fsck -fn after image close plus fresh read-only process content and length check; image hash unchanged",
+    "patch_apply_check": "PASS",
+    "not_run": [
+      "nonempty truncate/indirect/extent/xattr/block bitmap reclaim",
+      "late asynchronous I/O and real memory mapping/uaccess freeze",
+      "C/Rust FileState/session and existing kernel executor integration",
+      "kernel runtime and G-B1/G-B2/G-B3",
+      "power-loss or cross-start recovery (out of scope)"
+    ],
+    "budget_and_date": "existing prototype checkpoint budget only; no automatic extension",
+    "historical_evidence": [
+      "tests/results/20261102T014847.971098Z-s4-backend/result.json",
+      "tests/results/20261104T004327.452559Z-s4-backend/result.json",
+      "tests/results/20261104T005819.083468Z-s4-backend/result.json"
+    ],
+    "source_sha256": {
+      "tests/prototypes/s4_backend/device.h": "b7e8247446585ffa73f85e781525600df29f855a41c8465764e324d16d587650",
+      "tests/prototypes/s4_backend/prelude.inc": "7876ed0ea6c972d6cab14285a94bb604694338c28f865c1d5de2403e6fc74f83",
+      "tests/prototypes/s4_backend/session.h": "9bd0b51f5115b6517af4051c68cffcfc3e4b9db0a83bf751adcb6b0b8182fb8b",
+      "tests/prototypes/s4_backend/recovery.inc": "70ac61a6a286bc4a8c234d466247267994d3a8943e9323c934d47ae0bf401c4a",
+      "tests/prototypes/s4_backend/unpatched_probe.c": "d37316c54b06e613c438730619f39ec987e86e5fbd2955586f0543a2f0335b57",
+      "tests/prototypes/s4_backend/backend_tests.c": "e342a095479ccabf619c8c4ca2ea558123d4271e09a8966cf5c90fab4c2139e7",
+      "tests/prototypes/s4_backend/session.inc": "e5225dae18013308e279ec4a14356d4fb65523e4ce0a8d4e6b25fa511a0e1fdd",
+      "tests/prototypes/s4_backend/recovery_test_helpers.h": "17dcc47d0ced08a6e8a63eef356b08f93cc2353f864f75a6056f4301b0502c82",
+      "tests/prototypes/s4_backend/apply_overlay.py": "8223d22690f0bf59d9b67d0f00148824b6ff2aa4eea2c71aa6ebdfe3905e4314",
+      "tests/prototypes/s4_backend/recovery_tests.c": "e210a9c7a87adbeea17bc0244d0f1bf08b1c91d0445b166eaac9a6d411f75c68",
+      "tests/prototypes/s4_backend/device.c": "5b7f2530e0a3b8253f27c7f9eff0c99be587ef55eeb7f716e13862ca07b5fa3f",
+      "tests/prototypes/s4_backend/tail_tests.c": "d7382f6da137e026885d6af1534a5e12b45e1e2fe1ab5119a796ce117569fbe3",
+      "tests/prototypes/s4_backend/owner_bridge.c": "7747ad1134c5ad2b19ae93c273e27e9180e0972dbb78c802dc752e15a6b38129",
+      "tests/prototypes/s4_runtime/page.rs": "988d159e6583fd88e3277a9b94ff0f5f53e4d33889e5b7d6f73a666ecdf9ef04",
+      "tests/prototypes/s4_runtime/lib.rs": "6d763a95bd12fec810bf738cda4748c5164338284478c5d496aef2437bb50b6f",
+      "tests/prototypes/s4_runtime/runtime_tests.rs": "cb7f2c5a159b7d485abf75cc87dc899c17a654a22d8d77d76d6fd9a4a720506c",
+      "tests/prototypes/s4_runtime/recovery.rs": "9bdee5c9f5c39ba96c1a09ac48b196892fc7534932cba4e59f168be4655840c7",
+      "tests/prototypes/s4_runtime/page_range_tests.rs": "91eb66bf39cf1232862dbe1f239576b1a64efaec94b0e7c66bd8541b2f52119d",
+      "tests/prototypes/s4_runtime/range.rs": "b198b55265e34bbded56d0de52ea7b5d28b8f4c5d29d9e199827e58487043cf1",
+      "tests/prototypes/s4_runtime/recovery_bridge_tests.rs": "1ce7adf7ceaeab0c64bfda30bf40e1cf4821ade613fc10ae0b8898e9e8b4ae45",
+      "automation/check_stage4_backend.py": "82d7262a7d2f4ad2514bb934d78f5a64d6404012ef536772509698049802f1d0",
+      "tests/prototypes/s4_interfaces/backend.h": "4db530991a8af111ee019d027c4916cbd6a614c3f0efbb8661f20694bb038192",
+      "docs/baseline/lwext4-source-lock.json": "c6cc5d7e793e1231cac78a9d54f216234dd72de19ecf9f25cfa34ee44d4d0331"
+    },
+    "unsupported_shrink": "ENOTSUP_BEFORE_DEVICE_WRITE_EQUAL_LENGTH_NOOP_SESSION_ADAPTER_ONLY",
+    "final_verification": "tests/results/20261104T015320.451530Z-s4-backend/final-verification.json"
+  },
+  "admission_review": {
+    "date": "2026-11-04",
+    "state": "REVIEW_COMPLETE_FULL_ADMISSION_CONDITIONS_UNMET",
+    "evidence": "tests/results/20261104T004441.621474Z-s4-admission/review.json",
+    "scope": "SOURCE_REVIEW_WITH_NEW_SESSION_RESIZE_HOST_REGRESSION_NOT_FULL_RECOVERY_PROOF",
+    "findings": [
+      {
+        "id": "unsafe_resize_bypass",
+        "status": "FIXED_AND_HOST_TESTED_SESSION_ADAPTER_ONLY",
+        "action": "recovery-enabled shrink rejects before mutation; equal size no-op; raw C and namespace paths not all protected"
+      },
+      {
+        "id": "legacy_chunking",
+        "status": "NOT_A_SAFE_RECOVERY_BOUNDARY",
+        "action": "replace with registered immutable targets; no blind free retries"
+      },
+      {
+        "id": "indirect_five_target_case",
+        "status": "FOUR_TARGET_NAIVE_BATCH_INSUFFICIENT",
+        "action": "design subphases with retained detached-resource context; no budget increase authorized"
+      },
+      {
+        "id": "extent_error_propagation",
+        "status": "SOURCE_RISK_NOT_RUNTIME_VERIFIED",
+        "action": "void free helper discards allocator errors; tree/index changes need records"
+      },
+      {
+        "id": "xattr_shared_references",
+        "status": "SOURCE_RISK_NOT_RUNTIME_VERIFIED",
+        "action": "separate shared reference decrement from exclusive release"
+      },
+      {
+        "id": "executor_capacity",
+        "status": "UNVERIFIED",
+        "action": "detached kernel context exists; task allocation and VecDeque wake enqueue not reserved"
+      },
+      {
+        "id": "runtime_early_completion",
+        "status": "DESIGN_REQUIREMENT_NOT_WIRED",
+        "action": "first EIO is request error, not lifecycle completion; keep mount root until verified terminal outcome"
+      }
+    ],
+    "next_bounded_candidate": "private kernel dispatch/timer hook passes synthetic backend only; existing device Result/short-count/flush contract then actual C recovery and FileState; no general driver rewrite",
+    "handoff_design": "untouched/token retained; transferred/mount-owned serial; verified terminal; not implemented in ABI",
+    "full_implementation": "NOT_ADMITTED",
+    "production_integration": "NOT_RUN",
+    "budget_and_date": "no automatic extension",
+    "new_route_decision_required": false
+  },
+  "direct_tail": {
+    "state": "PASS_BOUNDED_DIRECT_TAIL_HOST_ONLY",
+    "overall_backend": "PARTIAL",
+    "date": "2026-11-04",
+    "evidence": "tests/results/20261104T015320.451530Z-s4-backend/result.json",
+    "runner": "python3 automation/check_stage4_backend.py --direct-tail",
+    "exit_code": 0,
+    "cases_passed": 26,
+    "cases": {
+      "minimal-tail-before": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-tail-before.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "c0f6a58887b71ef1b783a3bf6afb2c3e9ac3002031c1528616d736e6f5d871c7",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=tail-owned-by-mount serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=before batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=1\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "minimal-tail-after": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-tail-after.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "c0f6a58887b71ef1b783a3bf6afb2c3e9ac3002031c1528616d736e6f5d871c7",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=tail-owned-by-mount serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=after batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=1\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "minimal-tail-partial": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-tail-partial.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "c0f6a58887b71ef1b783a3bf6afb2c3e9ac3002031c1528616d736e6f5d871c7",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=tail-owned-by-mount serial=1 phase=2 confirmed=7 uncertain=8 active=1 used=39144 error=5 error_seq=1\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=partial batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=1\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "minimal-tail-repeat": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-tail-repeat.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "c0f6a58887b71ef1b783a3bf6afb2c3e9ac3002031c1528616d736e6f5d871c7",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=tail-owned-by-mount serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=repeat batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=1\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "minimal-tail-persistent": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-tail-persistent.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "c0f6a58887b71ef1b783a3bf6afb2c3e9ac3002031c1528616d736e6f5d871c7",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=tail-owned-by-mount serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=persistent batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=1\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "minimal-tail-cancel": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-tail-cancel.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "c0f6a58887b71ef1b783a3bf6afb2c3e9ac3002031c1528616d736e6f5d871c7",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=tail-owned-by-mount serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=cancel batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=1\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "minimal-tail-budget": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-tail-budget.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "c0f6a58887b71ef1b783a3bf6afb2c3e9ac3002031c1528616d736e6f5d871c7",
+        "trace": "STATE label=tail-owned-by-mount serial=1 phase=1 confirmed=15 uncertain=0 active=1 used=39144 error=0 error_seq=0\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=budget batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=0\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "minimal-tail-cache_pin": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-tail-cache_pin.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "c0f6a58887b71ef1b783a3bf6afb2c3e9ac3002031c1528616d736e6f5d871c7",
+        "trace": "STATE label=tail-owned-by-mount serial=1 phase=1 confirmed=15 uncertain=0 active=1 used=39144 error=0 error_seq=0\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=cache_pin batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=0\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "minimal-tail-admitted": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-tail-admitted.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "c0f6a58887b71ef1b783a3bf6afb2c3e9ac3002031c1528616d736e6f5d871c7",
+        "trace": "STATE label=tail-owned-by-mount serial=1 phase=1 confirmed=15 uncertain=0 active=1 used=39144 error=0 error_seq=0\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=admitted batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=0\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "minimal-tail-between": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-tail-between.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "c0f6a58887b71ef1b783a3bf6afb2c3e9ac3002031c1528616d736e6f5d871c7",
+        "trace": "STATE label=tail-owned-by-mount serial=1 phase=1 confirmed=15 uncertain=0 active=1 used=39144 error=0 error_seq=0\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=between batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=0\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "minimal-tail-prepare_read": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-tail-prepare_read.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "c0f6a58887b71ef1b783a3bf6afb2c3e9ac3002031c1528616d736e6f5d871c7",
+        "trace": "STATE label=tail-owned-by-mount serial=1 phase=1 confirmed=15 uncertain=0 active=1 used=39144 error=0 error_seq=0\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=prepare_read batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=1\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "minimal-tail-second_batch": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-tail-second_batch.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "c0f6a58887b71ef1b783a3bf6afb2c3e9ac3002031c1528616d736e6f5d871c7",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=tail-owned-by-mount serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=second_batch batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=1\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "minimal-tail-limit": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-tail-limit.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "af964d39ef7125d9abb1206905f57b8843719e19f6217446a086fc53d613bce4",
+        "trace": "STATE label=tail-owned-by-mount serial=1 phase=1 confirmed=15 uncertain=0 active=1 used=39144 error=0 error_seq=0\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=limit batches=13 released=12 record=39144 pool=78288 coordination=602832 error_seq=0\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "baseline_features-tail-before": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-tail-before.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "7a34cea49723f39d09b118cef9810d5c509bd45e68cc38e0bac74271eb1816a5",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=tail-owned-by-mount serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=before batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=1\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "baseline_features-tail-after": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-tail-after.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "7a34cea49723f39d09b118cef9810d5c509bd45e68cc38e0bac74271eb1816a5",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=tail-owned-by-mount serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=after batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=1\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "baseline_features-tail-partial": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-tail-partial.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "7a34cea49723f39d09b118cef9810d5c509bd45e68cc38e0bac74271eb1816a5",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=tail-owned-by-mount serial=1 phase=2 confirmed=7 uncertain=8 active=1 used=39144 error=5 error_seq=1\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=partial batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=1\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "baseline_features-tail-repeat": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-tail-repeat.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "7a34cea49723f39d09b118cef9810d5c509bd45e68cc38e0bac74271eb1816a5",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=tail-owned-by-mount serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=repeat batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=1\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "baseline_features-tail-persistent": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-tail-persistent.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "7a34cea49723f39d09b118cef9810d5c509bd45e68cc38e0bac74271eb1816a5",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=tail-owned-by-mount serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=persistent batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=1\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "baseline_features-tail-cancel": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-tail-cancel.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "7a34cea49723f39d09b118cef9810d5c509bd45e68cc38e0bac74271eb1816a5",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=tail-owned-by-mount serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=cancel batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=1\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "baseline_features-tail-budget": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-tail-budget.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "7a34cea49723f39d09b118cef9810d5c509bd45e68cc38e0bac74271eb1816a5",
+        "trace": "STATE label=tail-owned-by-mount serial=1 phase=1 confirmed=15 uncertain=0 active=1 used=39144 error=0 error_seq=0\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=budget batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=0\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "baseline_features-tail-cache_pin": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-tail-cache_pin.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "7a34cea49723f39d09b118cef9810d5c509bd45e68cc38e0bac74271eb1816a5",
+        "trace": "STATE label=tail-owned-by-mount serial=1 phase=1 confirmed=15 uncertain=0 active=1 used=39144 error=0 error_seq=0\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=cache_pin batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=0\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "baseline_features-tail-admitted": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-tail-admitted.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "7a34cea49723f39d09b118cef9810d5c509bd45e68cc38e0bac74271eb1816a5",
+        "trace": "STATE label=tail-owned-by-mount serial=1 phase=1 confirmed=15 uncertain=0 active=1 used=39144 error=0 error_seq=0\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=admitted batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=0\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "baseline_features-tail-between": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-tail-between.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "7a34cea49723f39d09b118cef9810d5c509bd45e68cc38e0bac74271eb1816a5",
+        "trace": "STATE label=tail-owned-by-mount serial=1 phase=1 confirmed=15 uncertain=0 active=1 used=39144 error=0 error_seq=0\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=between batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=0\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "baseline_features-tail-prepare_read": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-tail-prepare_read.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "7a34cea49723f39d09b118cef9810d5c509bd45e68cc38e0bac74271eb1816a5",
+        "trace": "STATE label=tail-owned-by-mount serial=1 phase=1 confirmed=15 uncertain=0 active=1 used=39144 error=0 error_seq=0\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=prepare_read batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=1\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "baseline_features-tail-second_batch": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-tail-second_batch.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "7a34cea49723f39d09b118cef9810d5c509bd45e68cc38e0bac74271eb1816a5",
+        "trace": "STATE label=during-first-target-write serial=1 phase=1 confirmed=0 uncertain=1 active=1 used=39144 error=0 error_seq=0\nSTATE label=tail-owned-by-mount serial=1 phase=2 confirmed=1 uncertain=2 active=1 used=39144 error=5 error_seq=1\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=second_batch batches=4 released=3 record=39144 pool=78288 coordination=602832 error_seq=1\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      },
+      "baseline_features-tail-limit": {
+        "status": "PASS_HOST_DIRECT_TAIL_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-tail-limit.log",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "sha256_after": "7f56841ad168957a9cf9e308f79ffa774a378c1927092ef88649fc32619d989a",
+        "trace": "STATE label=tail-owned-by-mount serial=1 phase=1 confirmed=15 uncertain=0 active=1 used=39144 error=0 error_seq=0\nPASS confirmed_data_block_actually_reused_with_new_content\nTAIL case=limit batches=13 released=12 record=39144 pool=78288 coordination=602832 error_seq=0\nPASS bounded_direct_tail_forward_reclaim_then_inode_release\n"
+      }
+    },
+    "source_sha256": {
+      "tests/prototypes/s4_backend/device.h": "b7e8247446585ffa73f85e781525600df29f855a41c8465764e324d16d587650",
+      "tests/prototypes/s4_backend/prelude.inc": "7876ed0ea6c972d6cab14285a94bb604694338c28f865c1d5de2403e6fc74f83",
+      "tests/prototypes/s4_backend/session.h": "9bd0b51f5115b6517af4051c68cffcfc3e4b9db0a83bf751adcb6b0b8182fb8b",
+      "tests/prototypes/s4_backend/recovery.inc": "70ac61a6a286bc4a8c234d466247267994d3a8943e9323c934d47ae0bf401c4a",
+      "tests/prototypes/s4_backend/unpatched_probe.c": "d37316c54b06e613c438730619f39ec987e86e5fbd2955586f0543a2f0335b57",
+      "tests/prototypes/s4_backend/backend_tests.c": "e342a095479ccabf619c8c4ca2ea558123d4271e09a8966cf5c90fab4c2139e7",
+      "tests/prototypes/s4_backend/session.inc": "e5225dae18013308e279ec4a14356d4fb65523e4ce0a8d4e6b25fa511a0e1fdd",
+      "tests/prototypes/s4_backend/recovery_test_helpers.h": "17dcc47d0ced08a6e8a63eef356b08f93cc2353f864f75a6056f4301b0502c82",
+      "tests/prototypes/s4_backend/apply_overlay.py": "8223d22690f0bf59d9b67d0f00148824b6ff2aa4eea2c71aa6ebdfe3905e4314",
+      "tests/prototypes/s4_backend/recovery_tests.c": "e210a9c7a87adbeea17bc0244d0f1bf08b1c91d0445b166eaac9a6d411f75c68",
+      "tests/prototypes/s4_backend/device.c": "5b7f2530e0a3b8253f27c7f9eff0c99be587ef55eeb7f716e13862ca07b5fa3f",
+      "tests/prototypes/s4_backend/tail_tests.c": "d7382f6da137e026885d6af1534a5e12b45e1e2fe1ab5119a796ce117569fbe3",
+      "tests/prototypes/s4_backend/owner_bridge.c": "7747ad1134c5ad2b19ae93c273e27e9180e0972dbb78c802dc752e15a6b38129",
+      "tests/prototypes/s4_runtime/page.rs": "988d159e6583fd88e3277a9b94ff0f5f53e4d33889e5b7d6f73a666ecdf9ef04",
+      "tests/prototypes/s4_runtime/lib.rs": "6d763a95bd12fec810bf738cda4748c5164338284478c5d496aef2437bb50b6f",
+      "tests/prototypes/s4_runtime/runtime_tests.rs": "cb7f2c5a159b7d485abf75cc87dc899c17a654a22d8d77d76d6fd9a4a720506c",
+      "tests/prototypes/s4_runtime/recovery.rs": "9bdee5c9f5c39ba96c1a09ac48b196892fc7534932cba4e59f168be4655840c7",
+      "tests/prototypes/s4_runtime/page_range_tests.rs": "91eb66bf39cf1232862dbe1f239576b1a64efaec94b0e7c66bd8541b2f52119d",
+      "tests/prototypes/s4_runtime/range.rs": "b198b55265e34bbded56d0de52ea7b5d28b8f4c5d29d9e199827e58487043cf1",
+      "tests/prototypes/s4_runtime/recovery_bridge_tests.rs": "1ce7adf7ceaeab0c64bfda30bf40e1cf4821ade613fc10ae0b8898e9e8b4ae45",
+      "automation/check_stage4_backend.py": "82d7262a7d2f4ad2514bb934d78f5a64d6404012ef536772509698049802f1d0",
+      "tests/prototypes/s4_interfaces/backend.h": "4db530991a8af111ee019d027c4916cbd6a614c3f0efbb8661f20694bb038192",
+      "docs/baseline/lwext4-source-lock.json": "c6cc5d7e793e1231cac78a9d54f216234dd72de19ecf9f25cfa34ee44d4d0331"
+    },
+    "qualifications": [
+      "unlinked last-session regular file",
+      "4096-byte filesystem blocks",
+      "dense direct blocks only, no external tree or xattr",
+      "block-aligned length, at most 12 blocks (49152 bytes)",
+      "all data blocks in inode group",
+      "healthy input FS assumption; no general corruption repair"
+    ],
+    "batch_targets": [
+      "block bitmap",
+      "group descriptor",
+      "superblock",
+      "inode table"
+    ],
+    "max_targets": 4,
+    "target_bytes": 16384,
+    "record_bytes": 39144,
+    "pool_bytes": 78288,
+    "record_limit_bytes": 40960,
+    "pool_limit_bytes": 81920,
+    "coordination_tables_sizeof_sum_bytes": 602832,
+    "cache_refs_peak": 4,
+    "allocation_after_mutation": "cache miss rejected before ext4_buf_alloc; all four needed cache blocks preloaded before first mutation; synchronous externally serialized host only",
+    "cross_batch_owner": "mount record retains same serial, session pin, identity, errors, quota and gate; no ordinary admission between batches",
+    "progress_semantics": "per-current-batch write acknowledgements plus monotonic completed_batches/released_data_blocks; immutable targets reused only after verified batch",
+    "continuation": "EAGAIN means mount-owned continuation, not final syscall result; C/Rust tagged ownership outcome still unwired",
+    "verified": [
+      "3 data blocks then inode: 4 verified batches",
+      "12 data blocks then inode: 13 verified batches",
+      "EIO before/after writes and partial 1536-byte inode target write",
+      "repeated finite failure then successful progress",
+      "initiator thread exit and token loss between verified batches",
+      "zero budget before any write, held cache and old admission rejection",
+      "preparation read EIO and second batch write-after EIO",
+      "cache miss rejection before dynamic buffer allocation",
+      "actual old data block reused with new contents and inode identity changed",
+      "offline e2fsck -fn and fresh read-only content/length checks",
+      "seven modified C units cross-compiled for each architecture"
+    ],
+    "cross_compile": {
+      "riscv64": "PASS_COMPILE_ONLY",
+      "loongarch64": "PASS_COMPILE_ONLY"
+    },
+    "production_unchanged": true,
+    "not_run": [
+      "inline/deep extent, indirect blocks, xattr, sparse or nonaligned files",
+      "real asynchronous device callbacks, kernel task cancellation and VM access",
+      "C/Rust FileState and reserved executor wake queue integration",
+      "real architecture kernel runtime and G-B1/G-B2/G-B3"
+    ],
+    "historical_failed_attempts": [
+      "tests/results/20261104T005509.144672Z-s4-backend/result.json",
+      "tests/results/20261104T005544.981328Z-s4-backend/result.json"
+    ],
+    "failure_resolution": "Added session.h declaration for cache guard; physical reuse test uses a new direct-layout file rather than assuming extent allocation policy chooses freed blocks. Original logs preserved.",
+    "budget_and_date": "original checkpoint budget; no automatic extension",
+    "full_admission": "NOT_GRANTED",
+    "operation_metadata_blocks_max": 5,
+    "isolated_data_blocks_max": 12,
+    "isolated_inodes_max": 1,
+    "historical_evidence": [
+      "tests/results/20261104T005819.083468Z-s4-backend/result.json"
+    ],
+    "final_verification": "tests/results/20261104T015320.451530Z-s4-backend/final-verification.json"
+  },
+  "recovery_owner": {
+    "date": "2026-11-04",
+    "state": "PASS_REAL_C_RUST_RESERVED_OWNER_HOST_ONLY",
+    "overall_backend": "PARTIAL",
+    "evidence": "tests/results/20261104T015320.451530Z-s4-backend/result.json",
+    "runner": "python3 automation/check_stage4_backend.py --owner",
+    "cases_passed": 10,
+    "cases": {
+      "minimal-owner-0": {
+        "status": "PASS_REAL_C_RUST_HOST_ONLY",
+        "trace": "PASS_REAL_C_RUST_OWNER scenario=0 dispatches=4 measured_Rust_allocations=0 lane_bytes=168 first_error=Some(5)\n",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-owner-0.log",
+        "sha256_after": "b4d52ac37b3f20d33151ce333e2d5e1d670b2ade8e02c5e767537a54962c5d1b"
+      },
+      "minimal-owner-1": {
+        "status": "PASS_REAL_C_RUST_HOST_ONLY",
+        "trace": "PASS_REAL_C_RUST_OWNER scenario=1 dispatches=16 measured_Rust_allocations=0 lane_bytes=168 first_error=Some(5)\n",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-owner-1.log",
+        "sha256_after": "b4d52ac37b3f20d33151ce333e2d5e1d670b2ade8e02c5e767537a54962c5d1b"
+      },
+      "minimal-owner-2": {
+        "status": "PASS_REAL_C_RUST_HOST_ONLY",
+        "trace": "PASS_REAL_C_RUST_OWNER scenario=2 dispatches=4 measured_Rust_allocations=0 lane_bytes=168 first_error=Some(5)\n",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-owner-2.log",
+        "sha256_after": "b4d52ac37b3f20d33151ce333e2d5e1d670b2ade8e02c5e767537a54962c5d1b"
+      },
+      "minimal-owner-3": {
+        "status": "PASS_REAL_C_RUST_HOST_ONLY",
+        "trace": "PASS_REAL_C_RUST_OWNER scenario=3 dispatches=3 measured_Rust_allocations=0 lane_bytes=168 first_error=None\n",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-owner-3.log",
+        "sha256_after": "b4d52ac37b3f20d33151ce333e2d5e1d670b2ade8e02c5e767537a54962c5d1b"
+      },
+      "minimal-owner-4": {
+        "status": "PASS_REAL_C_RUST_HOST_ONLY",
+        "trace": "PASS_REAL_C_RUST_OWNER scenario=4 dispatches=3 measured_Rust_allocations=0 lane_bytes=168 first_error=None\n",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/minimal-owner-4.log",
+        "sha256_after": "b4d52ac37b3f20d33151ce333e2d5e1d670b2ade8e02c5e767537a54962c5d1b"
+      },
+      "baseline_features-owner-0": {
+        "status": "PASS_REAL_C_RUST_HOST_ONLY",
+        "trace": "PASS_REAL_C_RUST_OWNER scenario=0 dispatches=4 measured_Rust_allocations=0 lane_bytes=168 first_error=Some(5)\n",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-owner-0.log",
+        "sha256_after": "5f60d174b5dfcdd86d1ab89e788729a634f2f48ec5ef51ac318f11a4b7d2448b"
+      },
+      "baseline_features-owner-1": {
+        "status": "PASS_REAL_C_RUST_HOST_ONLY",
+        "trace": "PASS_REAL_C_RUST_OWNER scenario=1 dispatches=16 measured_Rust_allocations=0 lane_bytes=168 first_error=Some(5)\n",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-owner-1.log",
+        "sha256_after": "5f60d174b5dfcdd86d1ab89e788729a634f2f48ec5ef51ac318f11a4b7d2448b"
+      },
+      "baseline_features-owner-2": {
+        "status": "PASS_REAL_C_RUST_HOST_ONLY",
+        "trace": "PASS_REAL_C_RUST_OWNER scenario=2 dispatches=4 measured_Rust_allocations=0 lane_bytes=168 first_error=Some(5)\n",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-owner-2.log",
+        "sha256_after": "5f60d174b5dfcdd86d1ab89e788729a634f2f48ec5ef51ac318f11a4b7d2448b"
+      },
+      "baseline_features-owner-3": {
+        "status": "PASS_REAL_C_RUST_HOST_ONLY",
+        "trace": "PASS_REAL_C_RUST_OWNER scenario=3 dispatches=3 measured_Rust_allocations=0 lane_bytes=168 first_error=None\n",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-owner-3.log",
+        "sha256_after": "5f60d174b5dfcdd86d1ab89e788729a634f2f48ec5ef51ac318f11a4b7d2448b"
+      },
+      "baseline_features-owner-4": {
+        "status": "PASS_REAL_C_RUST_HOST_ONLY",
+        "trace": "PASS_REAL_C_RUST_OWNER scenario=4 dispatches=3 measured_Rust_allocations=0 lane_bytes=168 first_error=None\n",
+        "offline_fsck": "PASS_READ_ONLY",
+        "fresh_process_content": "PASS_READ_ONLY",
+        "log": "tests/results/20261104T015320.451530Z-s4-backend/baseline_features-owner-4.log",
+        "sha256_after": "5f60d174b5dfcdd86d1ab89e788729a634f2f48ec5ef51ac318f11a4b7d2448b"
+      }
+    },
+    "source_sha256": {
+      "tests/prototypes/s4_backend/device.h": "b7e8247446585ffa73f85e781525600df29f855a41c8465764e324d16d587650",
+      "tests/prototypes/s4_backend/prelude.inc": "7876ed0ea6c972d6cab14285a94bb604694338c28f865c1d5de2403e6fc74f83",
+      "tests/prototypes/s4_backend/session.h": "9bd0b51f5115b6517af4051c68cffcfc3e4b9db0a83bf751adcb6b0b8182fb8b",
+      "tests/prototypes/s4_backend/recovery.inc": "70ac61a6a286bc4a8c234d466247267994d3a8943e9323c934d47ae0bf401c4a",
+      "tests/prototypes/s4_backend/unpatched_probe.c": "d37316c54b06e613c438730619f39ec987e86e5fbd2955586f0543a2f0335b57",
+      "tests/prototypes/s4_backend/backend_tests.c": "e342a095479ccabf619c8c4ca2ea558123d4271e09a8966cf5c90fab4c2139e7",
+      "tests/prototypes/s4_backend/session.inc": "e5225dae18013308e279ec4a14356d4fb65523e4ce0a8d4e6b25fa511a0e1fdd",
+      "tests/prototypes/s4_backend/recovery_test_helpers.h": "17dcc47d0ced08a6e8a63eef356b08f93cc2353f864f75a6056f4301b0502c82",
+      "tests/prototypes/s4_backend/apply_overlay.py": "8223d22690f0bf59d9b67d0f00148824b6ff2aa4eea2c71aa6ebdfe3905e4314",
+      "tests/prototypes/s4_backend/recovery_tests.c": "e210a9c7a87adbeea17bc0244d0f1bf08b1c91d0445b166eaac9a6d411f75c68",
+      "tests/prototypes/s4_backend/device.c": "5b7f2530e0a3b8253f27c7f9eff0c99be587ef55eeb7f716e13862ca07b5fa3f",
+      "tests/prototypes/s4_backend/tail_tests.c": "d7382f6da137e026885d6af1534a5e12b45e1e2fe1ab5119a796ce117569fbe3",
+      "tests/prototypes/s4_backend/owner_bridge.c": "7747ad1134c5ad2b19ae93c273e27e9180e0972dbb78c802dc752e15a6b38129",
+      "tests/prototypes/s4_runtime/page.rs": "988d159e6583fd88e3277a9b94ff0f5f53e4d33889e5b7d6f73a666ecdf9ef04",
+      "tests/prototypes/s4_runtime/lib.rs": "6d763a95bd12fec810bf738cda4748c5164338284478c5d496aef2437bb50b6f",
+      "tests/prototypes/s4_runtime/runtime_tests.rs": "cb7f2c5a159b7d485abf75cc87dc899c17a654a22d8d77d76d6fd9a4a720506c",
+      "tests/prototypes/s4_runtime/recovery.rs": "9bdee5c9f5c39ba96c1a09ac48b196892fc7534932cba4e59f168be4655840c7",
+      "tests/prototypes/s4_runtime/page_range_tests.rs": "91eb66bf39cf1232862dbe1f239576b1a64efaec94b0e7c66bd8541b2f52119d",
+      "tests/prototypes/s4_runtime/range.rs": "b198b55265e34bbded56d0de52ea7b5d28b8f4c5d29d9e199827e58487043cf1",
+      "tests/prototypes/s4_runtime/recovery_bridge_tests.rs": "1ce7adf7ceaeab0c64bfda30bf40e1cf4821ade613fc10ae0b8898e9e8b4ae45",
+      "automation/check_stage4_backend.py": "82d7262a7d2f4ad2514bb934d78f5a64d6404012ef536772509698049802f1d0",
+      "tests/prototypes/s4_interfaces/backend.h": "4db530991a8af111ee019d027c4916cbd6a614c3f0efbb8661f20694bb038192",
+      "docs/baseline/lwext4-source-lock.json": "c6cc5d7e793e1231cac78a9d54f216234dd72de19ecf9f25cfa34ee44d4d0331"
+    },
+    "rust_lane_slots": 2,
+    "host_bridge_lane_sizeof_bytes": 168,
+    "measured_Rust_start_dispatch_allocations": 0,
+    "measurement_limits": "excludes thread creation/setup/output, C malloc and future FileState payloads; existing C cache-miss guard applies",
+    "ownership": "non-Clone generation-checked opaque C context handle stored in reserved Rust root; observers have checked root/slot/generation IDs only",
+    "bridge_scope": "one real static C mount/session context per host process; not production FileState/Arc/session wrapper",
+    "dispatch_scope": "single dispatcher, one C batch per poll, round robin; host monotonic time and sleep; no IRQ/timer or production executor hook installed",
+    "verified": [
+      "capacity refusal does not call backend; unstarted cancellation",
+      "old and foreign root IDs rejected; two synthetic jobs rotate fairly (core check only)",
+      "real host initiating thread exits, root retains C handle",
+      "no retirement on EIO or EAGAIN; typed C state determines ownership",
+      "deadline prevents early repeated I/O; 12 finite errors then recovery",
+      "original error remains observable after verification",
+      "budget refusal returns untouched backend; can reserve again after restoring budget",
+      "offline read-only fsck plus fresh readonly process content/length and image hash"
+    ],
+    "cross_compile": "no_std core RV64 and LA64 library compile only; C/Rust bridge host-linked only",
+    "production_unchanged": true,
+    "full_admission": "NOT_GRANTED",
+    "not_run": [
+      "production executor run_until_idle/kernel task/timer/IRQ wiring",
+      "production queue pressure, actual task cancellation, late async I/O",
+      "canonical FileState/session references and VM integration",
+      "real kernel runtime and G-B1/G-B2/G-B3"
+    ],
+    "budget_and_date": "within existing prototype checkpoint budget; no automatic extension",
+    "rust_core_evidence": "tests/results/20261104T015529.055823Z-s4-runtime/result.json",
+    "rust_core_source_sha256": {
+      "tests/prototypes/s4_runtime/lib.rs": "6d763a95bd12fec810bf738cda4748c5164338284478c5d496aef2437bb50b6f",
+      "tests/prototypes/s4_runtime/page.rs": "988d159e6583fd88e3277a9b94ff0f5f53e4d33889e5b7d6f73a666ecdf9ef04",
+      "tests/prototypes/s4_runtime/page_range_tests.rs": "91eb66bf39cf1232862dbe1f239576b1a64efaec94b0e7c66bd8541b2f52119d",
+      "tests/prototypes/s4_runtime/range.rs": "b198b55265e34bbded56d0de52ea7b5d28b8f4c5d29d9e199827e58487043cf1",
+      "tests/prototypes/s4_runtime/recovery.rs": "9bdee5c9f5c39ba96c1a09ac48b196892fc7534932cba4e59f168be4655840c7",
+      "tests/prototypes/s4_runtime/recovery_bridge_tests.rs": "1ce7adf7ceaeab0c64bfda30bf40e1cf4821ade613fc10ae0b8898e9e8b4ae45",
+      "tests/prototypes/s4_runtime/runtime_tests.rs": "cb7f2c5a159b7d485abf75cc87dc899c17a654a22d8d77d76d6fd9a4a720506c",
+      "automation/check_stage4_runtime.py": "7e844876b243aa52d1f9f818192e4408d6ffe493bf121af319c54d9ad8783444"
+    },
+    "final_verification": "tests/results/20261104T015320.451530Z-s4-backend/final-verification.json"
+  },
+  "reserved_wake": {
+    "state": "IMPLEMENTED_HOST_TESTED_AND_CROSS_COMPILED",
+    "evidence": "tests/results/20261104T025335.800642Z-s4-runtime/result.json",
+    "host_regression": {
+      "passed": 31,
+      "failed": 0
+    },
+    "source_sha256": {
+      "tests/prototypes/s4_runtime/dispatch.rs": "9ca5b553fc8a17531fa95a3e6065b38602f3e454e4e7472c6577c8e84737046e",
+      "tests/prototypes/s4_runtime/lib.rs": "3dea1fa8f4d2d5f8ab2abdadb7cab89b6657de9973db8f9c242f84f4e0745007",
+      "tests/prototypes/s4_runtime/page.rs": "988d159e6583fd88e3277a9b94ff0f5f53e4d33889e5b7d6f73a666ecdf9ef04",
+      "tests/prototypes/s4_runtime/page_range_tests.rs": "91eb66bf39cf1232862dbe1f239576b1a64efaec94b0e7c66bd8541b2f52119d",
+      "tests/prototypes/s4_runtime/range.rs": "b198b55265e34bbded56d0de52ea7b5d28b8f4c5d29d9e199827e58487043cf1",
+      "tests/prototypes/s4_runtime/recovery.rs": "9bdee5c9f5c39ba96c1a09ac48b196892fc7534932cba4e59f168be4655840c7",
+      "tests/prototypes/s4_runtime/recovery_bridge_tests.rs": "1ce7adf7ceaeab0c64bfda30bf40e1cf4821ade613fc10ae0b8898e9e8b4ae45",
+      "tests/prototypes/s4_runtime/runtime_tests.rs": "7694dfee0a9a74f7b544b1c4a371b78467ad08fe063cd092f98469019f4f9f30",
+      "automation/check_stage4_runtime.py": "7e844876b243aa52d1f9f818192e4408d6ffe493bf121af319c54d9ad8783444"
+    },
+    "new_cases": 2,
+    "scope": "preserve pending IRQ during rearm; interleaved thread signal during dispatcher; not gate proof"
+  },
+  "kernel_executor": {
+    "date": "2026-11-04",
+    "state": "PASS_PRIVATE_KERNEL_HOOK_SYNTHETIC_BACKEND_ONLY",
+    "evidence": "tests/results/20261104T030215.683750Z-s4-executor/result.json",
+    "runner": "python3 automation/check_stage4_executor.py",
+    "runs": {
+      "riscv64": {
+        "status": "PASS_SYNTHETIC_BACKEND_KERNEL_HOOK_ONLY",
+        "command": [
+          "/usr/bin/qemu-system-riscv64",
+          "-machine",
+          "virt",
+          "-m",
+          "1G",
+          "-smp",
+          "1",
+          "-nographic",
+          "-monitor",
+          "none",
+          "-no-reboot",
+          "-snapshot",
+          "-bios",
+          "/home/yihan/workspace/kernel-contest/ours/alphaos/tests/results/20261104T030215.683750Z-s4-executor/sandbox/.cache/runtime/fw_dynamic.bin",
+          "-kernel",
+          "/home/yihan/workspace/kernel-contest/ours/alphaos/tests/results/20261104T030215.683750Z-s4-executor/sandbox/kernel-rv",
+          "-drive",
+          "file=/home/yihan/workspace/kernel-contest/ours/alphaos/.cache/runtime/alphaos-smoke.img,if=none,format=raw,id=x0",
+          "-drive",
+          "file=/home/yihan/workspace/kernel-contest/ours/alphaos/.cache/runtime/alphaos-smoke.img,if=none,format=raw,id=x1",
+          "-netdev",
+          "user,id=net0",
+          "-device",
+          "virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0",
+          "-device",
+          "virtio-blk-device,drive=x1,bus=virtio-mmio-bus.1",
+          "-device",
+          "virtio-net-device,bus=virtio-mmio-bus.2,netdev=net0"
+        ],
+        "marker": "S4_EXECUTOR_PASS synthetic_backend=1 ticks=44 irq_wakes=21 busy_dispatch=8 idle_dispatch=9 ordinary_polls=21068 allocations=0 root_bytes=240 initiator_returned=1",
+        "metrics": {
+          "synthetic_backend": 1,
+          "ticks": 44,
+          "irq_wakes": 21,
+          "busy_dispatch": 8,
+          "idle_dispatch": 9,
+          "ordinary_polls": 21068,
+          "allocations": 0,
+          "root_bytes": 240,
+          "initiator_returned": 1
+        },
+        "serial": "tests/results/20261104T030215.683750Z-s4-executor/riscv64-serial.log",
+        "post_probe_user_shell": "PASS",
+        "snapshot": true,
+        "kernel_sha256": "e4875e8fa9cdc5f95aa91f97814241a619ffe0a447e74e2dca5bec14d79b5aad"
+      },
+      "loongarch64": {
+        "status": "PASS_SYNTHETIC_BACKEND_KERNEL_HOOK_ONLY",
+        "command": [
+          "/usr/bin/qemu-system-loongarch64",
+          "-machine",
+          "virt",
+          "-m",
+          "1G",
+          "-smp",
+          "1",
+          "-nographic",
+          "-monitor",
+          "none",
+          "-no-reboot",
+          "-snapshot",
+          "-kernel",
+          "/home/yihan/workspace/kernel-contest/ours/alphaos/tests/results/20261104T030215.683750Z-s4-executor/sandbox/kernel-la",
+          "-drive",
+          "file=/home/yihan/workspace/kernel-contest/ours/alphaos/.cache/runtime/alphaos-smoke.img,if=none,format=raw,id=x0",
+          "-drive",
+          "file=/home/yihan/workspace/kernel-contest/ours/alphaos/.cache/runtime/alphaos-smoke.img,if=none,format=raw,id=x1",
+          "-netdev",
+          "user,id=net0",
+          "-device",
+          "virtio-blk-pci,drive=x0",
+          "-device",
+          "virtio-blk-pci,drive=x1",
+          "-device",
+          "virtio-net-pci,netdev=net0"
+        ],
+        "marker": "S4_EXECUTOR_PASS synthetic_backend=1 ticks=37 irq_wakes=23 busy_dispatch=8 idle_dispatch=9 ordinary_polls=52110 allocations=0 root_bytes=240 initiator_returned=1",
+        "metrics": {
+          "synthetic_backend": 1,
+          "ticks": 37,
+          "irq_wakes": 23,
+          "busy_dispatch": 8,
+          "idle_dispatch": 9,
+          "ordinary_polls": 52110,
+          "allocations": 0,
+          "root_bytes": 240,
+          "initiator_returned": 1
+        },
+        "serial": "tests/results/20261104T030215.683750Z-s4-executor/loongarch64-serial.log",
+        "post_probe_user_shell": "PASS",
+        "snapshot": true,
+        "kernel_sha256": "957e0b1ea8d7626d52149ab3902a958edea6de3fd7acc502da4b4eecd6517e28"
+      }
+    },
+    "kernel_make_test": "PASS_PRIVATE_EXPORT_HOST_UNIT3_AND_BOTH_KERNEL_BUILDS",
+    "model_error_counts": {
+      "initial_error_each": 1,
+      "additional_failures": [
+        3,
+        12
+      ]
+    },
+    "ordinary_yielding_tasks": 32,
+    "retry_delay_ms": 20,
+    "existing_timer_hz": 100,
+    "root_object_sizeof_bytes": 240,
+    "size_scope": "ProbeRoot only; excludes Option wrapper, wake atomics/counters, C records, future FileState; not comparable with the 168-byte host bridge root",
+    "allocation_measurement": "0 GlobalAlloc/Allocator calls in recovery start/dispatch windows; not whole kernel/normal-task/IRQ-manager allocation freedom",
+    "irq_scope": "both existing user/kernel timer paths only publish atomic hint; no backend/root mutation or allocated Timer entry in IRQ",
+    "latency_scope": "periodic 10ms tick plus cooperative scheduling; no hard real-time or nonyielding task bound",
+    "patch_apply_check": "PASS_READ_ONLY",
+    "production_unchanged": true,
+    "gates": {
+      "riscv64": {
+        "G-B1": "NOT_RUN",
+        "G-B2": "NOT_RUN",
+        "G-B3": "NOT_RUN"
+      },
+      "loongarch64": {
+        "G-B1": "NOT_RUN",
+        "G-B2": "NOT_RUN",
+        "G-B3": "NOT_RUN"
+      }
+    },
+    "not_run": [
+      "actual C/ext4 reclaim linked with kernel hook",
+      "actual device I/O error and flush propagation",
+      "real user request cancellation and FileState/session/VM integration",
+      "late async device completion, SMP, whole kernel heap exhaustion",
+      "G-B1/G-B2/G-B3 and full production regression"
+    ],
+    "historical_evidence": [
+      "tests/results/20261104T025522.800946Z-s4-executor/result.json",
+      "tests/results/20261104T025835.410428Z-s4-executor/result.json"
+    ],
+    "parser_resolution": "accept pass after shell prompt; wait for full newline marker to avoid serial-chunk truncation; old records preserved",
+    "budget_and_date": "existing checkpoint budget and dates only; no automatic extension",
+    "final_verification": "tests/results/20261104T030215.683750Z-s4-executor/final-verification.json"
+  },
+  "collaboration_opportunity": {
+    "status": "SUGGESTED_NOT_STARTED",
+    "scope": "independent G-B1 RV64/LA64 write re-observation prototype under existing contract; separate private checkout and raw evidence",
+    "main_line": "device error/flush and FileState actual backend integration",
+    "why_now": "hardware gate can progress without waiting for complete ext4 reclaim; avoids shared source edits",
+    "agents_spawned": false
+  },
+  "device_io_audit": {
+    "status": "PASS_LIMITED_AUDIT_RESOURCE_ADMISSION_BLOCKED",
+    "evidence": "tests/results/20261105T145402.991724Z-s4-device/result.json",
+    "ffi_evidence": "tests/results/20261105T145402.991724Z-s4-device/ffi-counts.json",
+    "source_audit": "tests/results/20261105T145402.991724Z-s4-device/resource-source-audit.json",
+    "review_patch": "tests/results/20261105T145402.991724Z-s4-device/reviewed-patch.diff",
+    "architectures": [
+      "riscv64",
+      "loongarch64"
+    ],
+    "private_make_test": "PASS_3_HOST_TESTS_AND_TWO_KERNEL_BUILDS",
+    "actual_device_eio_to_c": "PASS_READ_AND_WRITE_EACH_ARCH",
+    "readback_and_shell": "PASS_EACH_ARCH",
+    "ffi_count_cases": {
+      "baseline": 10,
+      "patched": 10
+    },
+    "dma_page_bytes": 4096,
+    "io_measurements": {
+      "riscv64": [
+        {
+          "label": "c_read_512",
+          "rc": 0,
+          "heap_allocations": 1,
+          "share_calls": 4,
+          "pages_requested": 4,
+          "peak_pages": 4
+        },
+        {
+          "label": "c_read_4096",
+          "rc": 0,
+          "heap_allocations": 8,
+          "share_calls": 32,
+          "pages_requested": 32,
+          "peak_pages": 4
+        },
+        {
+          "label": "c_write_4096",
+          "rc": 0,
+          "heap_allocations": 8,
+          "share_calls": 32,
+          "pages_requested": 32,
+          "peak_pages": 4
+        },
+        {
+          "label": "flush",
+          "rc": 0,
+          "heap_allocations": 1,
+          "share_calls": 3,
+          "pages_requested": 3,
+          "peak_pages": 3
+        },
+        {
+          "label": "c_read_device_eio",
+          "rc": 5,
+          "heap_allocations": 1,
+          "share_calls": 4,
+          "pages_requested": 4,
+          "peak_pages": 4
+        },
+        {
+          "label": "c_write_device_eio",
+          "rc": 5,
+          "heap_allocations": 1,
+          "share_calls": 4,
+          "pages_requested": 4,
+          "peak_pages": 4
+        },
+        {
+          "label": "c_read_after_eio",
+          "rc": 0,
+          "heap_allocations": 8,
+          "share_calls": 32,
+          "pages_requested": 32,
+          "peak_pages": 4
+        }
+      ],
+      "loongarch64": [
+        {
+          "label": "c_read_512",
+          "rc": 0,
+          "heap_allocations": 1,
+          "share_calls": 4,
+          "pages_requested": 4,
+          "peak_pages": 4
+        },
+        {
+          "label": "c_read_4096",
+          "rc": 0,
+          "heap_allocations": 8,
+          "share_calls": 32,
+          "pages_requested": 32,
+          "peak_pages": 4
+        },
+        {
+          "label": "c_write_4096",
+          "rc": 0,
+          "heap_allocations": 8,
+          "share_calls": 32,
+          "pages_requested": 32,
+          "peak_pages": 4
+        },
+        {
+          "label": "flush",
+          "rc": 0,
+          "heap_allocations": 1,
+          "share_calls": 3,
+          "pages_requested": 3,
+          "peak_pages": 3
+        },
+        {
+          "label": "c_read_device_eio",
+          "rc": 5,
+          "heap_allocations": 1,
+          "share_calls": 4,
+          "pages_requested": 4,
+          "peak_pages": 4
+        },
+        {
+          "label": "c_write_device_eio",
+          "rc": 5,
+          "heap_allocations": 1,
+          "share_calls": 4,
+          "pages_requested": 4,
+          "peak_pages": 4
+        },
+        {
+          "label": "c_read_after_eio",
+          "rc": 0,
+          "heap_allocations": 8,
+          "share_calls": 32,
+          "pages_requested": 32,
+          "peak_pages": 4
+        }
+      ]
+    },
+    "decision": "A_ACCEPTED_BOUNDED_PROTOTYPE_ONLY_2026_11_06",
+    "candidate_implemented": true,
+    "not_verified": [
+      "OOM injection",
+      "no-FLUSH configuration",
+      "flush failure",
+      "C recovery barrier wiring",
+      "actual kernel reclaim",
+      "FileState",
+      "user cancellation",
+      "late asynchronous completion",
+      "B gates"
+    ],
+    "budget_or_delivery_date_extended": false,
+    "final_verification": "tests/results/20261105T145402.991724Z-s4-device/final-verification.json",
+    "superseding_evidence": "tests/results/20261106T022301.827521Z-s4-device-pool/result.json"
+  },
+  "device_request_pool": {
+    "date": "2026-11-06",
+    "timezone": "Asia/Shanghai",
+    "status": "PASS_BOUNDED_A_DEVICE_PROTOTYPE_ONLY",
+    "evidence": "tests/results/20261106T022301.827521Z-s4-device-pool/result.json",
+    "capacity": {
+      "max_data_bytes": 4096,
+      "ordinary_slots": 2,
+      "recovery_slots": 1,
+      "reserved_descriptors_per_slot": 3,
+      "total_queue_descriptors": 16,
+      "used_partitions": 9,
+      "unused_not_loaned": 7,
+      "read_write_active_descriptors": 3,
+      "flush_active_descriptors": 2,
+      "bounce_pages_per_slot": 3,
+      "page_bytes": 4096,
+      "queue_pages": 2,
+      "physical_pages_per_device": 11,
+      "physical_bytes_per_device": 45056,
+      "cpu_slot_bytes_per_device": 12696,
+      "driver_inline_bytes": {
+        "riscv64": 128,
+        "loongarch64": 160
+      },
+      "global_current_context_and_device_id_bytes": 40,
+      "excludes": [
+        "allocator rounding/metadata",
+        "existing device wrappers/Arc/buffer-cache object",
+        "test counters/code",
+        "whole kernel peak"
+      ]
+    },
+    "proof": {
+      "runs": 6,
+      "per_arch_modes": [
+        "normal",
+        "finite-errors",
+        "no-flush"
+      ],
+      "zero_allocation_windows": 46,
+      "normal_or_error_windows_each_run": 11,
+      "no_flush_window_each_run": 1,
+      "allocation_guards": "REFUSE_BOTH_ALLOCATORS_AND_SELF_CHECK",
+      "finite_write_eio_per_fault_run": 3,
+      "flush_eio_per_fault_run": 1,
+      "cancelled_completions_per_normal_or_fault_run": 4,
+      "cancelled_errors_retained_per_run": 1,
+      "ordinary_full_recovery_read_write_flush": "PASS_BOTH_ARCHES",
+      "no_flush_error": 95,
+      "same_recovery_ticket_repeated_device_eio_then_success": "PASS_BOTH_ARCHITECTURES_NORMAL_AND_INJECTED_CONFIGS"
+    },
+    "scope": "Single CPU actual MMIO/PCI block I/O; initiation scope dropped and surviving device owner drains used; not user-process/syscall cancellation or IRQ async completion",
+    "not_verified": [
+      "real C recovery barrier",
+      "actual metadata reclaim/EIO counterexample in kernel",
+      "FileState",
+      "user process exit/cancellation",
+      "late IRQ asynchronous device integration",
+      "cross-boot/power loss",
+      "B gates",
+      "production integration"
+    ],
+    "sources_sha256": {
+      "automation/check_stage4_device_pool.py": "dad738a62427fde6e3c2e9b9b02040b9bcd8ef840ce000f2b80dc27f2263ef6b",
+      "tests/prototypes/s4_device_pool/apply_overlay.py": "8243a807eedca9ab3988ba53505c184cf8797d1510862881b4a2d261adb4abae",
+      "tests/prototypes/s4_device_pool/block_pool.rs": "974903b38bc507ac7edd592b1426945c8fef53a3119c63ead741002869d26e7c",
+      "tests/prototypes/s4_device_pool/kernel_probe.rs": "2774cd260cc3e9f1ea0296bea9c67914536a7ef52f0e2068c232e53f2c1d6489"
+    },
+    "prior_attempts": [
+      {
+        "evidence": "tests/results/20261106T020821.025737Z-s4-device-pool/result.json",
+        "status": "FAIL",
+        "reason": "RangePPNHal import missing; no kernel run"
+      },
+      {
+        "evidence": "tests/results/20261106T020940.145104Z-s4-device-pool/result.json",
+        "status": "FAIL",
+        "reason": "blkdebug top filter had no triggering raw parent, expected injection counts were zero"
+      },
+      {
+        "evidence": "tests/results/20261106T021240.740138Z-s4-device-pool/result.json",
+        "status": "FAIL",
+        "reason": "error iotype not restricted, armed write errors also affected read; real first-read failure stopped test. Rules now explicitly write/flush."
+      }
+    ],
+    "budget_or_dates_extended": false,
+    "production_unchanged": true,
+    "next_wiring_authorized": false,
+    "prior_pass": {
+      "evidence": "tests/results/20261106T021506.994044Z-s4-device-pool/result.json",
+      "scope": "42 windows before adding same-recovery-ticket repeated error test; retained unchanged"
+    },
+    "final_verification": "tests/results/20261106T022301.827521Z-s4-device-pool/final-verification.json"
+  },
+  "dashboard_context": {
+    "stage": {
+      "id": "S4",
+      "name": "第四阶段：详细设计、隔离原型与条件整合",
+      "status": "PARTIAL",
+      "taskId": "S4-02",
+      "currentTask": "A设备原型证据已提交；C屏障与真实回收接线范围待确认",
+      "observedAt": "2026-11-06",
+      "source": "docs/01-progress-and-plan.md"
+    },
+    "nextActions": [
+      {
+        "id": "next-recovery-scope",
+        "action": "确认下一小批仅连接C屏障和空inode真实回收的范围",
+        "reason": "设备原型已过，真实元数据一致性尚未联合验证；本轮授权不自动延伸到接线",
+        "requiresDecision": true,
+        "source": "docs/04-technical-decisions.md"
+      },
+      {
+        "id": "next-gb1",
+        "action": "按既定G-B1合同准备独立双架构写入重观察原型",
+        "reason": "三门槛仍全部未跑，G-B1可与后端线独立推进；尚未启动协作者",
+        "requiresDecision": false,
+        "source": "docs/03-architecture-and-research.md"
+      },
+      {
+        "id": "next-plan",
+        "action": "冻结目标syscall、应用工作流与正式评测资源的验收范围",
+        "reason": "总体工程估算可展示，但严格验收百分比和新交付日期仍缺完整分母",
+        "requiresDecision": true,
+        "source": "docs/01-progress-and-plan.md"
+      }
+    ],
+    "blockers": [
+      {
+        "id": "recovery-wiring",
+        "problem": "真实内核C屏障/元数据回收尚未接线，且下一批范围待确认",
+        "scope": "回收一致性、会话最终释放与FileState后续整合",
+        "releaseCondition": "确认范围后，双架构连接真实回收并重跑原EIO反例，内容/位图/计数一致",
+        "status": "AWAITING_DECISION",
+        "source": "docs/04-technical-decisions.md",
+        "observedAt": "2026-11-06"
+      },
+      {
+        "id": "b-gates",
+        "problem": "G-B1/G-B2/G-B3在两架构均未运行",
+        "scope": "受控B完整整合",
+        "releaseCondition": "三门槛各架构全部实际PASS",
+        "status": "NOT_RUN",
+        "source": "docs/baseline/stage4-preparation.json",
+        "observedAt": "2026-11-06"
+      },
+      {
+        "id": "production-sync-bug",
+        "problem": "生产共享映射先读后写同步缺陷仍在",
+        "scope": "文件同步正确性",
+        "releaseCondition": "整合后端到端重跑原反例及同步回归通过",
+        "status": "FAIL",
+        "source": "docs/baseline/stage4-preparation.json",
+        "observedAt": "2026-11-06"
+      },
+      {
+        "id": "official-environment",
+        "problem": "正式runner/镜像/合同与注册尚未闭环",
+        "scope": "基本可参赛版正式验证及提交",
+        "releaseCondition": "配置并确认正式环境，完成注册和实际评测",
+        "status": "UNKNOWN",
+        "source": "tests/official/status.json",
+        "observedAt": "2026-10-27"
+      },
+      {
+        "id": "license-review",
+        "problem": "lwext4 Rust wrapper及musl归属许可问题未闭环",
+        "scope": "发布与参赛合规边界",
+        "releaseCondition": "按既有来源记录完成授权确认或经确认的替换方案",
+        "status": "UNKNOWN",
+        "source": "THIRD_PARTY.md",
+        "observedAt": "2026-10-27"
+      }
+    ]
+  },
+  "controlled_b_e2e": {
+    "riscv64": {
+      "status": "NOT_RUN",
+      "evidence": null,
+      "scope": "受控B完整整合后的真实端到端回归；设备/回收局部原型不能替代"
+    },
+    "loongarch64": {
+      "status": "NOT_RUN",
+      "evidence": null,
+      "scope": "受控B完整整合后的真实端到端回归；设备/回收局部原型不能替代"
+    }
+  },
+  "publicationNote": "顶层committed沿用S4-01准备时记录；本轮是否已发布以Git提交和远端回执为准，不用该历史字段覆盖。"
+}

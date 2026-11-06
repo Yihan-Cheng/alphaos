@@ -1,0 +1,1303 @@
+{
+  "schemaVersion": 1,
+  "planVersion": "dashboard-plan-v1",
+  "project": "AlphaOS",
+  "targetDate": "2026-11-20",
+  "targetDateStatus": "HISTORICAL_PLAN_NOT_CURRENT_COMMITMENT",
+  "currentCommittedTargetDate": null,
+  "forecastDate": null,
+  "forecastReason": "11/20是原计划；当前完整范围、剩余工时与实际投入尚不足以给出新交付承诺。",
+  "scope": "基本可参赛版本的工程能力建设；不代表赛事评分或正式验收率",
+  "weightsFrozen": true,
+  "weightsSource": "2026-11-06用户给出的9模块权重，采用原值未调整",
+  "acceptancePlanComplete": false,
+  "acceptancePlanIncompleteReason": "正式runner/目标syscall与应用工作流/目标版本固定回归集合尚未完整冻结；严格验收百分比保持null。",
+  "estimation": {
+    "method": "weighted_engineering_estimate_v1",
+    "reviewedAt": "2026-11-06",
+    "authority": "用户补充授权按当前进度与预期估算，11/20不作为完成承诺",
+    "confidence": "LOW",
+    "range": [
+      30,
+      50
+    ],
+    "displayRoundingStep": 5,
+    "note": "按已有能力、局部原型证据及剩余实现/联合验证工作给分项粗估，不是实测工时比例；严格验收另列。"
+  },
+  "productionSnapshot": {
+    "sha256": "bb9ca6e58cc5d390d608e899eed03c4448623c47de2b5128dc89aab78a96c583",
+    "definition": "SHA256(JSON(sorted(relative_path,SHA256(file))) using git nonignored files under os/hal/third_party/user/utils and fixed Cargo/toolchain/runtime lock files)",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "hal/.cargo/config.toml",
+      "hal/Cargo.toml",
+      "hal/build.rs",
+      "hal/hal-marco/Cargo.toml",
+      "hal/hal-marco/src/lib.rs",
+      "hal/src/board/dtbs/LS2K-hj20004.dtb",
+      "hal/src/board/dtbs/jh7110-starfive-visionfive-2-v1.3b.dtb",
+      "hal/src/board/dtbs/jh7110.dtb",
+      "hal/src/board/dtbs/loongarch64-qemu.dtb",
+      "hal/src/board/dtbs/riscv64-qemu.dtb",
+      "hal/src/board/loongarch64.rs",
+      "hal/src/board/mod.rs",
+      "hal/src/board/riscv64.rs",
+      "hal/src/component/addr/common/mod.rs",
+      "hal/src/component/addr/loongarch64/mod.rs",
+      "hal/src/component/addr/mod.rs",
+      "hal/src/component/addr/riscv64/mod.rs",
+      "hal/src/component/common.rs",
+      "hal/src/component/console/loongarch64.rs",
+      "hal/src/component/console/mod.rs",
+      "hal/src/component/console/riscv64.rs",
+      "hal/src/component/console/uart.rs",
+      "hal/src/component/constant/loongarch64.rs",
+      "hal/src/component/constant/mod.rs",
+      "hal/src/component/constant/riscv64.rs",
+      "hal/src/component/entry/loongarch64.rs",
+      "hal/src/component/entry/mod.rs",
+      "hal/src/component/entry/riscv64.rs",
+      "hal/src/component/instruction/loongarch64.rs",
+      "hal/src/component/instruction/mod.rs",
+      "hal/src/component/instruction/riscv64.rs",
+      "hal/src/component/irq/loongarch64/mod.rs",
+      "hal/src/component/irq/loongarch64_/eiointc.rs",
+      "hal/src/component/irq/loongarch64_/mod.rs",
+      "hal/src/component/irq/loongarch64_/platic.rs",
+      "hal/src/component/irq/mod.rs",
+      "hal/src/component/irq/riscv64.rs",
+      "hal/src/component/mod.rs",
+      "hal/src/component/pagetable/loongarch64.rs",
+      "hal/src/component/pagetable/mod.rs",
+      "hal/src/component/pagetable/riscv64.rs",
+      "hal/src/component/signal/loongarch64/mod.rs",
+      "hal/src/component/signal/loongarch64/trampoline.S",
+      "hal/src/component/signal/mod.rs",
+      "hal/src/component/signal/riscv64/mod.rs",
+      "hal/src/component/signal/riscv64/trampoline.S",
+      "hal/src/component/timer/loongarch64.rs",
+      "hal/src/component/timer/mod.rs",
+      "hal/src/component/timer/riscv64.rs",
+      "hal/src/component/trap/loongarch64/mod.rs",
+      "hal/src/component/trap/loongarch64/trap.S",
+      "hal/src/component/trap/mod.rs",
+      "hal/src/component/trap/riscv64/mod.rs",
+      "hal/src/component/trap/riscv64/trap.S",
+      "hal/src/interface/allocator.rs",
+      "hal/src/interface/mapper.rs",
+      "hal/src/interface/mod.rs",
+      "hal/src/lib.rs",
+      "hal/src/util/backtrace.rs",
+      "hal/src/util/bitfield.rs",
+      "hal/src/util/mod.rs",
+      "hal/src/util/mutex.rs",
+      "hal/src/util/sie_guard.rs",
+      "hal/src/util/smart_point.rs",
+      "hal/src/util/timer.rs",
+      "os/.cargo/config.toml",
+      "os/Cargo.toml",
+      "os/build.rs",
+      "os/src/banner.rs",
+      "os/src/config.rs",
+      "os/src/devices/buffer_cache.rs",
+      "os/src/devices/manager.rs",
+      "os/src/devices/mmio.rs",
+      "os/src/devices/mod.rs",
+      "os/src/devices/net.rs",
+      "os/src/devices/pci.rs",
+      "os/src/devices/plic.rs",
+      "os/src/devices/sdio.rs",
+      "os/src/devices/serial.rs",
+      "os/src/drivers/block/mmc/dma.rs",
+      "os/src/drivers/block/mmc/mod.rs",
+      "os/src/drivers/block/mmc/register.rs",
+      "os/src/drivers/block/mmio_blk.rs",
+      "os/src/drivers/block/mod.rs",
+      "os/src/drivers/block/pci_blk.rs",
+      "os/src/drivers/block/virtio_blk/loongarch64.rs",
+      "os/src/drivers/block/virtio_blk/mod.rs",
+      "os/src/drivers/block/virtio_blk/riscv64.rs",
+      "os/src/drivers/dma/loongarch64.rs",
+      "os/src/drivers/dma/mod.rs",
+      "os/src/drivers/dma/riscv64.rs",
+      "os/src/drivers/mod.rs",
+      "os/src/drivers/net/loopback.rs",
+      "os/src/drivers/net/mod.rs",
+      "os/src/drivers/net/virtio_net.rs",
+      "os/src/drivers/serial/mod.rs",
+      "os/src/drivers/serial/uart.rs",
+      "os/src/executor/mod.rs",
+      "os/src/fs/devfs/cpu_dma_latency.rs",
+      "os/src/fs/devfs/fstype.rs",
+      "os/src/fs/devfs/loop_dev.rs",
+      "os/src/fs/devfs/mod.rs",
+      "os/src/fs/devfs/null.rs",
+      "os/src/fs/devfs/rtc.rs",
+      "os/src/fs/devfs/superblock.rs",
+      "os/src/fs/devfs/tty.rs",
+      "os/src/fs/devfs/urandom.rs",
+      "os/src/fs/devfs/zero.rs",
+      "os/src/fs/ext4/dentry.rs",
+      "os/src/fs/ext4/disk.rs",
+      "os/src/fs/ext4/file.rs",
+      "os/src/fs/ext4/fstype.rs",
+      "os/src/fs/ext4/inode.rs",
+      "os/src/fs/ext4/mod.rs",
+      "os/src/fs/ext4/superblock.rs",
+      "os/src/fs/fat32/dentry.rs",
+      "os/src/fs/fat32/disk.rs",
+      "os/src/fs/fat32/file.rs",
+      "os/src/fs/fat32/fstype.rs",
+      "os/src/fs/fat32/inode.rs",
+      "os/src/fs/fat32/mod.rs",
+      "os/src/fs/fat32/superblock.rs",
+      "os/src/fs/fs.rs",
+      "os/src/fs/mod.rs",
+      "os/src/fs/page/cache.rs",
+      "os/src/fs/page/mod.rs",
+      "os/src/fs/page/page.rs",
+      "os/src/fs/pipe.rs",
+      "os/src/fs/pipefs.rs",
+      "os/src/fs/procfs/cpuinfo.rs",
+      "os/src/fs/procfs/fstype.rs",
+      "os/src/fs/procfs/interrupt.rs",
+      "os/src/fs/procfs/meminfo.rs",
+      "os/src/fs/procfs/mod.rs",
+      "os/src/fs/procfs/mounts.rs",
+      "os/src/fs/procfs/selfdir/exe.rs",
+      "os/src/fs/procfs/selfdir/fd.rs",
+      "os/src/fs/procfs/selfdir/maps.rs",
+      "os/src/fs/procfs/selfdir/mod.rs",
+      "os/src/fs/procfs/superblock.rs",
+      "os/src/fs/procfs/sys/fs.rs",
+      "os/src/fs/procfs/sys/kernel.rs",
+      "os/src/fs/procfs/sys/mod.rs",
+      "os/src/fs/stdio.rs",
+      "os/src/fs/tmpfs/dentry.rs",
+      "os/src/fs/tmpfs/file.rs",
+      "os/src/fs/tmpfs/fstype.rs",
+      "os/src/fs/tmpfs/inode.rs",
+      "os/src/fs/tmpfs/mod.rs",
+      "os/src/fs/tmpfs/superblock.rs",
+      "os/src/fs/utils.rs",
+      "os/src/fs/vfs/dentry.rs",
+      "os/src/fs/vfs/file.rs",
+      "os/src/fs/vfs/fstype.rs",
+      "os/src/fs/vfs/inode.rs",
+      "os/src/fs/vfs/mod.rs",
+      "os/src/fs/vfs/superblock.rs",
+      "os/src/ipc/mod.rs",
+      "os/src/ipc/sysv/mod.rs",
+      "os/src/ipc/sysv/shm.rs",
+      "os/src/lang_items.rs",
+      "os/src/linker-loongarch64-qemu.ld",
+      "os/src/linker-riscv64-qemu.ld",
+      "os/src/main.rs",
+      "os/src/mm/allocator/frame_allocator.rs",
+      "os/src/mm/allocator/heap_allocator.rs",
+      "os/src/mm/allocator/mod.rs",
+      "os/src/mm/allocator/slab_allocator.rs",
+      "os/src/mm/mod.rs",
+      "os/src/mm/page_table.rs",
+      "os/src/mm/user.rs",
+      "os/src/mm/vm/kvm/loongarch64.rs",
+      "os/src/mm/vm/kvm/mod.rs",
+      "os/src/mm/vm/kvm/riscv64.rs",
+      "os/src/mm/vm/mod.rs",
+      "os/src/mm/vm/uvm.rs",
+      "os/src/net/addr.rs",
+      "os/src/net/crypto.rs",
+      "os/src/net/listen_table.rs",
+      "os/src/net/mod.rs",
+      "os/src/net/raw.rs",
+      "os/src/net/socket.rs",
+      "os/src/net/socketpair.rs",
+      "os/src/net/tcp.rs",
+      "os/src/net/udp.rs",
+      "os/src/processor/context.rs",
+      "os/src/processor/mod.rs",
+      "os/src/processor/processor.rs",
+      "os/src/processor/schedule.rs",
+      "os/src/signal/action.rs",
+      "os/src/signal/handler.rs",
+      "os/src/signal/manager.rs",
+      "os/src/signal/mod.rs",
+      "os/src/signal/msg_queue.rs",
+      "os/src/sync/lazy.rs",
+      "os/src/sync/mod.rs",
+      "os/src/sync/mutex/mod.rs",
+      "os/src/sync/mutex/spin_mutex.rs",
+      "os/src/sync/mutex/spin_rw_mutex.rs",
+      "os/src/sync/up.rs",
+      "os/src/syscall/fd.rs",
+      "os/src/syscall/fs.rs",
+      "os/src/syscall/futex.rs",
+      "os/src/syscall/io.rs",
+      "os/src/syscall/ipc/mod.rs",
+      "os/src/syscall/ipc/sysv.rs",
+      "os/src/syscall/misc.rs",
+      "os/src/syscall/mm.rs",
+      "os/src/syscall/mod.rs",
+      "os/src/syscall/net.rs",
+      "os/src/syscall/process.rs",
+      "os/src/syscall/reboot.rs",
+      "os/src/syscall/sche.rs",
+      "os/src/syscall/signal.rs",
+      "os/src/syscall/sys_error.rs",
+      "os/src/syscall/time.rs",
+      "os/src/task/cap.rs",
+      "os/src/task/fs.rs",
+      "os/src/task/manager.rs",
+      "os/src/task/mod.rs",
+      "os/src/task/schedule.rs",
+      "os/src/task/signal.rs",
+      "os/src/task/task.rs",
+      "os/src/task/tid.rs",
+      "os/src/task/utils.rs",
+      "os/src/timer/clock.rs",
+      "os/src/timer/ffi.rs",
+      "os/src/timer/mod.rs",
+      "os/src/timer/recoder.rs",
+      "os/src/timer/timed_task.rs",
+      "os/src/timer/timer.rs",
+      "os/src/trap/mod.rs",
+      "os/src/utils/async_utils.rs",
+      "os/src/utils/macro_utils.rs",
+      "os/src/utils/mod.rs",
+      "os/src/utils/path.rs",
+      "os/src/utils/ring_buffer.rs",
+      "os/src/utils/round.rs",
+      "os/src/utils/string.rs",
+      "os/src/utils/timer.rs",
+      "rust-toolchain.toml",
+      "tests/runtime.lock.json",
+      "third_party/lwext4_rust/.github/workflows/actions/setup-musl/action.yml",
+      "third_party/lwext4_rust/.github/workflows/actions/setup-qemu/action.yml",
+      "third_party/lwext4_rust/.github/workflows/build.yml",
+      "third_party/lwext4_rust/.github/workflows/test.yml",
+      "third_party/lwext4_rust/.gitmodules",
+      "third_party/lwext4_rust/Cargo.lock",
+      "third_party/lwext4_rust/Cargo.toml",
+      "third_party/lwext4_rust/LICENSE.GPLv2",
+      "third_party/lwext4_rust/README.json",
+      "third_party/lwext4_rust/README.md",
+      "third_party/lwext4_rust/build.rs",
+      "third_party/lwext4_rust/c/ext_images.7z",
+      "third_party/lwext4_rust/c/lwext4-make.patch",
+      "third_party/lwext4_rust/c/lwext4/.clang-format",
+      "third_party/lwext4_rust/c/lwext4/.gitignore",
+      "third_party/lwext4_rust/c/lwext4/.travis.yml",
+      "third_party/lwext4_rust/c/lwext4/CHANGELOG",
+      "third_party/lwext4_rust/c/lwext4/CMakeLists.txt",
+      "third_party/lwext4_rust/c/lwext4/LICENSE",
+      "third_party/lwext4_rust/c/lwext4/Makefile",
+      "third_party/lwext4_rust/c/lwext4/README.md",
+      "third_party/lwext4_rust/c/lwext4/_config.yml",
+      "third_party/lwext4_rust/c/lwext4/blockdev/CMakeLists.txt",
+      "third_party/lwext4_rust/c/lwext4/blockdev/blockdev.c",
+      "third_party/lwext4_rust/c/lwext4/blockdev/blockdev.h",
+      "third_party/lwext4_rust/c/lwext4/blockdev/linux/file_dev.c",
+      "third_party/lwext4_rust/c/lwext4/blockdev/linux/file_dev.h",
+      "third_party/lwext4_rust/c/lwext4/blockdev/windows/file_windows.c",
+      "third_party/lwext4_rust/c/lwext4/blockdev/windows/file_windows.h",
+      "third_party/lwext4_rust/c/lwext4/fs_test.mk",
+      "third_party/lwext4_rust/c/lwext4/fs_test/CMakeLists.txt",
+      "third_party/lwext4_rust/c/lwext4/fs_test/common/test_lwext4.c",
+      "third_party/lwext4_rust/c/lwext4/fs_test/common/test_lwext4.h",
+      "third_party/lwext4_rust/c/lwext4/fs_test/lwext4_client.c",
+      "third_party/lwext4_rust/c/lwext4/fs_test/lwext4_generic.c",
+      "third_party/lwext4_rust/c/lwext4/fs_test/lwext4_mbr.c",
+      "third_party/lwext4_rust/c/lwext4/fs_test/lwext4_mkfs.c",
+      "third_party/lwext4_rust/c/lwext4/fs_test/lwext4_server.c",
+      "third_party/lwext4_rust/c/lwext4/include/ext4.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_balloc.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_bcache.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_bitmap.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_block_group.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_blockdev.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_config.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_crc32.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_debug.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_dir.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_dir_idx.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_errno.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_extent.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_fs.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_hash.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_ialloc.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_inode.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_journal.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_mbr.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_misc.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_mkfs.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_oflags.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_super.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_trans.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_types.h",
+      "third_party/lwext4_rust/c/lwext4/include/ext4_xattr.h",
+      "third_party/lwext4_rust/c/lwext4/include/misc/queue.h",
+      "third_party/lwext4_rust/c/lwext4/include/misc/tree.h",
+      "third_party/lwext4_rust/c/lwext4/src/CMakeLists.txt",
+      "third_party/lwext4_rust/c/lwext4/src/ext4.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_balloc.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_bcache.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_bitmap.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_block_group.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_blockdev.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_crc32.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_debug.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_dir.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_dir_idx.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_extent.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_fs.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_hash.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_ialloc.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_inode.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_journal.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_mbr.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_mkfs.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_super.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_trans.c",
+      "third_party/lwext4_rust/c/lwext4/src/ext4_xattr.c",
+      "third_party/lwext4_rust/c/lwext4/toolchain/arm-sim.cmake",
+      "third_party/lwext4_rust/c/lwext4/toolchain/avrxmega7.cmake",
+      "third_party/lwext4_rust/c/lwext4/toolchain/common/arm-none-eabi.cmake",
+      "third_party/lwext4_rust/c/lwext4/toolchain/common/avr-gcc.cmake",
+      "third_party/lwext4_rust/c/lwext4/toolchain/common/bfin-elf.cmake",
+      "third_party/lwext4_rust/c/lwext4/toolchain/common/msp430-gcc.cmake",
+      "third_party/lwext4_rust/c/lwext4/toolchain/cortex-m0+.cmake",
+      "third_party/lwext4_rust/c/lwext4/toolchain/cortex-m0.cmake",
+      "third_party/lwext4_rust/c/lwext4/toolchain/cortex-m3.cmake",
+      "third_party/lwext4_rust/c/lwext4/toolchain/cortex-m4.cmake",
+      "third_party/lwext4_rust/c/lwext4/toolchain/cortex-m4f.cmake",
+      "third_party/lwext4_rust/c/lwext4/toolchain/cortex-m7.cmake",
+      "third_party/lwext4_rust/c/lwext4/toolchain/generic.cmake",
+      "third_party/lwext4_rust/c/lwext4/toolchain/mingw.cmake",
+      "third_party/lwext4_rust/c/lwext4/toolchain/msp430.cmake",
+      "third_party/lwext4_rust/c/lwext4/toolchain/musl-generic.cmake",
+      "third_party/lwext4_rust/c/musl-generic.cmake",
+      "third_party/lwext4_rust/c/ulibc.c",
+      "third_party/lwext4_rust/c/wrapper.h",
+      "third_party/lwext4_rust/doc/RefFS/RefFS-build.md",
+      "third_party/lwext4_rust/doc/RefFS/mount-reffs.png",
+      "third_party/lwext4_rust/doc/RefFS/output-ext2-check.png",
+      "third_party/lwext4_rust/doc/filesystem接口.md",
+      "third_party/lwext4_rust/doc/pic/build-bindgen.png",
+      "third_party/lwext4_rust/doc/pic/ext4-blockdev-box.png",
+      "third_party/lwext4_rust/doc/pic/ext4-rust-github.png",
+      "third_party/lwext4_rust/doc/pic/image.png",
+      "third_party/lwext4_rust/doc/pic/lwext4-seek.png",
+      "third_party/lwext4_rust/doc/pic/run-ext4-on-os.png",
+      "third_party/lwext4_rust/doc/rust-ext4-fs-support.md",
+      "third_party/lwext4_rust/src/bindings.rs",
+      "third_party/lwext4_rust/src/blockdev.rs",
+      "third_party/lwext4_rust/src/file.rs",
+      "third_party/lwext4_rust/src/lib.rs",
+      "third_party/lwext4_rust/src/ulibc.rs",
+      "user/.cargo/config.toml",
+      "user/.gitignore",
+      "user/Cargo.toml",
+      "user/Makefile",
+      "user/build.rs",
+      "user/src/bin/autotest.rs",
+      "user/src/bin/brk_write.rs",
+      "user/src/bin/echo.rs",
+      "user/src/bin/float_test.rs",
+      "user/src/bin/hello_world.rs",
+      "user/src/bin/initproc.rs",
+      "user/src/bin/shell.rs",
+      "user/src/bin/tcp.rs",
+      "user/src/bin/test_cow.rs",
+      "user/src/bin/test_mremap.rs",
+      "user/src/bin/test_shm.rs",
+      "user/src/bin/test_sig1.rs",
+      "user/src/bin/udp.rs",
+      "user/src/bin/user_shell.rs",
+      "user/src/bin/virtnet.rs",
+      "user/src/console.rs",
+      "user/src/lang_items.rs",
+      "user/src/lib.rs",
+      "user/src/linker-loongarch64.ld",
+      "user/src/linker-riscv64.ld",
+      "user/src/syscall.rs",
+      "utils/range-map/Cargo.toml",
+      "utils/range-map/src/lib.rs",
+      "utils/segment-tree/Cargo.toml",
+      "utils/segment-tree/src/lib.rs"
+    ],
+    "referenceCommit": "a12c0b10c0fabab93c1494ab522c68855e1f01c6",
+    "note": "11/06核对生产输入未变；不能因新代码变化直接重置此指纹来继承旧PASS，须复核或重跑并更新证据绑定。"
+  },
+  "stageSource": {
+    "path": "docs/baseline/stage4-preparation.json",
+    "pointer": "/dashboard_context"
+  },
+  "observations": {
+    "boot": {
+      "kind": "boot",
+      "source": {
+        "path": "docs/baseline/closeout-results.json",
+        "pointer": "/boot_acceptance"
+      },
+      "date": "2026-10-27",
+      "baseline": true
+    },
+    "extended": {
+      "kind": "extended",
+      "source": {
+        "path": "docs/baseline/stage3-capabilities-results.json",
+        "pointer": "/fresh_extended_validation"
+      },
+      "date": "2026-10-27",
+      "baseline": true
+    },
+    "build": {
+      "kind": "exact",
+      "source": {
+        "path": "docs/baseline/closeout-results.json",
+        "pointer": "/clean_source_build"
+      },
+      "expected": "PASS",
+      "date": "2026-10-27",
+      "baseline": true
+    },
+    "host": {
+      "kind": "exact",
+      "source": {
+        "path": "docs/baseline/stage4-preparation.json",
+        "pointer": "/reserved_wake"
+      },
+      "expected": "PASS",
+      "date": "2026-11-04",
+      "hashPrefixes": [
+        "tests/prototypes/s4_runtime/",
+        "automation/check_stage4_runtime.py"
+      ]
+    },
+    "executor": {
+      "kind": "runs",
+      "source": {
+        "path": "docs/baseline/stage4-preparation.json",
+        "pointer": "/kernel_executor"
+      },
+      "expected": "PASS_SYNTHETIC_BACKEND_KERNEL_HOOK_ONLY",
+      "runKeys": [
+        "{arch}"
+      ],
+      "date": "2026-11-04",
+      "hashPrefixes": [
+        "tests/prototypes/s4_executor/",
+        "tests/prototypes/s4_runtime/dispatch.rs",
+        "tests/prototypes/s4_runtime/recovery.rs",
+        "automation/check_stage4_executor.py"
+      ]
+    },
+    "pool": {
+      "kind": "runs",
+      "source": {
+        "path": "docs/baseline/stage4-preparation.json",
+        "pointer": "/device_request_pool"
+      },
+      "expected": "PASS_COMPLETE_REQUEST_POOL_REAL_IO_ONLY",
+      "runKeys": [
+        "{arch}-normal",
+        "{arch}-finite-errors",
+        "{arch}-no-flush"
+      ],
+      "date": "2026-11-06",
+      "hashPrefixes": [
+        "tests/prototypes/s4_device_pool/",
+        "automation/check_stage4_device_pool.py"
+      ]
+    },
+    "shared_bug": {
+      "kind": "reported",
+      "source": {
+        "path": "docs/baseline/stage4-preparation.json",
+        "pointer": "/production_bug"
+      },
+      "expected": "UNCHANGED",
+      "result": "FAIL",
+      "date": "2026-10-27",
+      "baseline": true,
+      "additionalSources": [
+        {
+          "path": "docs/baseline/stage3-results.json",
+          "pointer": "/observed_failure"
+        }
+      ]
+    },
+    "core_integration": {
+      "kind": "reported",
+      "source": {
+        "path": "docs/baseline/stage4-preparation.json",
+        "pointer": "/kernel_runtime"
+      },
+      "expected": "PRIVATE_A_COMPLETE_REQUEST_IO_PASS_REAL_METADATA_RECOVERY_NOT_RUN",
+      "result": "NOT_RUN",
+      "date": "2026-11-06"
+    }
+  },
+  "modules": [
+    {
+      "id": "boot",
+      "name": "Boot 与启动链路",
+      "weight": 6,
+      "acceptancePlanComplete": false,
+      "estimatedPercent": 90,
+      "estimateReviewedAt": "2026-11-06",
+      "estimateBasis": "双架构单核用户态重复启动与独立源码构建已有历史PASS；生产启动源码保持不变。",
+      "remainingWork": "补齐11/20版本启动验收及正式环境配置，当前不是正式参赛达标。",
+      "acceptanceItems": [
+        {
+          "id": "boot-qemu",
+          "name": "双架构QEMU单核用户态各3次启动",
+          "weight": 60,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "双架构QEMU单核用户态各3次启动",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "observation": "boot"
+        },
+        {
+          "id": "boot-build",
+          "name": "固定源码独立构建（不含运行）",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "固定源码独立构建（不含运行）",
+          "verificationLevel": "CROSS_COMPILE",
+          "origin": "INHERITED_VALIDATED",
+          "observation": "build"
+        },
+        {
+          "id": "boot-release",
+          "name": "目标版本与正式运行资源启动复验",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "目标版本与正式运行资源启动复验",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "reportedStatus": "NOT_RUN",
+          "source": {
+            "path": "docs/01-progress-and-plan.md",
+            "pointer": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "process",
+      "name": "进程、线程与调度",
+      "weight": 10,
+      "acceptancePlanComplete": false,
+      "estimatedPercent": 55,
+      "estimateReviewedAt": "2026-11-06",
+      "estimateBasis": "有限fork/wait、子shell退出与串行32次创建回收已有历史运行证据；恢复调度探针仅私有模拟后端。",
+      "remainingWork": "线程共享/TLS、取消及真实后端调度联合验证尚缺。",
+      "acceptanceItems": [
+        {
+          "id": "process-basic",
+          "name": "有限fork/wait及子进程退出",
+          "weight": 25,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "有限fork/wait及子进程退出",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "observation": "extended",
+          "checks": [
+            "pipe",
+            "child-shell",
+            "parent-continues"
+          ]
+        },
+        {
+          "id": "process-bounded-stress",
+          "name": "32次串行创建等待退出",
+          "weight": 15,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "32次串行创建等待退出",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "observation": "extended",
+          "checks": [
+            "stress"
+          ]
+        },
+        {
+          "id": "process-executor-prototype",
+          "name": "恢复执行器/时钟探针（模拟后端）",
+          "weight": 15,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "恢复执行器/时钟探针（模拟后端）",
+          "verificationLevel": "KERNEL_SYNTHETIC_BACKEND",
+          "origin": "ORIGINAL_DESIGN_PROTOTYPE",
+          "observation": "executor"
+        },
+        {
+          "id": "process-threads",
+          "name": "线程共享/TLS及生命周期目标合同",
+          "weight": 25,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "线程共享/TLS及生命周期目标合同",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "reportedStatus": "UNKNOWN",
+          "source": {
+            "path": "docs/01-progress-and-plan.md",
+            "pointer": ""
+          }
+        },
+        {
+          "id": "process-real-cancel",
+          "name": "真实后端与用户进程取消联合验证",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "真实后端与用户进程取消联合验证",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "reportedStatus": "NOT_RUN",
+          "source": {
+            "path": "docs/01-progress-and-plan.md",
+            "pointer": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "syscalls",
+      "name": "系统调用与兼容语义",
+      "weight": 16,
+      "acceptancePlanComplete": false,
+      "estimatedPercent": 35,
+      "estimateReviewedAt": "2026-11-06",
+      "estimateBasis": "已有有限ABI行为，60行能力矩阵不能换算成独立syscall语义通过数。",
+      "remainingWork": "独立接口目标、错误参数/边界合同及正式ABI套件未冻结。",
+      "acceptanceItems": [
+        {
+          "id": "syscall-contracts",
+          "name": "独立syscall目标与完整语义合同",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "独立syscall目标与完整语义合同",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "reportedStatus": "UNKNOWN",
+          "source": {
+            "path": "docs/01-progress-and-plan.md",
+            "pointer": ""
+          }
+        },
+        {
+          "id": "syscall-positive",
+          "name": "目标syscall正常路径完整验收",
+          "weight": 30,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "目标syscall正常路径完整验收",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "reportedStatus": "NOT_RUN",
+          "source": {
+            "path": "docs/01-progress-and-plan.md",
+            "pointer": ""
+          }
+        },
+        {
+          "id": "syscall-negative",
+          "name": "目标syscall错误参数/边界验收",
+          "weight": 30,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "目标syscall错误参数/边界验收",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "reportedStatus": "NOT_RUN",
+          "source": {
+            "path": "docs/01-progress-and-plan.md",
+            "pointer": ""
+          }
+        },
+        {
+          "id": "syscall-official",
+          "name": "正式ABI套件验收",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "正式ABI套件验收",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "reportedStatus": "NOT_RUN",
+          "source": {
+            "path": "docs/01-progress-and-plan.md",
+            "pointer": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "memory",
+      "name": "内存管理与映射",
+      "weight": 14,
+      "acceptancePlanComplete": false,
+      "estimatedPercent": 30,
+      "estimateReviewedAt": "2026-11-06",
+      "estimateBasis": "匿名VM有限运行及宿主协调原型已有证据；共享别名和稳定复制窗口尚未跑。",
+      "remainingWork": "实际VM唯一页/全部别名/截断及分配失败行为需实现并联合验证。",
+      "acceptanceItems": [
+        {
+          "id": "memory-anon",
+          "name": "有限匿名VM行为",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "有限匿名VM行为",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "observation": "extended",
+          "checks": [
+            "vm"
+          ]
+        },
+        {
+          "id": "memory-aliases",
+          "name": "G-B2全部共享别名登记",
+          "weight": 30,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "G-B2全部共享别名登记",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "gate": "G-B2"
+        },
+        {
+          "id": "memory-snapshot",
+          "name": "G-B3稳定复制窗口",
+          "weight": 30,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "G-B3稳定复制窗口",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "gate": "G-B3"
+        },
+        {
+          "id": "memory-oom",
+          "name": "实际VM分配失败/截断/取消边界",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "实际VM分配失败/截断/取消边界",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "reportedStatus": "NOT_RUN",
+          "source": {
+            "path": "docs/01-progress-and-plan.md",
+            "pointer": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "traps",
+      "name": "异常与中断",
+      "weight": 8,
+      "acceptancePlanComplete": false,
+      "estimatedPercent": 55,
+      "estimateReviewedAt": "2026-11-06",
+      "estimateBasis": "既有用户态系统调用及真实周期IRQ探针能运行；并未完成文件写异常通知设计。",
+      "remainingWork": "文件写异常先通知后授权、锁外重试及双架构联合回归。",
+      "acceptanceItems": [
+        {
+          "id": "traps-baseline",
+          "name": "有限用户态syscall与时钟行为",
+          "weight": 25,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "有限用户态syscall与时钟行为",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "observation": "extended",
+          "checks": [
+            "clock",
+            "child-shell"
+          ]
+        },
+        {
+          "id": "traps-irq-prototype",
+          "name": "周期IRQ与预留调度提示（模拟后端）",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "周期IRQ与预留调度提示（模拟后端）",
+          "verificationLevel": "KERNEL_SYNTHETIC_BACKEND",
+          "origin": "ORIGINAL_DESIGN_PROTOTYPE",
+          "observation": "executor"
+        },
+        {
+          "id": "traps-write-fault",
+          "name": "文件写异常先通知后授权与锁外重试",
+          "weight": 35,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "文件写异常先通知后授权与锁外重试",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "reportedStatus": "NOT_RUN",
+          "source": {
+            "path": "docs/01-progress-and-plan.md",
+            "pointer": ""
+          }
+        },
+        {
+          "id": "traps-release",
+          "name": "目标版本异常/中断联合回归",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "目标版本异常/中断联合回归",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "reportedStatus": "NOT_RUN",
+          "source": {
+            "path": "docs/01-progress-and-plan.md",
+            "pointer": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "filesystem",
+      "name": "文件系统与同步正确性",
+      "weight": 18,
+      "acceptancePlanComplete": false,
+      "estimatedPercent": 25,
+      "estimateReviewedAt": "2026-11-06",
+      "estimateBasis": "普通文件行为、有限回收宿主原型已有证据；生产共享映射同步缺陷仍在。",
+      "remainingWork": "C屏障/真实回收、唯一FileState、完整块布局及受控B端到端同步尚缺。",
+      "acceptanceItems": [
+        {
+          "id": "fs-basic",
+          "name": "普通文件读写/追加/删除的有限行为",
+          "weight": 15,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "普通文件读写/追加/删除的有限行为",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "observation": "extended",
+          "checks": [
+            "write-read",
+            "append-read",
+            "delete"
+          ]
+        },
+        {
+          "id": "fs-shared-sync",
+          "name": "共享映射先读后写的同步正确性",
+          "weight": 25,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "共享映射先读后写的同步正确性",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "KNOWN_REGRESSION",
+          "observation": "shared_bug"
+        },
+        {
+          "id": "fs-recovery",
+          "name": "真实内核回收与C屏障故障恢复",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "真实内核回收与C屏障故障恢复",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "ORIGINAL_DESIGN",
+          "observation": "core_integration"
+        },
+        {
+          "id": "fs-filestate",
+          "name": "唯一FileState/页及会话生命周期联合验证",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "唯一FileState/页及会话生命周期联合验证",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "reportedStatus": "NOT_RUN",
+          "source": {
+            "path": "docs/01-progress-and-plan.md",
+            "pointer": ""
+          }
+        },
+        {
+          "id": "fs-layouts",
+          "name": "截断/extent/间接块/xattr完整边界",
+          "weight": 10,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "截断/extent/间接块/xattr完整边界",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "reportedStatus": "NOT_RUN",
+          "source": {
+            "path": "docs/01-progress-and-plan.md",
+            "pointer": ""
+          }
+        },
+        {
+          "id": "fs-controlled-e2e",
+          "name": "受控B整合后的端到端同步/别名/错误回归",
+          "weight": 10,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "三门槛通过且完整整合后的真实内核端到端验收",
+          "verificationLevel": "KERNEL_INTEGRATED_E2E",
+          "origin": "ORIGINAL_DESIGN",
+          "controlledE2e": true
+        }
+      ]
+    },
+    {
+      "id": "drivers",
+      "name": "驱动与设备 I/O",
+      "weight": 8,
+      "acceptancePlanComplete": false,
+      "estimatedPercent": 45,
+      "estimateReviewedAt": "2026-11-06",
+      "estimateBasis": "A设备原型双架构真实请求/错误/取消与零申请已有局部证据；未整合生产。",
+      "remainingWork": "连接C恢复屏障并验证完整元数据路径，补目标版本设备回归。",
+      "acceptanceItems": [
+        {
+          "id": "io-basic",
+          "name": "既有VirtIO普通文件I/O有限行为",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "既有VirtIO普通文件I/O有限行为",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "observation": "extended",
+          "checks": [
+            "write-read"
+          ]
+        },
+        {
+          "id": "io-pool-prototype",
+          "name": "A完整请求预留池/直接队列/错误取消",
+          "weight": 35,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "A完整请求预留池/直接队列/错误取消",
+          "verificationLevel": "ISOLATED_KERNEL_REAL_DEVICE",
+          "origin": "ORIGINAL_DESIGN_PROTOTYPE",
+          "observation": "pool"
+        },
+        {
+          "id": "io-barrier",
+          "name": "C屏障和真实回收使用预留设备槽",
+          "weight": 25,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "C屏障和真实回收使用预留设备槽",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "reportedStatus": "NOT_RUN",
+          "source": {
+            "path": "docs/01-progress-and-plan.md",
+            "pointer": ""
+          }
+        },
+        {
+          "id": "io-release",
+          "name": "目标版本设备I/O回归",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "目标版本设备I/O回归",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "reportedStatus": "NOT_RUN",
+          "source": {
+            "path": "docs/01-progress-and-plan.md",
+            "pointer": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "userspace",
+      "name": "用户态切换与基础运行环境",
+      "weight": 6,
+      "acceptancePlanComplete": false,
+      "estimatedPercent": 65,
+      "estimateReviewedAt": "2026-11-06",
+      "estimateBasis": "双架构shell及基础子进程/管道/文件工作流已有运行证据。",
+      "remainingWork": "目标应用工作流清单与端到端回归尚未冻结，不等于应用已全覆盖。",
+      "acceptanceItems": [
+        {
+          "id": "user-shell",
+          "name": "shell启动、命令与子shell返回",
+          "weight": 35,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "shell启动、命令与子shell返回",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "observation": "extended",
+          "checks": [
+            "busybox-prompt",
+            "echo",
+            "child-shell",
+            "parent-continues"
+          ]
+        },
+        {
+          "id": "user-pipe",
+          "name": "父子进程管道与退出状态",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "父子进程管道与退出状态",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "observation": "extended",
+          "checks": [
+            "pipe"
+          ]
+        },
+        {
+          "id": "user-targets",
+          "name": "目标应用工作流清单与验收",
+          "weight": 45,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "目标应用工作流清单与验收",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "reportedStatus": "UNKNOWN",
+          "source": {
+            "path": "docs/01-progress-and-plan.md",
+            "pointer": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "hal",
+      "name": "双架构适配与 HAL 保证",
+      "weight": 14,
+      "acceptancePlanComplete": false,
+      "estimatedPercent": 30,
+      "estimateReviewedAt": "2026-11-06",
+      "estimateBasis": "两架构可构建并启动；设备原型已双架构运行，但B的硬件保证尚未通过。",
+      "remainingWork": "G-B1/2/3各架构及整合后端到端验收均未跑；实板/SMP不由QEMU单核结果代替。",
+      "acceptanceItems": [
+        {
+          "id": "hal-build",
+          "name": "双架构固定源码构建",
+          "weight": 15,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "双架构固定源码构建",
+          "verificationLevel": "CROSS_COMPILE",
+          "origin": "INHERITED_VALIDATED",
+          "observation": "build"
+        },
+        {
+          "id": "hal-boot",
+          "name": "双架构QEMU单核用户态启动",
+          "weight": 15,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "双架构QEMU单核用户态启动",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "observation": "boot"
+        },
+        {
+          "id": "hal-gb1",
+          "name": "G-B1反复写入重观察",
+          "weight": 35,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "G-B1反复写入重观察",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "gate": "G-B1"
+        },
+        {
+          "id": "hal-joint",
+          "name": "三门槛与整合端到端HAL/VM联合验收",
+          "weight": 35,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "三门槛与整合端到端HAL/VM联合验收",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "reportedStatus": "NOT_RUN",
+          "source": {
+            "path": "docs/01-progress-and-plan.md",
+            "pointer": ""
+          }
+        }
+      ]
+    }
+  ],
+  "workflows": [
+    {
+      "id": "shell_child_exit",
+      "name": "子shell运行、退出并回到父shell",
+      "checks": [
+        "busybox-prompt",
+        "child-shell",
+        "parent-continues"
+      ]
+    },
+    {
+      "id": "file_cycle",
+      "name": "文件写读、追加、删除",
+      "checks": [
+        "write-read",
+        "append-read",
+        "delete"
+      ]
+    },
+    {
+      "id": "pipe_child_exit",
+      "name": "父子进程管道及退出状态",
+      "checks": [
+        "pipe"
+      ]
+    }
+  ],
+  "coreGateIds": [
+    "G-B1",
+    "G-B2",
+    "G-B3"
+  ],
+  "coreRequiredItemCount": 4,
+  "contextSource": {
+    "path": "docs/baseline/stage4-preparation.json",
+    "pointer": "/dashboard_context"
+  }
+}

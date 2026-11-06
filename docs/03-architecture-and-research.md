@@ -1,6 +1,6 @@
 # 03 · 架构与研究
 
-更新：2026-11-01。本页是源码分析、参考研究和候选结构的技术资料，日常不用从这里判断进度。**当前进度只看 [01](01-progress-and-plan.md#当前进度与下一步)，已决定/待决定只看 [04 决策卡片](04-technical-decisions.md)。** 受控 B、O2 均已确认，当前进入 R05 详细协议设计；实现和三门槛尚未完成。
+更新：2026-11-04。本页是源码分析、参考研究和候选结构的技术资料，日常不用从这里判断进度。**当前进度只看 [01](01-progress-and-plan.md#当前进度与下一步)，已决定/待决定只看 [04 决策卡片](04-technical-decisions.md)。** 受控 B、O2 均已确认，当前在 S4-02 隔离源码原型与故障验证；生产整合和三门槛尚未完成。
 
 ## 执行区域
 
@@ -317,7 +317,7 @@ rename 的运行时错误/回滚与元数据提交结果需要随实现细化；
 
 ### R05 C/Rust 后端回归计划
 
-下表是必须实现的回归任务，**全部 NOT_RUN，当前没有可宣称通过的 C/Rust 会话实现**。C 层用可丢弃 ext4 镜像和实际 allocator 验证对象内容/编号；Rust 层验证 FFI 所有权、统一发布、取消和错误传播；最终分别在 RV64/LA64 内核路径复验。主机模型或 C 单元结果均不代替三门槛。
+下表保留 R05 的12组完整验收规格；当时全部 NOT_RUN。11/01—02 的 C 层及最小恢复证据见本页 S4-02，完整 C/Rust/内核联合回归仍未通过。C 层用可丢弃 ext4 镜像和实际 allocator 验证对象内容/编号；Rust 层验证 FFI 所有权、统一发布、取消和错误传播；最终分别在 RV64/LA64 内核路径复验。主机模型或 C 单元结果均不代替三门槛。
 
 | 用例 | C 后端证据 | Rust / 内核衔接证据 |
 |---|---|---|
@@ -471,6 +471,361 @@ flowchart LR
 每个真实用例记录：FileKey/页/登记有效期、目标世代/entry_op、保护与 TLB 确认、复制起止、提交/完成/错误、预算申请/释放、取消/退出责任。测试需受控调度点、故障注入与超时报告，不能以时间 sleep 或一次顺利完成代替关键交错覆盖。
 
 R05 交付的是这套协议规格、预算、依赖/验收任务及 [01 的工期重估](01-progress-and-plan.md#r05-工作量重估与时间盒)。S4-01 逐入口复核接口与分配/等待落实，随后开展隔离原型；不得将模型/文档通过写成 G-B1/2/3 或主内核实现通过。当前实际门槛仍全部 NOT_RUN。
+
+## S4-01 · 正式接口、并发与资源设计
+
+2026-11-01 开始，基于 `f6f30c8` 工作树，生产源码仍为交接对照。本节是 R05 的实现接口细化，继承 04 全部合同；未产生新的路线取舍。**接口声明已可编译，隔离准备可执行；具体实现、真实锁断言、C/Rust 后端回归和三门槛仍未运行。** 声明位于 [Rust contracts](../tests/prototypes/s4_interfaces/contracts.rs) 与 [C ABI](../tests/prototypes/s4_interfaces/backend.h)，不接入生产 Cargo workspace；没有用空实现、返回成功或旧模型充当原型。
+
+### 类型与跨层提交边界
+
+Rust 声明给出 FileKey、独立计数类型、状态枚举及 FileRegistry/FileState/BackendSession/PageProtocol/VmAccess/MappingHal/UserAccess/SyncTicket/WaitToken 接口。关联类型是原型实现必须提供的所有权对象，声明编译不证明其实现满足协议。不可复制的会话 token 不是 Arc，不允许通过复制裸 FFI 结构增加固定；`alpha_session_clone` 必须显式增加固定。FileKey 的 C/Rust 表示均为三个 u64（24 字节），session token 为 slot/epoch 两个 u64（16 字节）；inode 超出后端宽度、范围加法、所有计数递增均 checked，不能截断或回绕。
+
+| 接口/对象 | 具体输入、输出与所有权 | 原子提交点 / 失败与取消 |
+|---|---|---|
+| `alpha_session_open/clone` | mount 受控对象、路径/flags、预留记录 → session token + FileKey + truncate intent；正 errno，读取/写入另返回 done | 后端许可内解析、固定、登记一次提交；O_TRUNC 仅作为意图返回，拿到唯一 FileState 后执行范围变更。失败输出无效，撤销未发布固定 |
+| `read_at/write_at/resize/flush/release` | 按完整 token 查受保护身份；每次 I/O 独立 offset，不共享 fpos；done 始终初始化，错误可带已完成字节 | 短写与 errno 分开；页同步要求全部目标字节成功。C release 成功清 token，失败仍由调用者持有；Rust release 将 token 无分配交给预留回收 receipt/保留根，不在 Drop 中跑 I/O |
+| `resolve_or_create(session)` | 消费临时固定，输出强 FileState handle；注册项含完整 key + PublishId + phase | 注册锁内只有查找/槽位转换。初始化者锁外建对象；重新持锁匹配 PublishId 后发布，竞争者释放临时固定。取消转 Failed/撤槽并通知，不让竞争者永等 |
+| `get_or_load_page(offset, range)` | 页对齐偏移、强范围许可 → 唯一强 Page handle；Loading 槽带装页操作结果 | 先占 Loading 槽再锁外读；发布前重验 RangeEpoch/EOF/槽 ID。部分读失败不发布残页；已有竞争者持不可变失败结果，后续调用可开新装页 |
+| `begin_sync(range, kind, observer)` | 固定范围/错误起点 → 有界 SyncTicket；每 Target 强持页与 entry_op，不能只存 ID | 目标存储先分配，FileMeta→PageMeta 一次捕获。票据持范围许可到最后 flush；Op 独立持子许可。取消只能放弃观察和未提交预留，不能撤销已提交责任 |
+| `try_write/try_resolve` | Prepared（范围、脏额度、根、页固定、等待槽均已准备）→ Ready / Retry / Error | 短锁内检查并计入 writer/grant，修改通知先于 PTE 授权。Retry 强持条件对象/事件版本/WaitId；不携带 VM 锁或用户切片 |
+| `prepare_writeback/submit` | 已收费的 Prepared → Snapshot（独立帧、世代、字节数、许可）→ Op | 关闭门禁、排空、全部撤权/TLB、复制之后才可提交。submit 同时转移快照/范围子许可/完成槽到现有执行器；失败归还完整 Snapshot 给调用者回滚，不出现无人负责的中间态 |
+| `arm_next_write/grant_after_notice` | MappingKey；返回 TLB 已确认的保护证明 / 消费 Notice | Notice 构造仅在 PageMeta 修改通知＋grant 预留之后；VM 重验 token、权限、EOF、页身份再授权。HAL 不能自行制造 Notice，LA PME 先返回公共 fault 分支 |
+| `UserAccess::copy_in/copy_out` | 用户数值地址与有界内核缓冲 → 实际复制数/错误 | 每页准备后在同步短复制段持 AccessLease，不返回可跨 await 的用户借用。copy-in 先完成再拿目标页写许可；copy-out 在源 I/O 完成后取目标许可 |
+
+具体存储用有界 slab 槽＋generation 标识可撤销登记，强对象句柄保留责任；`Target<P,O>` 的 O 必须是可保留完成结果的句柄。MappingKey 的 VmId/VmaEpoch/MappingId 与 FileKey/PublishId 各自比较，不能靠地址相等判断旧令牌有效。VM 退出记录只在 PTE/TLB/访问许可已排空后形成 Detached 证明；Weak 升级失败但无证明时不可跳过。
+
+范围许可不是文件互斥大锁。共享许可允许不同页及重叠同步并行；排队变更关闭新的独立入场，已有票据按固定目标派生子许可。只在冲突范围排空后执行 resize；按当前 v1 的保守文件 EOF 变更门禁实现，不引入新范围算法。取消变更必须恢复入场并唤醒；不让持父许可者重新申请独立许可而自锁。
+
+### 锁断言与可等待位置
+
+原型应在每个短锁 guard 中登记当前任务/执行上下文的 lock rank；IRQ 路径另计，不能仅用全局“单核计数”误把别的任务持有当当前任务。rank 为 VM=10、FileMeta=20、PageMeta=30，同级锁不嵌套；Registry/RuntimeRoot/Budget/Event/Backend 入场锁为独立短域，不能与该链混持。Page 事件条件与等待登记共用 PageMeta，其余事件各自锁；不是再加一层反向 Event→Page 锁。锁断言失败记录上下文/已持锁/申请锁，立即中止该原型用例。
+
+| 路径 | 允许的持有 | await / 分配 / 重验规则 |
+|---|---|---|
+| 发布/目标截取 | Registry 独立，或 FileMeta→PageMeta | 不 await、不分配、不调用后端/VM。向量容量和索引节点均提前准备；锁外准备后变化则重验/重试 |
+| fault 授权 / revoke | 一个 VM→FileMeta→PageMeta（可省中间层） | 只 try，失败返回 Retry；释放所有短锁再 poll。重试重新从地址解析，不复用旧 PTE 指针 |
+| 快照关闭与复制 | 页逻辑门禁，不持 PageMeta 去取 VM | 撤权逐 VM，禁止同持两个 VM 锁；先预算再关闭。复制期间不 await、不分配、普通 writer/grant 为零且全部有效别名已撤权 |
+| 等待登记 | 条件事件锁中 check/register/recheck，waker 槽预留 | Waker 复制/替换和销毁的实现也须审计，不能借回调重入；取出 waker 后锁外 wake。取消按 WaitId 注销，不影响后来复用槽 |
+| 后端调用 | 可等待的 backend execution permit；无上述短锁 | C helper 不再入场；设备回调不反向进 FileState/VM。后端串行限制单独观测，不阻塞其他页通知/快照准备 |
+| I/O 完成 | 先 FileMeta 发布错误，再 PageMeta/Op 短提交；醒后可见二者 | 不申请 VM、范围或快照许可，不分配；移出待释放对象到锁外析构/归还，唤醒在锁外。旧完成校验 OpId/页身份/世代 |
+
+在 Future 每次准备返回 Pending 的位置检查 `short_lock_depth == 0`、`user_borrow_depth == 0`；后端调用入口同查，分配入口检查 `snapshot_copy_depth == 0` 和短锁深度。普通逻辑许可可以跨等待，但必须符合上表的等待依赖。`!Send` 本身不能禁止本地 Future 持借用跨 await，因此仍需 API 限制、调用审查和运行断言，不以类型声明自证。
+
+### 分配入口、预算与回滚
+
+沿用 R05 数值配置；这里只落实分配方式与责任。源码 `heap_allocator.rs` 的 Allocator 已返回 Result，`frames_alloc` 返回 Option；现有全局 OOM handler 仍 panic，旧 Page/Arc/BTreeMap/PTE 路径不能直接当可失败新接口使用。原型先在锁外用可失败 `Vec::try_reserve_exact`/`Arc::try_new`（固定 nightly 的 allocator_api）或显式 Allocator 分配 slab；每次增长按实际 capacity/Layout 收费。BTreeMap 插入没有本轮可依赖的 fallible 插入保证，新权威索引用预留槽/有界索引，不在临界段隐式分配节点。此为 v1 原型存储细化，不承诺生产最优结构。
+
+| 分配/预留入口 | 计费与时机 | 失败与取消 / 归还 |
+|---|---|---|
+| 身份/会话/发布槽 | backend identity 8192、FileState 4096 与 16 MiB 元数据总额；进 C/注册锁前预留 | C 分配/路径创建另有失败状态；只有明确回滚成功才归还，元数据状态不确定保留身份/回收记录 |
+| Loading/Resident 页 | 全局 16384/文件 8192；帧与 Page 元数据、Loading 完成结果一并准备 | frame/对象任一步失败移除自己的 Loading，发布错误、唤醒、退额度；不得替换竞争者的新槽 |
+| 首次写/根保留 | 脏额度 8192/文件4096；root 槽先于实际通知/写授权准备 | 页有 pending/inflight/保存义务时共用一次额度；准备失败维持只读。取消未授权预留可退，已写脏不能退 |
+| 快照与 Op | 64 全局/8 每文件，普通最多60、全局4进展槽；Snapshot 帧＋Op＋完成/错误槽＋执行器任务存储 | allocator 失败在关闭前退出；关闭后取消必须解门禁，已撤别名仍只读；提交后完成者归还。执行器 spawn 若会分配，须先做可失败预备，不能提交后才 spawn |
+| 中转页 | 16 全局/2每任务；每页4KiB | I/O/复制完成后归还；不按 iovec 总长 vec!。消息型 I/O 的原子/截断语义不得被分块悄悄改变，按既有协议保留内核消息对象，用户复制分块 |
+| 映射/拆分/fork/PTE | 登记16384/VM2048/文件8192，连同最坏页表节点与撤销记录，安装前预留 | 一页映射保守预留最多页表层数减一的中间节点，按实际 HAL 深度计，不固定套用 RV 到 LA；没有 fallible 安装入口前该项不可过门槛。失败先撤已装 PTE/TLB，再退登记/节点 |
+| 票据/目标/等待 | 32票据、65536目标、8192等待；每票据8192/文件8/任务4 | 锁外备容量，竞争后超容量重试或错误；不能在捕获中扩容。取消票据归还其目标/观察槽，Op 仍独立持责任 |
+| 错误/追踪 | 每文件64精确＋1摘要；固定大小事件 ring 也计元数据 | 完成时只覆盖预留槽/压缩摘要；满追踪 ring 标记 overflow，该用例证据不完整不得 PASS，不在故障路径格式化分配日志 |
+
+四个全局进展槽还须避开“每文件8槽全被普通工作占用”的局部阻塞：推进优先关联已有 Op；需要新 Op 时等待其有限完成归还局部槽，不能持复制门禁等。确定 I/O 失败且无可推进对象时报告错误并保持保留责任，不假设以后必有人释放。内核其他旧分配器仍可能失败；局部预算不是整机无 OOM 证明。
+
+### uaccess 写入口清单与迁移核对
+
+[准备工具](../automation/prepare_stage4.py) 输出带源码行、所在函数提示、文本和文件哈希的 `uaccess-inventory.json`；是包含注释和读入口的保守词法清单，**不宣称全程序静态覆盖证明**。以下为本轮按源码核对的类别；实现时每项必须登记迁移/不适用理由及实测，不允许只清零搜索结果就通过 G-B3。
+
+| 源码入口 | 已发现的问题 / 迁移责任 |
+|---|---|
+| `syscall/fs.rs` read/write、pread/pwrite、readv/writev、getdents、stat、pipe、readlink、sendfile/splice/copy_file_range 的偏移回写 | read/write 的用户切片跨 await；输入描述符/iovec 元数据也要先快照到有界内核存储，输出按 copy_out；普通文件和 pipe/socket 先完成源 I/O，后取得用户目标写许可 |
+| `syscall/net.rs` recvfrom/recvmsg、accept、sockaddr_writer、getsockopt、socketpair、gethostname | recvmsg 直接向 iov.base copy_nonoverlapping，并按总长度分配；payload、地址长度和 msghdr 回写均要走统一入口，不能只迁移 recvfrom |
+| `syscall/io.rs` ppoll/pselect/epoll、mq_timedreceive/getsetattr | 等待就绪期间不得持用户写许可；结果先保存在内核，醒后重新校验输出区 |
+| `syscall/mm.rs` process_vm_readv/writev | 直接按物理地址复制绕开共享页写通知；两 VM 用中转页分阶段访问，不同持两把 VM 锁；目的可为另一个进程的共享文件页 |
+| `syscall/process.rs` clone TID、wait 状态与身份信息；`task/task.rs` 退出/clear_child_tid；`syscall/futex.rs` 原子操作/robust-list | 不把原子读改成普通读；写用户字必须先拿许可，再在短原子段执行；退出清理不能因调用者消失而丢未提交/已提交责任 |
+| `task/signal.rs` signal frame 与上下文；`syscall/signal.rs` mask/action/等待结果 | 当前 signal frame ensure_write unwrap；暂态 Retry 应锁外重试，真实非法栈走既有信号失败策略，不能拿重试当确定 EFAULT |
+| `syscall/time.rs/misc.rs/sche.rs/ipc/sysv.rs` | 时间、资源、调度掩码、共享内存信息等标量输出同样可能落在文件映射中；同步 syscall 分派按需异步化 |
+| `fs/devfs/rtc.rs/loop_dev.rs` ioctl，其他设备用户输出 | 输出先形成内核结构体再 copy_out；不能让设备锁跨等待用户页 |
+| `mm/user.rs/page_table.rs` ensure/copy_out/translate/raw helpers、exec 栈建立、VM 内部复制 | 统一能力底座；私有新栈/私有 COW/纯内核 MMIO 可按对象来源列不适用，不能只凭函数名豁免。旧裸可变引用及 cast_perm 不作为新接口 |
+
+### 隔离原型执行与证据设计
+
+准备命令和依赖导入见 [02 · S4-01 隔离准备](02-build-and-test.md#s4-01-隔离准备)。导出的是当前未忽略工作树，有逐文件 SHA-256，不覆盖生产。真实原型须先在副本实现上述接口、事件和调度钩子；当前不存在宣称可跑三门槛的空 runner。S4-01 准备成功只产生 PREPARED，各架构门槛保持 NOT_RUN。
+
+统一事件字段：run/case/arch、递增 event_seq、task/VM、FileKey/PageId/MappingKey、range_epoch、mod/target/snapshot_gen、OpId/entry_op、event、errno/done、预算 live/high_water。采用固定事件结构与预分配 ring，宿主将记录转 JSON；串口日志截断、丢事件、超时、缺断言一律不判 PASS。记录 kernel/source/镜像/QEMU/固件哈希，单核1GiB、fresh image；持久化 writer/reader 用两个新启动。C 后端结果、接口编译和硬件门槛分列。
+
+| 原型工作包 | 必需钩子与受控交错 | 故障注入 / 字节与状态判定 |
+|---|---|---|
+| C 后端12组（沿用 R05 逐项编号） | after_pin、after_unlink_name、before_truncate/free_bitmap、after_bitmap_step、before_release、before_flush；在真实可丢弃 ext4 镜像运行 allocator | 指定第 N 次 malloc/块读写/flush 失败或短计数；重开镜像核 inode/位图/链接数/内容，复用必须实际观察。失败分步记录后再试，不能仅看 errno。Rust 逐组补句柄/发布/取消检查 |
+| G-B1 RV/LA | arm_done → 写故障 notice → grant → store → snapshot → complete；至少连续3轮，首读后写为必选 | RV 验 W 撤权与本地 sfence；LA 验 D/PME/TLB，捕获任何先设 D 后 notice 的分支。每轮模式字节不同，新启动核内容，不能只数 trap 次数 |
+| G-B2 | snapshot_closed、grant_reserved、mapping_registered、before_pte_install、revoke_done、before_detach | 每点交错 fork/split/mprotect/new mmap/unmap/exit/地址复用；旧 token 失败、新可写别名必须有登记；Weak 失败匹配 Detached 证据 |
+| G-B3 | close_gate、writers_drained、all_aliases_armed、copy_begin/end、submit、completion_before_publish | 普通写/共享别名/uaccess 同页与 A↔B 中转、truncate/退出/取消；快照逐字节同一轮模式，原页复制窗口不变，后续写只改变原页；预算耗尽/第N次实际分配失败恢复不泄漏 |
+
+钩子用“到达事件→测试协调者确认→释放”的屏障，释放必须由可运行任务/外部驱动推进；不能在持短锁的钩子中挂起，也不靠 sleep 猜交错。复制区内保持不挂起：测试中在 copy_begin 尝试写许可并断言被拒，检查 PTE/TLB 后执行真实 store 的延后路径；不为了制造交错破坏协议本身。负对照在独立副本故意去掉通知/别名撤权/等待登记，应失败，结果不回写正确实现的 PASS。
+
+完成者的无分配断言、页表可失败安装、C 位图失败校验、全部调用者迁移都还是**下一步实现项**。此轮未用宿主声明编译推断它们成立；具体阻塞和并行排程只在 01 维护。
+
+## S4-02 · 基础协调源码原型
+
+2026-11-01 按用户要求由接口准备进入源码实现，先单线推进。实际实现位于 [s4_runtime/lib.rs](../tests/prototypes/s4_runtime/lib.rs)，执行用例位于 [runtime_tests.rs](../tests/prototypes/s4_runtime/runtime_tests.rs)。这是独立可执行的 no_std Rust 库；宿主测试运行该库代码，RV64/LA64 交叉编译同一源文件。生产内核尚未接入，因此与三门槛的状态分开记录。
+
+### 我们的设计怎样落到源码
+
+| R05/S4-01 设计约束 | 这批源码的具体实现 | 仍需接入的生产能力 |
+|---|---|---|
+| 等待条件与登记不能有空窗 | `Event<N>` 固定等待槽和 checked epoch；`listen` 先占槽，`Wait::poll` 同一短锁检查/登记。通知先到时凭 epoch 返回；取消按槽 serial 注销。waker clone/drop/wake 全在锁外 | 真实 Page/VM 状态重验、IRQ 及当前任务锁 rank、全局等待配额与公平排队 |
+| 预算不足不部分扣账 | `Budget<K>::reserve` 在短锁内先检查完整资源向量、溢出和各项上限，再一次提交 used/peak；不可复制 `Credit<K>` 通过移动转移责任，Drop 只退配额 | R05 全局/每文件/每任务联合入场、进展槽、实际 Layout 收费和有界背压；当前库只提供资源向量机制 |
+| 提交后取消不丢责任 | `Prepared` 锁外 fallible 分配 Event/Operation；`Runtime<T,N,K,W>` 的固定槽强持已提交 Op，`Observation` 只持结果观察权。丢弃最后观察者不退快照/会话等 payload；显式 `complete` 才清理 | payload 接真实快照/会话/范围子许可；执行器预备任务存储、真正 I/O 发起和超时、失败脏页保留 |
+| 不能重复完成或误用旧编号 | OperationId 同时含 root 身份与 checked sequence；同槽复用、跨 Runtime 误交令牌均不能完成新 Op；完成先标 completing，清理期间仍占根槽 | FileKey/PageId/文件范围的关联校验，不用 root/op ID 取代后端身份 |
+| 完成不临时申请资源，错误独立观察 | `complete` 移出资源锁外清理，发布不可变结果，撤根槽后锁外通知；多个已接纳观察者得到同一结果，一个观察者不清除它。测试统计该完成路径的真实 allocator 调用为0 | 共享文件错误账本必须先于页完成发布；未来具体 payload/Waker 的析构/唤醒也需逐项审计，泛型 T 并不自动保证无分配 |
+
+`ShortLock` 仅是这批库内部的原型短锁，guard 标注 must_not_suspend，编译启用对应 deny lint；它**没有**内核 SpinNoIrq 的中断控制、任务 lock-rank 或运行时上下文断言，不能直接安装到真实 IRQ 路径。`Wait` 的通知只意味着需要重验，不授予对旧 VMA/PTE/页的继续访问权。
+
+`Runtime` 是运行时保留根的数据结构，未引入 O3 文件协调服务。它没有 worker/常驻文件服务，也没有将所有文件操作改成消息请求；生产适配仍沿现有执行器直接调用。根销毁前必须显式排空，带活 Op 的 Drop 会断言失败，不能靠最后 Drop 做异步持久化。生产 `os/src/executor/mod.rs::kernel_spawn` 仍调用 `async_task::spawn`，队列仍为 VecDeque；这里没有假装已解决它们的任务/队列预分配，必须在真正发起 I/O 前补上适配。
+
+### 本批实际验证与界限
+
+执行入口见 [02 · S4-02 基础源码验证](02-build-and-test.md#s4-02-基础源码验证)，最新机器结果见 [S4 索引](baseline/stage4-preparation.json) 的 runtime_foundation。实际覆盖：通知先于登记、登记后唤醒、取消/槽复用、waker 更换与回调重入、300次宿主线程通知/poll 竞争、多资源失败原子性与 usize 溢出、提交前取消、提交后观察者全退出、独立错误观察、固定根容量、真实 allocator 在 Event/Operation 两个分配点分别失败、重复/旧/跨根完成拒绝、完成清理时重入以及完成路径0次分配。
+
+这些是实际 Rust 实现测试，既不复用旧有界模型结果，也不表示完成 fsync/msync、文件页或硬件 TLB 验证。范围许可及页世代/写回元数据已在下节继续落实；全部数值配额/实际 Layout 收费、唯一 FileState/装页、实际 IRQ/VM/后端、分配器所有失败路径仍需后续实现；宿主多线程竞争也不扩大本轮单核内核支持范围。
+
+### 范围许可与页写回元数据（第二批源码）
+
+实际实现：[range.rs](../tests/prototypes/s4_runtime/range.rs)、[page.rs](../tests/prototypes/s4_runtime/page.rs)；新用例位于 [page_range_tests.rs](../tests/prototypes/s4_runtime/page_range_tests.rs)。继续沿 R05 协议落实，没有重选职责、路线或后端生命周期方案。当前原型以文件级 EOF 变更门禁保守协调范围，普通共享操作仍并行。
+
+| 设计要求 | 源码机制与责任 |
+|---|---|
+| 截断等候已接纳操作，同时阻止新的独立操作 | `RangeGate` 共享 active 计数，固定容量的变更队列按 checked ID 先进先出；队首只有在全部共享许可退出后才能变为独占 `ChangePermit`。变更请求/等待 Future 取消会撤销自己的队列槽和等待登记，并锁外通知 |
+| 已有同步不能被排队截断反向挡住 | 不可复制 `RangePermit` 保存 EOF/epoch 和预先限定的 children 额度；父许可可在变更排队后派生子许可，数量单调消耗，子许可不能再派生。范围必须是父范围子集；Busy 返回时原子操作没有半入场 |
+| 确定失败与后端结果不确定分别处理 | 未提交的独占许可取消保持原 EOF；适配层确认真实后端长度变更和映射撤销成功后才调用 commit 发布新 EOF/epoch。`fail_uncertain` 将 gate 置为拒绝访问，不能假定旧 EOF 仍有效；实际后端校验/修复尚未实现 |
+| 修改世代与同页单在途同时保留 | `PageTracker` 明确 modified/written/pending/closed/inflight；同一待写轮次连续通知不重复递增，封入快照元数据后再次写开启新世代。`try_close` 在已有在途时拒绝第二轮；成功只提交自己的 written，旧成功不清更新 pending，失败恢复 pending |
+| 快照准备资源先于复制门禁 | `SnapshotReservation` 锁外 fallible 分配完成记录/事件；`PageRuntime::prepare` 在关闭之前准备通用 Op/完成资源。关闭→seal_metadata→把写回 payload 移入已分配 Op→submit 全部无需再申请内存；提交失败由返回的预留或明确取消路径退回资源 |
+| 同步只有有限目标，并且不能漏等入场操作 | `PageTarget` 固定 target generation 和 entry 完成记录，pending=false 仍可 Waiting。旧 entry 完成后可以关联覆盖原目标的后继；即使随后又写第三轮，第二轮目标也可 Covered，不扩大到第三轮。错误由每个 target 强持记录，读取不清除别人的结果 |
+| 取消调用者不释放已提交责任 | `PageRuntime` 将 `Writeback`（强页引用、范围子许可、完成记录）和 Credit 放入现有 Runtime 根；Observation 退出不能撤销它。`complete_with` 保持根槽占用，在锁外提交页结果/释放范围，最后退资源/发布 Op 结果。未提交 Writeback 的 Drop 才恢复 pending 并以 Cancelled 完成 |
+| 缩短/重扩展后的旧令牌不能继续使用 | PageTracker 绑定创建时的范围 epoch 和 gate，旧 tracker 对新 epoch 返回 Stale，其他 gate 的许可返回 Invalid。生产 FileState 还须协调脏页裁剪/保留和 tracker 重绑；**不能直接丢旧脏页、另建空 tracker 来绕过此检查** |
+
+`seal_metadata` 的命名明确表示这里只封入软件状态，未复制物理页，也未完成全部映射的 PTE 撤权/TLB 同步。`notice_write` 只记录元数据，尚不提供普通写内容锁或 PTE grant。今后的适配必须把它们放在已确认的“通知→内容/授权”和“关闭→排空→全部撤权/TLB→稳定复制→封入”顺序中；本批代码不能自行当作 G-B1/2/3 的证据。
+
+完成记录不强回指页；页只引用完成记录，运行时根的 Writeback 引用页/范围，避免形成页↔写回操作强环。共享文件错误账本仍未实现，进入 `PageRuntime::complete` 前发布共享错误的责任由未来后端/FileState 适配承担。每页 Target 及派生额度已实现；整文件目标集合、与实际 backend flush 的关联、独立错误 cursor、唯一页索引及截断后脏页迁移仍在后续范围。
+
+本轮实际验证扩大为 **29项宿主测试＋双架构 no_std 编译**（同一执行命令）；新增16项覆盖有界 FIFO、父/子范围排空、取消与保守失败、其他页可推进、EOF 末页裁剪、复制门禁取消、pending=false 的 entry 等待、两轮写回中再写与固定目标、独立失败观察与后续重试、同页串行、观察者取消后阻塞截断、旧 epoch/其他 gate 拒绝、Event/完成记录的真实分配失败及运行时满槽回滚。完成路径的分配计数测试也覆盖 PageRuntime→页结果→范围释放。字节裁剪验证的是范围长度和偏移，不是磁盘内容；宿主结果不替代真实 VM/HAL/后端。
+
+### 后端会话与真实镜像故障原型
+
+原型源码在 [s4_backend](../tests/prototypes/s4_backend/session.inc)，[补丁应用器](../tests/prototypes/s4_backend/apply_overlay.py) 只修改 `tests/results` 中从固定来源复制的 lwext4，保留原作者/许可头。生产 `os/hal/third_party`、内核产物和锁定基盘保持不变。宿主不是内核运行区域，当前修改后的七个 C 单元仅交叉编译至 RV64/LA64 对象；架构内核运行与三门槛仍 NOT_RUN。可执行入口在 [02](02-build-and-test.md#s4-02-后端会话与故障诊断)，后端整体仍为 **PARTIAL**；默认旧负对照模式退出1，`--recovery` 的最小原型通过时退出0。
+
+**实际源码机制。** 在外部后端执行许可下，以 mount ID＋后端 inode＋incarnation 登记唯一身份，固定大小身份/会话表和预留槽在名称操作前申请。重复 open、硬链接与 rename 复用身份；token slot/epoch 区分旧句柄，克隆显式增 pin。按偏移 I/O 直接构造受验证 inode 会话，不按旧路径重开。O_TRUNC 返回意图而不在解析时截断；resize 提供显式缩短和有界零填充分块扩展，readonly 不能通过越 EOF 写先修改长度。Rust FileState/FFI 所有权尚未接入，这些是 C 层证据。
+
+最后 unlink 只移除名称，有 pin 时跳过内容截断和 inode free；最后合法 release 才回收。普通最终删除、递归目录删除的子文件路径及低层 free 接入 guard，剩余硬链接不被强制 links=0；卸载有活会话或不确定回收时被拒绝。成功释放后身份可退出，allocator 的实际编号复用在新 open 取得不同 incarnation，旧 token 返回 ESTALE。对已经不确定的 inode 加 allocator 排除，防止位图部分释放后被直接重用。**这只证明基本固定/回收与隔离，尚不能证明回收失败可恢复。**
+
+**本次修正的错误传播。** 原固定 `ext4.c::ext4_fwrite` Finish 用 put_inode_ref 的成功覆盖之前的 EIO；原 `ext4_bcache.c::ext4_bcache_free` 没接住 flush_buf 返回值。在私有副本分别保留最早错误、平衡 fwrite 的 write-back 模式退出并传播 flush 错误。真实驱动故障对照：原实现 `errno=0, done=0, device_errors=1`，修改后 `errno=5, done=0`；恢复设备回调后重写、flush 和读回字节一致。当前块设备回调已在宿主使用实际 pread/pwrite 并把计数不符判 EIO；生产 Rust BlockDevice/FFI 的短计数和 Result 仍未迁移。
+
+**回收部分进展的实测反例。** 在 inode 位图释放之后、块组提交前设置确定性调度点，令下一次真实块写回调返回 EIO；不是直接在页完成层伪造错误。两种镜像均得到超级块内存视图 free_inodes=1012，而逐位读取位图 free=1013。allocator 跳过 quarantine 后新建对象未复用旧 inode，但共享计数仍未一致，回收 token/身份保留、卸载拒绝；不能据此宣称重试安全。11/01 诊断版本尚无恢复入口；11/02 已实现仅针对合格空 inode 批次的 alpha_reclaim_retry，见下节，未把旧反例标为完整回归通过。
+
+实际操作及观察点是现有 ext4_ialloc.c 的位图→组计数→超级块顺序；注入来自新测试驱动的 bwrite 回调。当前生产 wrapper 的 `blockdev.rs::lwext4_mount` 仅 mount/recover，没有 journal_start；基盘有 has_journal 特性，内核是否启用事务必须按调用链判断。现有 JBD 事务接口、abort 清理与 checkpoint 路径见 `ext4.c::__ext4_trans_start/__ext4_trans_stop`、`ext4_journal.c::jbd_trans_finish_callback/jbd_journal_free_trans/__jbd_journal_commit_trans`；它们存在未传播的提交错误及假定 I/O 成功的 assert，不能直接宣布已解决此反例。新恢复取舍唯一维护在 [04 原后端卡补充](04-technical-decisions.md#s4-02-原卡补充--回收失败后的元数据恢复机制已确认)。
+
+| R05 后端12组任务 | 本次实际证据 / 仍未覆盖 |
+|---|---|
+| 1 重复 open/hardlink/rename | 两种镜像均同 FileKey、交叉读写；Rust 同 FileState/页身份 NOT_RUN |
+| 2 最终 unlink 后读写/同步 | 旧 C 会话可读写且可直接 flush；真实 FD/映射与 fsync NOT_RUN |
+| 3 unlink 后同名新建 | 两对象内容/编号区分，旧会话保持原数据；VM 映射 NOT_RUN |
+| 4 最后会话退出/真实 inode 复用 | 实际看到旧 inode 号被 allocator 复用，incarnation 不同，旧 token 拒绝；Rust 旧完成事件回归 NOT_RUN |
+| 5 多固定与释放顺序 | 显式 clone、部分 close 后继续读写、最后 close 回收；配额/计数溢出 NOT_RUN |
+| 6 rename 覆盖打开目标 | 源对象与旧目标会话各保留原数据；名称失败/回滚注入与原子性未验 |
+| 7 O_TRUNC/缩短/扩展 | truncate intent、不提前清数据、实际缩短、8197长度/扩展零填充与 readonly 拒绝通过；真实 EOF/VM/在途联合回归 NOT_RUN |
+| 8 递归目录与其他硬链接 | 新补丁在两种镜像保留外部链接/活子会话；全部类型/目录异常路径未验 |
+| 9 分配/初始化/发布失败 | Rust/C 联合初始化与取消 NOT_RUN，当前固定表有界不等于完整失败回归 |
+| 10 回收分步失败/重试 | **PARTIAL：空 inode 最小前向恢复宿主验证通过；完整非空/extent/xattr 边界与内核联合回归未过** |
+| 11 同步取消与已提交操作 | 既有 Rust 协调库单独验证；与实际 C 会话/镜像联合 NOT_RUN |
+| 12 卸载/资源/溢出 | 活固定拒绝卸载、成功关闭可卸载；完整高水位、上限及溢出尚未验证 |
+
+两种镜像均为新格式化32MiB可丢弃盘：简化配置关闭 journal/64bit/metadata_csum，另一配置使用只读读取到的当前基盘同一特性集合（含 has_journal/64bit/metadata_csum）；**不是同一大小/内容/来源镜像，也不是正式平台盘**。正常会话结束后两种镜像的只读 e2fsck 均退出0；回收反例保留现场，不强行卸载或执行自动修复。无性能结论、无掉电承诺。
+
+### 恢复方案1的有界最小实现（11/02）
+
+[原卡及十项合同](04-technical-decisions.md#s4-02-原卡补充--回收失败后的元数据恢复机制已确认) 已 Accepted。本批实现位于 [recovery.inc](../tests/prototypes/s4_backend/recovery.inc)，测试位于 [recovery_tests.c](../tests/prototypes/s4_backend/recovery_tests.c)；仍只在私有源码副本应用，未接入生产内核。正常元数据操作没有被迁成通用事务系统，也没有启用 JBD。
+
+**安全批次边界。** 只处理“名称已移除、最后一个会话固定、普通文件、size=0、块计数=0、没有外部 xattr、没有间接块或有内容的 extent 树”的最终 inode 释放；仅支持4KiB文件系统块。资格/预算不满足时在破坏性修改前返回错误，当前选定模式不回退到旧 truncate/free。完整非空截断、块/extent/xattr 释放尚未实现。旧 quarantine-only 路径仅用于同一工具的负对照，不是生产降级路线。
+
+目标是一个有明确布局的4块批次：inode位图、块组描述符所在块、超级块所在块、inode表所在块。最初的3块草案遗漏了删除时间；增加“已释放但不复用”的用例后，只读fsck真实检出 zero dtime，已把 inode 表、删除标记和其 checksum 纳入目标。同一 inode 表块中的其他 inode 字节、同组其他元数据字段从已核对的旧块保留；这仍是当前4块回收动作，不是任意元数据重做系统。
+
+| 阶段 / API | 实际实现与所有权 |
+|---|---|
+| 资格与预留 | `alpha_recovery_begin` 检查完整 mount/inode/incarnation、会话slot/epoch、最后固定、无名称/无块/无外部共享引用及旧缓存/入场状态，检查 ErrorSeq/全局批次编号不溢出；先占固定记录和全部缓冲额度再进入批次 |
+| 批次执行 | 挂载标为 ALPHA_BATCH 后禁止新普通后端入场；保留3个实际缓存块引用（位图/组/inode表），制作4个旧块与绝对目标块，保存内存超级块前/目标视图、块号、相关对象/预算。检查位图已分配、组空闲数与位图一致、已有 checksum/UUID及原始磁盘/缓存块一致性；未初始化或不能解释的输入不作通用修复 |
+| 首次修改 | 上下文全部建立后才设置 begun、把回收责任转入挂载，更新受保护缓存及内存SB。4块的目标值仅从本次稳定依据计算一次；恢复不再调用原释放函数、不再次加减计数 |
+| 已提交/不确定/确认 | 每个目标写入前记录 uncertain；完整成功返回才记写确认历史，EIO保留不确定。后续错误不清确认历史；若独立读回不符合目标，保留历史并标为需重写。批次最终确认另以 flush、读回、缓存/内存及身份检查为准 |
+| 受控 I/O 通路 | 普通公共接口和底层 inode/块分配/释放受门禁；缓存flush、超级块写、byte write路径在活动批次被阻止。恢复 direct write 还须逐项匹配记录内不可变目标缓冲指针、块号、长度，并持恢复执行标志；该标志不能放行旧缓存/旧元数据写出。journal生命周期入口也不能绕过门禁 |
+| 恢复隔离 | 写前失败、写后EIO、部分写入、flush/读回错误均进入 ALPHA_ISOLATED；挂载静态根仍持身份、唯一会话、3个缓存引用及整个记录。普通请求返回EBUSY，tick/匹配FileKey的retry走独立通路，不等待自己的普通入场许可 |
+| 核验与退出 | 4块目标写、设备barrier成功后，从真实文件块设备直接读取4块逐字节比较，并核内存SB及3个缓存目标。然后清理对应缓存脏责任/释放引用，退出旧会话和身份，退逻辑记录额度，最后回到 NORMAL。缓存不会再刷出旧目标；写入停止、镜像关闭后另做只读完整fsck及新只读进程数据验收 |
+
+**责任与执行模型。** C 原型的协调对象归挂载实例，记录保存在受控静态池。发起宿主线程返回EIO并退出后，主验证上下文凭挂载与批次编号继续推进，完全不使用原发起者的会话句柄；活动记录禁止卸载，恢复自身不走普通门禁。`tick` 每次只执行一个固定4块批次的有限推进，持续错误返回后保留隔离，不在内部无限重试。内核适配应由现有执行器的预留完成任务/运行时根接管，任务/队列存储必须在修改前准备；**这个内核任务与 C/Rust FileState 引用方向尚未接线/验证**，不把宿主主上下文称作已经实现内核执行器。
+
+已有操作通过显式入场计数排空；真实旧缓存块引用、脏缓存或 write-back 模式未退出时不启动批次。原型为同步 C 调用和同步 pread/pwrite 模型，任何回调返回后没有晚到 I/O；所有 C 调用由测试外部上下文串行进入，写回调内重入的普通请求仍被拒绝。它不声称支持无外部执行许可的并发 C 调用或晚到异步设备完成。外部直接内存访问以 hold/leave 表达，未排空则拒绝开始；本工具没有用户映射，实际 VM/uaccess/裸缓冲调用者的登记/冻结仍须在内核原型覆盖，不能据后端关门宣称全部内存修改停止。
+
+**错误和复用。** 首次错误记入挂载错误序号/errno，重试成功不清除，反复观察不消费；这不是完整 FileState 错误账本/每观察者cursor实现。每个批次还有自己的第一次错误，失败不会被成功清理覆盖。批次编号使用本次运行内全局 checked 单调序号，避免卸载重挂后旧tick误作用新记录；完整FileKey和会话epoch另行验证。只有目标已核验、同步回调均结束、缓存责任交接完毕，才允许 inode 编号复用；旧 token 被拒绝，新文件得到不同 incarnation。
+
+| 原型资源 | 硬配置 / 实测占用与不足策略 |
+|---|---|
+| 单批元数据 | 最多4个4KiB目标块＝16KiB，均保存必要旧/目标内容；3个现有C缓存块引用固定到确认完成。额外数据块为0，不承诺本批回收数据块 |
+| 单记录 | 编译上限40KiB；实际 `sizeof` **39,096字节**，包括旧/目标块、读回缓冲、SB快照、引用及身份/进展字段。配额不足在修改前ENOSPC，不申请临时救援记录 |
+| 记录数量 / 总池 | 每挂载1个，最多2挂载；编译固定池上限80KiB，实际 **78,192字节**。池始终预分配，逻辑used降为0不等于释放BSS；活动记录占用不能被预算调整撤销 |
+| 协调表空间 | 当前记录池、身份/会话/挂载表及测试保留引用的sizeof和 **602,736字节**，断言处于既有16MiB新增协调元数据预算内；该数不含链接填充、少量标量及原有lwext4缓存，不作为整机/内核堆高水位 |
+| 缓存 / 高水位 | 固定C缓存16块；批次保留其中3块（12KiB，属于既有FS缓存，不重复计入记录字节）。未排空旧引用/脏责任时EBUSY；记录占满时不接第二批，没有预留后再增长的恢复容器 |
+| 推进保留 | 目标、旧状态、读回缓冲与完成记录全部在固定池中，失败后只复用原槽；12次连续失败未增加used/peak。尚未把C表/记录额度和Rust全局/局部配额联合接入 |
+
+**实际验证。** 两种镜像 × 14种场景＝28个宿主场景均通过：当前位图后EIO、再次EIO、写后报错、inode目标写后报错、1536字节部分写入、发起线程退出、预算为0、先前入场/内存访问、真实旧缓存引用、12次持续故障后恢复、flush前/后EIO、读回EIO、卸载重挂旧批次拒绝。普通请求在首次目标写回调内部及隔离期间都尝试入场，低层allocator/缓存flush/direct旧元数据/byte写和SB写均被拒绝；恢复后旧文件8192字节和新文件8197字节逐字节校验，确认旧inode编号真实复用且incarnation不同。每个场景再留下一个不复用的已删除inode，关闭后只读完整e2fsck退出0，新只读进程读回内容/长度并核镜像哈希未改变。七个修改C单元分别RV64/LA64编译通过，**不是双架构内核运行**。
+
+故障均来自文件块设备真实读写/flush返回路径：写前返回EIO、完整写4096字节后EIO、写1536字节后EIO，以及连续写/flush/read失败。没有用页完成层伪造成功或fsck修复。未验证的边界包括：非空截断、外部extent/间接块、xattr、块位图释放、任意预先损坏的FS、真实异步设备晚到I/O、内核取消/VM访问及完整C/Rust联合；已有依据校验失败会拒绝并关闭入场，不据此宣称能修复未登记损坏。掉电或记录丢失后的恢复不在范围。
+
+最小原型通过只形成下一步设计/实现依据；后端整体仍PARTIAL，完整实现/整合准入、G-B1/2/3及生产回归均未通过。不增加总预算/交付日期，不以工具运行秒数代替研发工时。发现必须接管大量无关操作、无法保持有界批次或超过原检查预算时仍按04停止并重评。
+
+### 完整实现准入复核与下一批边界（11/04）
+
+本次是既定方案1内的源码/接口复核，**完整实现准入仍未满足**，不改变04路线或增加检查预算。源码依据固定到 lwext4 `6de4d23b340fed6307b5e0ecce07ab7acdbf1cdd`；带行号摘录、哈希和复核范围见[S4索引 admission_review](baseline/stage4-preparation.json)。下述批次及执行器接口是待实现设计，不据此记运行通过。
+
+| 路径与实际依据 | 对安全批次的影响 / 尚缺工作 |
+|---|---|
+| `ext4.c:819` 的 `ext4_trunc_inode` 只按 CONFIG_MAX_TRUNCATE_SIZE 循环 | 每段仍调用原始 truncate，未事前保存确定目标；循环次数或字节分段不能算恢复批次 |
+| `ext4_fs.c:1078` 直接指针先清零再调用 balloc；`ext4_balloc.c:152` 又分别修改位图、SB、inode块数、组计数并失效数据缓存 | 无外部树节点的单个尾块，候选目标为 inode表、块位图、GDT、SB，共4块；必须保存原指针/计数、校验实际所有权并隔离该数据块和旧缓存/I/O，不能重调原 free |
+| 同函数间接块路径先写叶指针块，再释放数据块；inode i_blocks 仍须修改 | 若这些元数据块互异，简单一次完成至少5目标块，超出当前4块配置。不能扩大40KiB记录或按调用栈一刀切；须设计“已登记的指针脱离→隔离资源→分配状态完成”的子阶段，并证明必要旧依据跨阶段仍保留。尚无有界实现/故障证据 |
+| `ext4_extent.c:509` 的 void free 包装丢弃 allocator 返回；remove_leaf/index 还更新节点、索引/checksum并释放树块 | 仅修最外层返回值不足；外部extent树、父索引修正与节点释放都要事前登记。inode内depth=0尾部extent可作为后续小批候选，不能据此外推任意树深或洞内拆分 |
+| `ext4_fs_free_inode` 直接释放 file_acl；`ext4_xattr.c:823` 的 void free 忽略错误；另一条copy路径明确处理 h_refcount>1 | 外部xattr不能按普通独占块处理；共享时目标应是原引用数减一并更新指针/块数及checksum，独占时才释放位图/计数。这里是源码风险，尚未构造共享xattr镜像反例，不声称已经修复或运行验证 |
+| 非块对齐缩短、部分保留页与扩展零填充 | 还涉及数据尾部、页状态和EOF发布的顺序；当前4元数据块记录不自动覆盖数据内容，候选首批只做最终unlink后的块对齐尾块回收 |
+
+**本批实际修正。** `alpha_session_resize` 曾在启用恢复模式后继续调用旧 `ext4_ftruncate`。现在小于EOF返回ENOTSUP、等于EOF为无写入的真空操作；不影响旧模式的诊断对照，也不宣称普通缩短已经实现。新增 unsupported_resize 镜像用例，确认缩到4096/0均无设备写入，原8192字节内容/长度不变、没有恢复记录或错误隔离；随后空inode回收仍能正常完成。最新两种镜像×15场景＝**30个宿主场景通过**，逐镜像只读完整fsck、独立新进程核验和七C单元双架构编译通过。11/02的28项仍是历史证据，未改写旧日志。
+
+本修正只约束会话适配入口。raw lwext4 truncate、没有活会话的删除、目录递归与rename覆盖等正常路径尚不能统一保证事前登记；活动恢复期间门禁仍会拒绝它们。**不能从门禁存在或新缩短拒绝推导整个挂载所有普通变更已获恢复保证。** 完整后端准入须逐入口覆盖这些路径及其在途/缓存责任，不能以本原型的ENOTSUP作为最终合法syscall行为。
+
+**下一批候选的具体边界。** 先评审已unlink、最后固定、没有外部xattr、没有外部树节点的普通文件，逐次移除一个最高逻辑数据块；直接指针或inode内depth=0 extent分开实现。每批的唯一物理块、映射变化、块数、组/SB空闲计数、checksum及新边界都须从稳定依据制作一次。只有对应批次读回/缓存/旧I/O核验完才能换用记录缓冲；整个多批操作的挂载所有者、身份和进度游标持续保留，最终空inode释放前不得退掉最后会话。允许批间开放普通操作前，另须证明每个边界的FS一致性及尚待释放资源的排他保护；首轮可继续保持操作级门禁，不能擅自把“批确认”当成“整个操作完成”。这只是候选设计，尚未实现/验收，且不能替代间接块、深extent或xattr的完整范围。
+
+**C/Rust所有权交接。** 当前 `alpha_session_release` 的单一errno不能独自表达“没开始”和“已转移恢复责任”。正式适配需返回三类结果：未开始（原token/责任仍在调用方）、已交接（mount＋批次serial／操作ID成为唯一推进依据，可携带首错）、已核验完成。转移前Rust运行时保留槽、后端会话/对象、范围许可、错误发布和唤醒存储均须就位；传给C的字节/token借用不能跨异步悬挂。C中的会话表和Rust句柄须只持一次底层pin，避免两边都release；此协议暂未接入ABI。
+
+挂载根强持恢复协调对象与活动操作，活动操作持必要FileState/会话；FileState到协调对象使用弱关联或有明确拆除时机的句柄，防止强引用环。观察者或发起Future销毁不撤销根。现有 Rust `Runtime::complete_with` 无论成功/失败都会取走并释放payload/预算，所以**首次EIO且C记录仍活动时不能调用complete**；先发布错误/唤醒请求观察者，恢复责任继续由根持有，只有C给出已核验终态后才能退slot。将“请求报错”和“操作责任完成”分开，不能让错误返回暗中释放会话。
+
+**沿用现有执行器的准入条件。** `os/src/task/schedule.rs:134` 已有 detached KernelTaskFuture，不依赖UserTaskFuture；这是可复用的执行上下文。可是 `executor::kernel_spawn` 使用 async_task::spawn，单核 TASK_QUEUE 是 VecDeque，调度push没有显式保留容量。不能在第一次EIO后临时spawn，也不能把预留Future误当已经保证后续wake不会分配。下一适配必须在挂载/批次修改前准备独立存活的任务与有额度的调度/唤醒位置，复用原执行器轮询；C执行许可在短批推进时持有，等待退避/设备完成时不持自旋锁或C元数据排他短锁。持续失败应挂起等待有界退避或显式重试事件，不无限自唤醒；设备恢复后能再次调度。该调度存储保证、睡眠/唤醒和真实任务退出还没有内核证据。
+
+当前复核没有证明方案1必须成为通用重做系统，也没有证明完整范围能在原预算内完成；因此不重开路线、不启用JBD，也不授予完整实现/整合准入。下一小批仍按上述明确边界准备，若必须扩大记录/接管无关路径或预算不足，按04停止并带实际证据重评。三门槛继续分别NOT_RUN。
+
+### 同块组直接尾块有界原型（11/04）
+
+这是方案1内的隔离小批实现，不授予完整实现准入。源码在 [recovery.inc](../tests/prototypes/s4_backend/recovery.inc)，镜像回归在 [tail_tests.c](../tests/prototypes/s4_backend/tail_tests.c)，仍通过私有导出副本运行；原生产内核未变。`alpha_recovery_enable_direct_tail` 显式启用新路径，原 `--recovery` 继续测试空inode范围。
+
+**本批资格与边界。** 已unlink的普通文件、最后一个有效会话、4KiB块、没有外部xattr、没有extent/间接块、无洞且长度按块对齐，最多12个直接数据块（48KiB）；数据全部与该inode位于同一块组。修改前检查全部15个指针槽、当前文件内重复块、块数/长度及范围；检查 inode/位图/GDT/checksum、位已分配、组空闲数和位图逐位统计、缓存与磁盘依据。拒绝数据指向本组inode表/位图/GDT或当前inode表目标等冲突。假设输入FS未预先损坏，未做全盘跨inode所有权修复或认证，不能将局部校验当作通用损坏检测。
+
+每批移除一个最高逻辑数据块，4个绝对目标为**块位图、GDT、SB、inode表**，包含清指针、减size/i_blocks、更新空闲计数及所有相关checksum。不调用旧truncate/free。原inode位图仍为已分配；直到数据批全部完成才进入原4块空inode释放。数据位暂已改而磁盘指针尚未确认时，挂载级门禁禁止资源复用，恢复重复写同一目标，不重复加减计数。写后EIO或部分写入均保留不确定状态。
+
+**跨批的安全边界。** 每批目标写、barrier、四块直接读回、内存SB和缓存核对完成后，才清理该批缓存脏责任、失效已释放数据块的旧缓存，并复用记录缓冲。`completed_batches` 单调保留已核验批数，`released_data_blocks` 记录已完成数据块数；`written_mask` 是当前批写确认历史，切到新批时重置不能抹掉先前批的完成证据。挂载serial、唯一会话pin、对象身份、首次错误、总记录额度和门禁一直保留，期间不开放普通操作。若下一批准备读失败，维持 `pending_prepare` 和挂载责任，重试准备；不会退回普通调用者或丢失已完成批次。
+
+原型 `release`/`tick` 的 EAGAIN 只表示“本批核验完、挂载仍有下一批”，不是最终syscall结果；EIO也可能已经转移责任，不能仅凭errno决定Rust是否Drop会话。宿主控制上下文凭mount＋serial继续推进；发起线程退出/丢弃token，以及在两个成功批次之间消失，均能继续到最终inode释放。正式C/Rust仍须落实上一节的显式交接结果，当前没有将该原型errno协议接入生产ABI。
+
+**资源在第一次修改前准备。** 单记录现在实测 **39,144字节**，固定两槽池 **78,288字节**，仍小于40KiB/80KiB原上限；协调表sizeof和 **602,832字节**，统计范围仍不含链接填充/标量和既有FS缓存。整次操作最多涉及1个inode、12个待回收数据块及5个不同元数据块（块位图/inode位图/GDT/SB/inode表）；每批仅4个4KiB写目标，status中的isolated_metadata统计当前批目标，未把只读预留inode位图重复当写目标。峰值额外保留4个既有缓存块引用：inode表、GDT、块位图及最终inode位图，共16KiB，均纳入既有16块C缓存。前三个在每批核验后交回缓存，最后一个跨尾块批次保留到空inode准备。限制同块组使全部后续缓存地址在首批前已加载；期间没有普通请求插入或新缓存地址，原始块读取直接使用记录内scratch。活动恢复发生缓存缺失时在 `ext4_buf_alloc` 前ENOSPC，不允许临时分配；专门测试真实未缓存块获取被拒绝，恢复仍可继续。持续故障不增长记录/配额，也不能调整额度撤销活动记录。
+
+初版尾块回归通过后审计发现最终inode位图可能迟分配，已补上述预留和cache-miss门禁。另一轮实际复用断言发现默认extent分配策略未选中旧数据块；测试改为创建新的直接块文件再实际查物理块号，确认至少一个旧块被新文件复用，并验证新内容与同挂载旧文件。两轮失败证据保留，不作为通过；最新证据以S4索引 direct_tail 指向为准。
+
+两种镜像各13场景＝**26项直接尾块宿主场景**通过：写前/后EIO、inode目标1536字节部分写入、2次/12次再次失败、发起线程退出、零预算、旧缓存引用、先前入场、批间发起者消失、下一批准备读EIO、第二批写后EIO及12块上限。3块文件完成4个批次，12块文件完成13个批次；每例重新分配同inode不同incarnation、实际旧数据块复用、8192字节旧文件及8197字节新内容核验，关闭后只读完整fsck和新只读进程验证通过。原空inode30项同时回归通过；七C单元双架构编译、完整私有补丁apply-check通过。仍是同步文件设备/外部串行C模型，不含晚到异步I/O、实际VM、双架构内核运行或三门槛。
+
+**执行责任预留的实际位置。** C挂载静态池从首批至最终回收持续保留记录/会话；tick一次最多推进一个4块批次，跨批返回，不在内部无限循环。回归执行上下文的for循环不是内核调度适配；现有执行器的无分配唤醒/退避存储、Rust运行时根及FileState交接仍未实现或验证。下一批应先将此存续责任接到有界执行上下文，再考虑inode内depth=0 extent；不能把本轮直接块结果推广到extent、间接块、xattr、非块对齐缩短或一般合法truncate。完整后端PARTIAL，三门槛全部NOT_RUN，预算和日期均不自动增加。
+
+### 有界恢复执行核心与真实C/Rust桥（11/04）
+
+本批实现 [recovery.rs](../tests/prototypes/s4_runtime/recovery.rs)、[C桥](../tests/prototypes/s4_backend/owner_bridge.c)及[宿主联合回归](../tests/prototypes/s4_runtime/recovery_bridge_tests.rs)。它复用原真实回收记录/目标写入，新增固定任务存储和所有权返回，不改生产执行器、不引入O3文件服务、不把测试桥视作生产FileState适配。
+
+**先预留，再开始。** `RecoveryLane<B,2>` 是供现有执行器以后接入的单调度者执行核心，含两个固定槽，无Vec/动态任务链表；开始C释放之前，先把非Clone后端句柄移动到槽内。槽满则原样退还句柄，不调用后端；未开始可以取消。一个槽含Reserved、Ready、Backoff、Parked和已核验/未开始终态，观察者仅持校验ID，不能通过销毁观察者释放后端。关机/卸载必须显式排空根；Drop的未排空断言是误用检测，不是异步收尾方案，不能把根放进发起请求Future或依赖panic留住它。
+
+**真实的交接结果。** 测试C桥检查实际 `alpha_recovery_status`，以16字节repr(C)结果区分“未开始”“已归挂载”“核验完成”；EAGAIN不再被Rust误解为普通失败，EIO也不会自动触发retire。Rust句柄包含C静态上下文指针与checked代次，不可Clone；C在begin/advance/finish验证上下文身份、代次与存活状态。跨线程Send仅允许本宿主桥的外部串行模型，线程在join前独占执行根，C不保留结果缓冲的Rust栈指针。C上下文/会话/挂载依然由C静态实例强持；这不是生产Rust FileState、Arc会话包装或一般并发FFI的实现。
+
+**推进与唤醒边界。** `poll_one(now)` 每次最多推进一个后端批次，轮询起点轮转，避免一槽连续占用；无短锁跨C调用。正常跨批继续进入Ready；EIO保留首次错误、句柄与serial，进入带绝对截止值的Backoff。到期前反复调用不再次I/O；执行器以后可用 `next_deadline` 设置预留定时唤醒。宿主测试用真实单调时钟和sleep推进，未安装内核定时器。`notify` 仅检查代次是否仍有效，不是已经实现的IRQ通知或唤醒入队，不能据此声称解决所有唤醒竞争。根ID和槽代次均checked不回绕，外来根/复用前的ID不能操作新任务；已开始后取消/退槽被拒绝。非预期adapter结果、serial变化或时间溢出进入Parked保留责任，需诊断；正向恢复验收覆盖有限I/O失败，不把这些协议异常写成已支持的自动恢复。
+
+**实际证据。** `--owner` 在两种ext4新镜像上各5项，共10项真实C/Rust场景通过：写前EIO、12次写后再次失败、首次写后报错、预算不足后重新预留、无故障多批推进。发起宿主线程执行begin后退出，主控制上下文中的Rust根继续；错误后、每次未终结推进后都检查C门禁/活动记录，核验前retire被拒绝。确认错误观察不消费、完成后仍保留原错，C最终释放3数据块和inode，镜像关闭后只读完整fsck、新只读进程内容/长度和哈希检查通过。原空inode30项和直接尾块26项同时回归通过，七修改C单元双架构编译通过。
+
+任务槽满、取消未开始、旧ID/跨根ID和双槽轮转另有执行核心检查；它们没有真实双挂载并发I/O。宿主链接的是同一固定lwext4源码的实际私有补丁，不是回收函数桩。Rust全局分配计数在start/dispatch区域实测0；线程创建、测试准备与格式化输出在测量区外，C malloc不由该计数器统计。C恢复期缓存分配仍由上一批cache-miss拒绝和预加载保护。该宿主桥两槽Rust根 `sizeof` **168字节**，只是当前payload下的固定执行元数据，不包含C记录、测试桥全局量、线程栈或将来的FileState；不作为生产总内存高水位。记录仍39,144字节，原40KiB上限不变。
+
+`recovery.rs` 已随no_std库双架构编译，既有29项等待/页范围回归通过；真实C/Rust桥只在宿主链接/运行，未作双架构静态链接或QEMU运行。生产 `run_until_idle`、VecDeque及KernelTaskFuture均未修改，本批尚未证明生产队列压力下的调度公平、无分配硬件唤醒/计时、IRQ同步、真实进程取消、异步设备晚到完成或唯一FileState身份。因此完整后端仍PARTIAL，内核执行器接线/三门槛全部NOT_RUN。下一小批优先评审并隔离接入现有执行器的固定就绪/定时唤醒入口，再落实FileState会话引用，暂不扩展extent/xattr或预算/日期。
+
+### 内核执行器与周期时钟隔离接线（11/04）
+
+本批在导出的私有内核中接入 [kernel_probe.rs](../tests/prototypes/s4_executor/kernel_probe.rs)，通过[覆盖脚本](../tests/prototypes/s4_executor/apply_overlay.py)修改原执行器/时钟入口，用[执行工具](../automation/check_stage4_executor.py)构建与运行；生产os/hal/磁盘未改。后端明确模拟初始报错后再失败3/12次，**这是执行器/IRQ通路的内核证据，不能与宿主C镜像证据拼成“真实ext4内核恢复通过”**。
+
+**入口与执行上下文。** 旧 `TimedTaskFuture`/TimerManager 用Box事件和BinaryHeap，不能在恢复开始后依赖新建Timer或增长队列。因此不改普通任务/普通定时器策略，而在原 `run_until_idle` 入口及每次普通Runnable返回后插入一次固定通路检查。已有100Hz用户/内核时钟trap都调用 `timer_tick`，只读单调时钟并更新 [ReservedWake](../tests/prototypes/s4_runtime/dispatch.rs) 的原子截止时间/就绪提示；IRQ不借用可变恢复根、不调用后端、不创建Timer或入普通任务队列。恢复根只由原单核执行器调度上下文访问，另有重入检测；SMP配置在该私有探针编译拒绝。
+
+`arm_deadline` 不清除已到达的信号，避免“处理中发生IRQ→重设截止时间→旧信号被丢掉”。IRQ可能依据旧截止值产生额外提示，但提示不授予资源权限；执行器取走提示后，RecoveryLane仍检查本批状态和期限，不提前重试I/O。若另一槽已就绪，重新保留提示；全部等待则保留最早截止值，下一周期时钟再提示。被测退避20ms，定时粒度沿用10ms周期，未增加中断频率或要求精确到期；非让出执行权的长任务仍可能延后调度，未承诺硬实时界限。原系统idle循环仍保留，不能把提示检查当新增性能/低功耗优化；恢复后端本身没有无界重试/自唤醒循环。
+
+**实际验证口径。** 私有副本 `make test` 通过，包含原3项宿主算法测试和双架构内核构建。RV64/LA64各1次单核QEMU，以32个会反复让出的普通内核Future制造繁忙队列；两个恢复槽在发起内核Future返回后继续推进，其中一槽先完成并让忙任务结束，另一槽继续在空队列阶段等待真实硬件周期IRQ。两槽完成前均不能退槽，最终保留首次错误5、全部排空；分别观察到繁忙/空闲时推进、实际IRQ唤醒及恢复开始/dispatch测量区域堆分配调用0。随后用户shell命令正常。计数是本次功能观测，不用于架构性能比较；每架构1次也不替代压力/长期回归。
+
+分配计数在GlobalAlloc与Allocator入口插入，只针对恢复开始/dispatch测量区；普通任务创建和输出在区外，不能宣称整个内核零分配。时钟专用回调没有分配型操作，保留原TimerManager其他事件行为；未注入整个内核堆耗尽。探针 `ProbeRoot` 的sizeof为240字节，包含模拟payload及观察ID，不含外层Option、唤醒标记/计数器、C恢复记录或未来FileState，不能与此前168字节宿主桥根直接作开销比较。
+
+额外两项宿主测试检验IRQ信号跨重设截止值保留及dispatch期间线程通知不丢，原Rust回归增为31项并随no_std库双架构编译。日志/完整补丁/版本/核验入口见S4索引 `kernel_executor`；首次脚本因通过标记插在shell提示符后超时，保留失败证据并修正解析；随后检测又补为等待完整换行标记，避免串口分块造成指标截断，当前以最新完整证据为准。原失败日志不改写。
+
+**仍未证明的连接。** 生产执行器未安装该通路；内核中没有接真实C回收、FileState或用户syscall发起者取消。本轮只有发起内核Future正常返回；晚到异步设备完成、实际VM访问及所有别名/硬件写入重观察仍未执行，三门槛全NOT_RUN。下一步应先贯通既有块设备错误/flush与C FFI，再接真实回收和FileState会话引用：当前 `Disk::flush` 直接Ok(0)，部分块接口不返回Result，不能把模拟errno接上就说设备失败可恢复。这是原R05已有错误传播缺口，并非新增通用设备重构授权；先限定既定ext4/双架构单核所需入口、验证短计数与flush，不接管无关驱动。若需扩大范围/预算仍按04讨论。
+
+此时可提出一条协作线：按既有G-B1合同独立做双架构PTE写入重观察原型，和后端/FileState线使用不同隔离目录/文件；输出真实命令、权限/陷阱/TLB轨迹、结果及未测项，不改已选B/O2。它不依赖完整ext4恢复，可减少主线等后端期间的硬件验证串行等待；尚未启动任何协作者，当前仍单线。
+
+### 真实设备错误、短计数与DMA资源审计（11/05）
+
+本批原型见 `tests/prototypes/s4_device`，执行区域见02，原始证据由索引 `device_io_audit` 引用。生产os/hal/third_party/镜像及两个内核哈希前后相同；仅在私有导出应用补丁。
+
+**已实现的私有边界。** BlockDevice新增恢复专用可失败读写，默认EOPNOTSUPP，仅活动MMIO/PCI VirtIO驱动实现，不改未启用的旧virtio_blk模块或MMC。两驱动原有`expect`读写保留作普通路径对照；Disk私有副本改走Result。设备返回错误时C回调得到EIO，不能从EIO推断写入未发生。Disk.flush改为实际调用设备；初始化时读取设备FLUSH特性，固定库支持并协商该特性，未提供能力则拒绝，避免库无能力时Ok的语义。当前实测设备支持flush；未测无FLUSH配置/flush失败注入，也尚未把C恢复的外部barrier钩子连接到它。
+
+C桥原来忽略`Ok(n)`的n。私有补丁只接受n等于请求字节数，短计数、0或超报均返回EIO。实际生产blockdev.rs与私有补丁分别用同一宿主驱动运行10个回调场景：完整/短/零/超报/Err各读写一次；原版准确复现错误成功，补丁精确计数才成功。这里是实际Rust C ABI函数加模拟KernelDevOp，非真实设备短写，不证明所有C ABI参数/指针/整数边界均已加固。
+
+**双架构实际运行。** 私有make test通过（原3项算法测试及双架构构建），每架构单核QEMU一次，始终snapshot；在fs初始化后、普通任务启动前同步执行探针。通过实际Disk/C回调读512/4096B、将原内容原样写4096B、设备flush，再对容量末端发出一个读和一个写请求，真实设备返回错误并传到C为5。随后4096B读回与原内容相同、用户shell命令通过。越界请求用于观察真实错误，不是生产允许越界的接口合同；尚未覆盖介质中间写入后报错/部分写、异步完成、取消、正式C回收或完整FileState。
+
+| 同步请求窗口（两架构本次相同） | 堆分配调用 | DMA share次数 / 累计申请4KiB页 / 同时峰值页 |
+|---|---:|---|
+| C读512B | 1 | 4 / 4 / 4 |
+| C读或写4096B | 各8 | 各32 / 32 / 4 |
+| 设备flush | 1 | 3 / 3 / 3 |
+| 实际设备读或写EIO | 各1 | 各4 / 4 / 4 |
+
+堆计数覆盖GlobalAlloc/Allocator入口，物理页计数覆盖Hal::share/unshare；每窗口结束活跃共享页0。排除队列初始化、其他启动分配和串口输出，既不是整个内核峰值，也不是性能比较。Disk把4096B拆成8次512B，故累计32页不代表同时占32页。
+
+**新阻塞与设计边界。** 双架构share都用frames_alloc(...).unwrap()申请搬运页，库队列add_indirect用Box保存间接描述符；Hal::share返回PhysAddr而非Result。因而此前记录与任务槽预算不足以覆盖真实恢复，新的设备通路也仍可能OOM panic。本批未注入OOM，panic结论来自明确源码路径。副本使用的活动块设备buffer_cache()均为None；不因其他缓存实现存在就宣称已测试/需要重写它。
+
+这与原目标的关系是：恢复记录留下来之后，还必须有资源把目标写回设备。设备资源是已确认事前预留合同的必要前置；涉及块专用Hal/描述符/许可边界的新取舍已写04原后端卡，状态待讨论。建议先做专用预留搬运池并关闭块间接描述符，与直接DMA注册缓冲或改通用库接口比较；尚未实施任何候选，不自动追加投入/日期。完整恢复整合仍未准入，三门槛仍全部NOT_RUN。
+
+### A有界设备原型：实施前请求资源核算（11/06）
+
+用户仅批准设备原型，合同见04。配置：每设备普通2槽、恢复专用1槽，单请求数据512～4096B且512B对齐；每槽固定拥有3个描述符，16项split队列仅用0～8，9～15不开放借用。恢复槽可反复顺序执行读/写/flush，不等待第二槽；尚未接真实元数据修改，只验证取得资源的前置协议。
+
+| 形状 | 设备可读区 | 设备可写区 | 直接描述符 | 实际使用搬运页 / 每槽保留 |
+|---|---|---|---:|---|
+| 读512～4096B | 16B请求头 | 数据N B＋1B状态 | 3 | 3 / 3个4KiB页 |
+| 写512～4096B | 16B请求头＋数据N B | 1B状态 | 3 | 3 / 3页 |
+| flush | 16B请求头 | 1B状态 | 2 | 2 / 3页（数据页保留不用） |
+
+每槽搬运物理内存3×4096＝12,288B；三槽9页36,864B。队列描述符16×16＝256B，可用环含保留event字段38B，完成环含保留event字段134B；同一个2页连续区放descriptor/available于第一页、used于第二页，既满足legacy对齐也满足modern配置，共8192B。**每设备物理预留合计11页45,056B（44KiB）**，与旧路径累计/峰值计数无关。CPU侧每槽另有最大4096B暂存、16B头、1B状态、身份世代、操作/长度、完成/取消/共享关联状态；其sizeof、驱动总sizeof及初始化分配在运行证据另报，不冒充总内存峰值。used环和槽中完成字段承担固定完成通知，无新建Waker/事件对象。
+
+普通最多2个完整槽＝6项描述符；恢复专用3项，故普通满额时恢复仍可提交最长3项链；flush实际用2但仍独占本槽3项，不让其他请求借。全部准入在块适配入口，最深BlockHal::share只认当前已预留槽的登记CPU缓冲和固定物理页，不临时分配。固定库队列不公开；本轮在私有内核模块实现限16项/三形状的块专用直接队列，复用Transport，不改通用vendor接口、网络或MMC。
+
+槽状态为Free→Reserved→Submitted→Completed→Reserved（持槽继续）/Free（显式归还）；提交前取消可释放，提交后取消仅移除调用者，设备所有者继续保留槽及全部CPU/DMA缓冲，只有观察used并核对状态后归还。不认识的used身份或不确定设备访问则保持隔离，不用超时假装设备已停止。读数据先落槽内暂存，状态成功才拷给调用者；失败不污染调用者。普通/恢复同步适配也用同一入口，不另走旧分配路径。
+
+队列布局、头/数据/状态顺序及完成归还依据[VirtIO 1.1 §2.6、§5.2.6](https://docs.oasis-open.org/virtio/virtio/v1.1/virtio-v1.1.pdf)，本地固定库仅作实现对照。这里是实现前配置与设计，不代表测试通过；仍需实际双架构、取消/配额/错误及禁止分配验证。
+
+### A完整请求池：实现与出口证据（11/06）
+
+本批由 `tests/prototypes/s4_device_pool/{block_pool.rs,kernel_probe.rs,apply_overlay.py}` 和 `automation/check_stage4_device_pool.py` 实施，索引 `device_request_pool` 指向原始结果及acceptance-summary.json。**支持形状内的设备原型出口PASS；完整恢复/后续接线仍未准入。** 运行命令和原始日志入口见02。
+
+**源码落实。** 新写块专用16项split队列，复用固定库Hal/Transport接口，未复制/修改其私有队列；特性协商仅保留RO、FLUSH、VERSION_1，不协商间接描述符或event-index。三槽固定分区0～2、3～5、6～8，各自绑定预留头/数据/状态搬运页和CPU暂存，9～15不出借。BlockHal::share要求源指针、长度、方向精确匹配当前已准入槽，没有分配回退。header用16B、状态以255毒化，数据最多4096B。设备只接触物理搬运页；所有者用可信mapping记录收尾，不信任设备回写的描述符地址。
+
+每设备物理预留11页45,056B，CPU槽数组sizeof=12,696B；驱动内联对象RV64=128B、LA64=160B，包含现有Transport和帧所有权。另有40B全局共享上下文/设备ID。上述未计分配器取整/元数据、原设备包装/Arc/旧未启用BufferCache对象及测试计数/代码，不能当整机峰值；每guest仍有两块设备，各自独立预留。单槽持有全部资源并可连续读→写→flush，无第二槽依赖。
+
+普通入口固定Class::Ordinary；普通C/Disk、传统直读写包装及恢复实验入口最终均进入同一Driver准入。测试接口可显式选择Recovery，生产权限/挂载许可封装尚未接线。C/Disk可失败入口返回Result；旧void直读写包装仍保留原expect语义，不据此承诺无关调用者的通用错误处理已改造。超过4096B的普通包装分段，Disk当前仍逐512B，合法边界外先拒绝，未发布队列。
+
+**完成与取消。** CPU槽保存身份/世代、Submitted状态、错误和取消标记。设备used确认前不释放任何DMA资源；cancel仅解除发起者，存续设备所有者继续poll。完成时检查used身份/长度、状态，读成功才从槽暂存拷给调用者；错误读保持调用者原内容。驱动保留首次错误和取消错误计数，后续成功不清空，但尚未替代挂载/文件的错误观察者。异常used身份将设备标故障并保持在途隔离；同步适配最多2,000,000轮，未确认时返回EAGAIN并移交槽，不能因超时归还。该轮数是原型防无界轮询配置，不是时间延迟保证。正常执行器加有一轮有界后台收割入口，不在IRQ中借用驱动，也不持自旋锁等待设备。
+
+**双架构实测。** 私有make test通过（原3项算法测试＋两架构构建），两架构各运行普通、有限错误、无FLUSH三种配置，共6次QEMU，每次后续shell通过。全局保留snapshot参数，但显式blockdev实际写入新建私有qcow2覆盖；原始backing盘和生产保护源码/内核前后hash不变。标准及故障配置各11窗口，无FLUSH各1窗口，**共46个从准备到完成/归还的受测窗口，堆与物理帧申请尝试均0**。守卫先实测各拒绝1次申请再清零，测量时不只是旁观计数。
+
+| 观测 | RV64 / LA64均通过的证据 |
+|---|---|
+| C真实读写 | 512B读1提交/1完成；4096B逐512B读、写各8/8，24次share只复用既有页；改写启动保留区512B、实际读回新内容、恢复原字节 |
+| 固定完整槽 | 两普通槽已提交并占满缓冲/描述符/完成状态时，恢复槽仍提交4096B读；普通额度保持占用，原恢复票据继续4096B写与flush；该窗口5/5，无第二恢复槽 |
+| 有限真实错误 | QEMU blkdebug连续3个有效地址写返回EIO，C均见5；同地址重试成功。一次真实flush EIO经Disk返回5，下一次成功；另有设备越界读/写EIO，读失败不污染调用者 |
+| 同恢复票据错误后继续 | 同一恢复槽连续两次越界读和一次越界写EIO，再在有效地址读、写、flush，6提交/6完成，持槽不变且首次错误仍为5；有效地址的有限注入另由C回调场景证明 |
+| 取消 | 读、写、flush提交后发起作用域Drop，收used前恢复槽再次申请仍EAGAIN；存续设备所有者收尾后世代更新，旧票据拒绝；另一个取消错误读留存错误，四次取消均归还 |
+| 能力与拒绝 | QEMU关闭write-cache/config-wce及其兼容开关，实际不提供FLUSH特性；读写完成，Disk.flush返回EOPNOTSUPP=95且未提交请求。不推断其他写出语义已获验证 |
+
+**未扩大证明。** 取消来自真实已发布请求的发起作用域退出，由验证上下文继续收割，不是用户进程kill或真实异步IRQ晚到完成；未知used/设备永不完成只按保留策略实现，未注入设备挂死。不穷尽物理内存，不宣称旧unwrap的OOM panic已复现。未接C恢复barrier、真实回收批次事前取槽、元数据恢复或FileState，因此不声称已重跑1012/1013原反例或证明第一次元数据修改前资源失败零修改；这些是后续接线验收。三门槛仍全部NOT_RUN。
+
+**失败证据保留。** 初版缺RangePPNHal导入导致编译失败；第二轮过滤器上方没有raw层，预期故障数为0而被工具判FAIL；第三轮未限定错误iotype，已武装写错误干扰读请求而停止。最终图为raw→blkdebug→私有qcow2→锁定backing，写/flush规则分别限定iotype，最终实际观察3/1才判PASS。配置原理参照[QEMU blkdebug文档](https://www.qemu.org/docs/master/devel/testing/blkdebug.html)，无FLUSH配置依据[QEMU v8.2.2源码](https://raw.githubusercontent.com/qemu/qemu/v8.2.2/hw/block/virtio-blk.c)。未改失败日志或降低期望。
+
+按11/06授权，本轮到设备原型证据检查点停止；下一步是否连接C屏障/真实回收另行决定，预算/检查日期不变，不扩到通用驱动重构。
 
 ## 10/29 已确认路线与研究边界
 

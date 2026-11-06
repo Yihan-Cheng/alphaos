@@ -1,6 +1,6 @@
 # 第三方来源、改动与许可
 
-更新：2026-11-01。这里只维护当前来源与许可事实；逐次迁入过程见历史归档，完整原始声明仍在相应源码和 LICENSE 中。
+更新：2026-11-04。这里只维护当前来源与许可事实；逐次迁入过程见历史归档，完整原始声明仍在相应源码和 LICENSE 中。
 
 ## 固定来源
 
@@ -29,6 +29,12 @@
 
 保留原作者、根 GPL v3 文本和各文件声明（包括 HAL manifest 原有 GPLv3 字段）。不能以根 LICENSE 覆盖第三方许可；新增引用仍需记录来源、版本、许可和修改。
 
+## S4-02 隔离后端改动
+
+2026-11-01：`tests/prototypes/s4_backend` 包含本队新增的会话/固定表、按偏移I/O/显式释放及故障镜像测试驱动，`apply_overlay.py` 仅对 `tests/results` 私有副本修改固定 lwext4 的 ext4.c/ext4_fs.c/ext4_ialloc.c/ext4_bcache.c/ext4_balloc.c/ext4_blockdev.c/ext4_super.c。原版本和原始文件哈希继续以 [lwext4 来源锁](docs/baseline/lwext4-source-lock.json) 为准，导出的完整文件保留全部原作者/许可头；实际源指纹、完整差异、生成配置与执行证据见 [S4 索引 backend_sessions](docs/baseline/stage4-preparation.json)。
+
+改动范围为：会话/身份固定与延迟释放、unlink/目录/卸载/allocator guard、错误传播和故障调度点；11/02 按已确认方案1增加空 inode 的有界同次运行前向恢复；布局/CRC纯helper沿用该固定C源码的计算，输出完整源码保留原声明，源和修改点均可从机器证据/完整diff追溯。非空/extent/xattr等完整恢复及内核联合验证未完成。生产第三方源码保持原样，本次未迁入另一份上游代码或改变原文件许可；既有 Rust wrapper/musl 归属问题继续 NEEDS_REVIEW。
+
 ## 许可核对
 
 ### 执行区域
@@ -53,3 +59,9 @@ make license-check
 GNU 官方说明区分 GPLv2-only 与允许后续版本的情形：[许可兼容说明](https://www.gnu.org/licenses/license-list.en.html#GPLv2)。本项目据此保留 Rust wrapper 的兼容性核对项，不能宣称整个组合已获得 GPLv3 兼容性确认。
 
 闭环路径：取得 wrapper 权利方明确的后续版本授权/兼容授权，或替换为授权清晰的实现并重新验收。当前未擅自联系作者、重授权或删除声明。工具链发布包仅进入忽略缓存；其许可和运行库声明仍随原包保留，工具本身与本队代码的授权分别记录。
+
+11/04隔离直接尾块扩展仍复用固定lwext4的布局及原checksum帮助函数；修改ext4_balloc.c暴露只读校验包装、ext4_bcache.c增加恢复期分配门禁，均仅应用于tests/results私有副本，原声明保留。直接指针/目标记录/跨批协议和测试为AlphaOS新代码，未将隔离补丁接入生产源或启用JBD。
+
+11/05设备审计覆盖仅修改私有导出的AlphaOS块设备/DMA/Disk以及固定lwext4 Rust wrapper的回调计数判断，保留导出原文件与声明；未改vendor VirtIO库。原版/补丁源码哈希、完整差异、固定vendor源码摘录见S4索引device_io_audit。s4_device探针/覆盖工具为本轮新增，未解除既有wrapper许可核对缺口。
+
+11/06 A有界设备原型：s4_device_pool为新写的固定形状块请求池、16项split直接队列与探针，按VirtIO 1.1布局实施，未复制或修改vendor队列；复用锁定virtio-drivers的Hal/Transport接口和原MMIO/PCI映射。原声明随私有导出保留。QEMU 8.2.2 blkdebug仅用于故障注入，完整命令/规则与源码hash在设备请求池证据中；生产os/hal/third_party/vendor不改，已有wrapper许可缺口不据此消除。

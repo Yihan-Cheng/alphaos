@@ -1,0 +1,3270 @@
+{
+  "schemaVersion": 1,
+  "project": "AlphaOS",
+  "updatedAt": "2026-11-06T11:14:56+08:00",
+  "timezone": "Asia/Shanghai",
+  "targetDate": "2026-11-20",
+  "targetDateStatus": "HISTORICAL_PLAN_NOT_CURRENT_COMMITMENT",
+  "targetDateLabel": "原计划日期（非当前承诺）",
+  "currentCommittedTargetDate": null,
+  "forecastDate": null,
+  "forecastReason": "11/20是原计划；当前完整范围、剩余工时与实际投入尚不足以给出新交付承诺。",
+  "stage": {
+    "id": "S4",
+    "name": "第四阶段：详细设计、隔离原型与条件整合",
+    "status": "PARTIAL",
+    "taskId": "S4-02",
+    "currentTask": "A设备原型证据已提交；C屏障与真实回收接线范围待确认",
+    "observedAt": "2026-11-06",
+    "source": "docs/01-progress-and-plan.md"
+  },
+  "overall": {
+    "percent": 40,
+    "method": "weighted_engineering_estimate_v1",
+    "scope": "基本可参赛版本的工程能力建设；不代表赛事评分或正式验收率",
+    "status": "ESTIMATE",
+    "label": "工程估算完成度（非验收率）",
+    "confidence": "LOW",
+    "rangeMeaning": "工程判断区间，不是统计置信区间",
+    "estimatedRange": [
+      30,
+      50
+    ],
+    "assessedAt": "2026-11-06",
+    "rawWeightedPercent": 41.3,
+    "displayRoundingStep": 5,
+    "calculation": "sum(module.weight * module.estimatedPercent / 100); round to nearest 5 points; cap below 100 while critical items remain",
+    "acceptancePercent": null,
+    "acceptanceMethod": "weighted_acceptance_v1",
+    "acceptancePlanComplete": false,
+    "acceptancePlanIncompleteReason": "正式runner/目标syscall与应用工作流/目标版本固定回归集合尚未完整冻结；严格验收百分比保持null。",
+    "criticalOpenItems": [
+      {
+        "id": "boot-release",
+        "name": "目标版本与正式运行资源启动复验",
+        "status": "NOT_RUN",
+        "perArchitecture": {
+          "riscv64": "NOT_RUN",
+          "loongarch64": "NOT_RUN"
+        },
+        "source": [
+          "docs/01-progress-and-plan.md"
+        ]
+      },
+      {
+        "id": "process-threads",
+        "name": "线程共享/TLS及生命周期目标合同",
+        "status": "UNKNOWN",
+        "perArchitecture": {
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
+        },
+        "source": [
+          "docs/01-progress-and-plan.md"
+        ]
+      },
+      {
+        "id": "process-real-cancel",
+        "name": "真实后端与用户进程取消联合验证",
+        "status": "NOT_RUN",
+        "perArchitecture": {
+          "riscv64": "NOT_RUN",
+          "loongarch64": "NOT_RUN"
+        },
+        "source": [
+          "docs/01-progress-and-plan.md"
+        ]
+      },
+      {
+        "id": "syscall-contracts",
+        "name": "独立syscall目标与完整语义合同",
+        "status": "UNKNOWN",
+        "perArchitecture": {
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
+        },
+        "source": [
+          "docs/01-progress-and-plan.md"
+        ]
+      },
+      {
+        "id": "syscall-positive",
+        "name": "目标syscall正常路径完整验收",
+        "status": "NOT_RUN",
+        "perArchitecture": {
+          "riscv64": "NOT_RUN",
+          "loongarch64": "NOT_RUN"
+        },
+        "source": [
+          "docs/01-progress-and-plan.md"
+        ]
+      },
+      {
+        "id": "syscall-negative",
+        "name": "目标syscall错误参数/边界验收",
+        "status": "NOT_RUN",
+        "perArchitecture": {
+          "riscv64": "NOT_RUN",
+          "loongarch64": "NOT_RUN"
+        },
+        "source": [
+          "docs/01-progress-and-plan.md"
+        ]
+      },
+      {
+        "id": "syscall-official",
+        "name": "正式ABI套件验收",
+        "status": "NOT_RUN",
+        "perArchitecture": {
+          "riscv64": "NOT_RUN",
+          "loongarch64": "NOT_RUN"
+        },
+        "source": [
+          "docs/01-progress-and-plan.md"
+        ]
+      },
+      {
+        "id": "memory-aliases",
+        "name": "G-B2全部共享别名登记",
+        "status": "NOT_RUN",
+        "perArchitecture": {
+          "riscv64": "NOT_RUN",
+          "loongarch64": "NOT_RUN"
+        },
+        "source": [
+          "docs/baseline/stage4-preparation.json"
+        ]
+      },
+      {
+        "id": "memory-snapshot",
+        "name": "G-B3稳定复制窗口",
+        "status": "NOT_RUN",
+        "perArchitecture": {
+          "riscv64": "NOT_RUN",
+          "loongarch64": "NOT_RUN"
+        },
+        "source": [
+          "docs/baseline/stage4-preparation.json"
+        ]
+      },
+      {
+        "id": "memory-oom",
+        "name": "实际VM分配失败/截断/取消边界",
+        "status": "NOT_RUN",
+        "perArchitecture": {
+          "riscv64": "NOT_RUN",
+          "loongarch64": "NOT_RUN"
+        },
+        "source": [
+          "docs/01-progress-and-plan.md"
+        ]
+      },
+      {
+        "id": "traps-write-fault",
+        "name": "文件写异常先通知后授权与锁外重试",
+        "status": "NOT_RUN",
+        "perArchitecture": {
+          "riscv64": "NOT_RUN",
+          "loongarch64": "NOT_RUN"
+        },
+        "source": [
+          "docs/01-progress-and-plan.md"
+        ]
+      },
+      {
+        "id": "traps-release",
+        "name": "目标版本异常/中断联合回归",
+        "status": "NOT_RUN",
+        "perArchitecture": {
+          "riscv64": "NOT_RUN",
+          "loongarch64": "NOT_RUN"
+        },
+        "source": [
+          "docs/01-progress-and-plan.md"
+        ]
+      },
+      {
+        "id": "fs-shared-sync",
+        "name": "共享映射先读后写的同步正确性",
+        "status": "FAIL",
+        "perArchitecture": {
+          "riscv64": "FAIL",
+          "loongarch64": "FAIL"
+        },
+        "source": [
+          "docs/baseline/stage3-results.json",
+          "docs/baseline/stage4-preparation.json"
+        ]
+      },
+      {
+        "id": "fs-recovery",
+        "name": "真实内核回收与C屏障故障恢复",
+        "status": "NOT_RUN",
+        "perArchitecture": {
+          "riscv64": "NOT_RUN",
+          "loongarch64": "NOT_RUN"
+        },
+        "source": [
+          "docs/baseline/stage4-preparation.json"
+        ]
+      },
+      {
+        "id": "fs-filestate",
+        "name": "唯一FileState/页及会话生命周期联合验证",
+        "status": "NOT_RUN",
+        "perArchitecture": {
+          "riscv64": "NOT_RUN",
+          "loongarch64": "NOT_RUN"
+        },
+        "source": [
+          "docs/01-progress-and-plan.md"
+        ]
+      },
+      {
+        "id": "fs-layouts",
+        "name": "截断/extent/间接块/xattr完整边界",
+        "status": "NOT_RUN",
+        "perArchitecture": {
+          "riscv64": "NOT_RUN",
+          "loongarch64": "NOT_RUN"
+        },
+        "source": [
+          "docs/01-progress-and-plan.md"
+        ]
+      },
+      {
+        "id": "fs-controlled-e2e",
+        "name": "受控B整合后的端到端同步/别名/错误回归",
+        "status": "NOT_RUN",
+        "perArchitecture": {
+          "riscv64": "NOT_RUN",
+          "loongarch64": "NOT_RUN"
+        },
+        "source": [
+          "docs/baseline/stage4-preparation.json"
+        ]
+      },
+      {
+        "id": "io-barrier",
+        "name": "C屏障和真实回收使用预留设备槽",
+        "status": "NOT_RUN",
+        "perArchitecture": {
+          "riscv64": "NOT_RUN",
+          "loongarch64": "NOT_RUN"
+        },
+        "source": [
+          "docs/01-progress-and-plan.md"
+        ]
+      },
+      {
+        "id": "io-release",
+        "name": "目标版本设备I/O回归",
+        "status": "NOT_RUN",
+        "perArchitecture": {
+          "riscv64": "NOT_RUN",
+          "loongarch64": "NOT_RUN"
+        },
+        "source": [
+          "docs/01-progress-and-plan.md"
+        ]
+      },
+      {
+        "id": "user-targets",
+        "name": "目标应用工作流清单与验收",
+        "status": "UNKNOWN",
+        "perArchitecture": {
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
+        },
+        "source": [
+          "docs/01-progress-and-plan.md"
+        ]
+      },
+      {
+        "id": "hal-gb1",
+        "name": "G-B1反复写入重观察",
+        "status": "NOT_RUN",
+        "perArchitecture": {
+          "riscv64": "NOT_RUN",
+          "loongarch64": "NOT_RUN"
+        },
+        "source": [
+          "docs/baseline/stage4-preparation.json"
+        ]
+      },
+      {
+        "id": "hal-joint",
+        "name": "三门槛与整合端到端HAL/VM联合验收",
+        "status": "NOT_RUN",
+        "perArchitecture": {
+          "riscv64": "NOT_RUN",
+          "loongarch64": "NOT_RUN"
+        },
+        "source": [
+          "docs/01-progress-and-plan.md"
+        ]
+      },
+      {
+        "id": "recovery-wiring",
+        "name": "真实内核C屏障/元数据回收尚未接线，且下一批范围待确认",
+        "status": "AWAITING_DECISION",
+        "source": [
+          "docs/04-technical-decisions.md"
+        ]
+      },
+      {
+        "id": "b-gates",
+        "name": "G-B1/G-B2/G-B3在两架构均未运行",
+        "status": "NOT_RUN",
+        "source": [
+          "docs/baseline/stage4-preparation.json"
+        ]
+      },
+      {
+        "id": "production-sync-bug",
+        "name": "生产共享映射先读后写同步缺陷仍在",
+        "status": "FAIL",
+        "source": [
+          "docs/baseline/stage4-preparation.json"
+        ]
+      },
+      {
+        "id": "official-environment",
+        "name": "正式runner/镜像/合同与注册尚未闭环",
+        "status": "UNKNOWN",
+        "source": [
+          "tests/official/status.json"
+        ]
+      },
+      {
+        "id": "license-review",
+        "name": "lwext4 Rust wrapper及musl归属许可问题未闭环",
+        "status": "UNKNOWN",
+        "source": [
+          "THIRD_PARTY.md"
+        ]
+      }
+    ],
+    "note": "按已有能力、局部原型证据及剩余实现/联合验证工作给分项粗估，不是实测工时比例；严格验收另列。"
+  },
+  "modules": [
+    {
+      "id": "boot",
+      "name": "Boot 与启动链路",
+      "weight": 6,
+      "acceptancePlanComplete": false,
+      "estimatedPercent": 90,
+      "estimateReviewedAt": "2026-11-06",
+      "estimateBasis": "双架构单核用户态重复启动与独立源码构建已有历史PASS；生产启动源码保持不变。",
+      "remainingWork": "补齐11/20版本启动验收及正式环境配置，当前不是正式参赛达标。",
+      "acceptanceItems": [
+        {
+          "id": "boot-qemu",
+          "name": "双架构QEMU单核用户态各3次启动",
+          "weight": 60,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "双架构QEMU单核用户态各3次启动",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "PASS",
+              "scope": "双架构QEMU单核用户态各3次启动",
+              "source": [
+                {
+                  "path": "docs/baseline/closeout-results.json",
+                  "pointer": "/boot_acceptance"
+                },
+                {
+                  "path": "tests/results/20261027T004556.965811Z-boot-accept/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T004629.873628Z-smoke-riscv64/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T004635.603984Z-smoke-riscv64/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T004641.392736Z-smoke-riscv64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "PASS",
+              "scope": "双架构QEMU单核用户态各3次启动",
+              "source": [
+                {
+                  "path": "docs/baseline/closeout-results.json",
+                  "pointer": "/boot_acceptance"
+                },
+                {
+                  "path": "tests/results/20261027T004556.965811Z-boot-accept/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T004646.808412Z-smoke-loongarch64/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T004651.843936Z-smoke-loongarch64/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T004656.752278Z-smoke-loongarch64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "PASS",
+          "evidencePaths": [
+            "docs/baseline/closeout-results.json",
+            "tests/results/20261027T004556.965811Z-boot-accept/result.json",
+            "tests/results/20261027T004629.873628Z-smoke-riscv64/result.json",
+            "tests/results/20261027T004635.603984Z-smoke-riscv64/result.json",
+            "tests/results/20261027T004641.392736Z-smoke-riscv64/result.json",
+            "tests/results/20261027T004646.808412Z-smoke-loongarch64/result.json",
+            "tests/results/20261027T004651.843936Z-smoke-loongarch64/result.json",
+            "tests/results/20261027T004656.752278Z-smoke-loongarch64/result.json"
+          ],
+          "observedAt": "2026-10-27",
+          "verifiedAt": "2026-10-27",
+          "note": null
+        },
+        {
+          "id": "boot-build",
+          "name": "固定源码独立构建（不含运行）",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "固定源码独立构建（不含运行）",
+          "verificationLevel": "CROSS_COMPILE",
+          "origin": "INHERITED_VALIDATED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "PASS",
+              "scope": "固定源码独立构建（不含运行）",
+              "source": [
+                {
+                  "path": "docs/baseline/closeout-results.json",
+                  "pointer": "/clean_source_build"
+                },
+                {
+                  "path": "tests/results/20261027T004302.498743Z-clean/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "PASS",
+              "scope": "固定源码独立构建（不含运行）",
+              "source": [
+                {
+                  "path": "docs/baseline/closeout-results.json",
+                  "pointer": "/clean_source_build"
+                },
+                {
+                  "path": "tests/results/20261027T004302.498743Z-clean/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "PASS",
+          "evidencePaths": [
+            "docs/baseline/closeout-results.json",
+            "tests/results/20261027T004302.498743Z-clean/result.json"
+          ],
+          "observedAt": "2026-10-27",
+          "verifiedAt": "2026-10-27",
+          "note": null
+        },
+        {
+          "id": "boot-release",
+          "name": "目标版本与正式运行资源启动复验",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "目标版本与正式运行资源启动复验",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "NOT_RUN",
+              "scope": "目标版本与正式运行资源启动复验",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            },
+            "loongarch64": {
+              "status": "NOT_RUN",
+              "scope": "目标版本与正式运行资源启动复验",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            }
+          },
+          "status": "NOT_RUN",
+          "evidencePaths": [
+            "docs/01-progress-and-plan.md"
+          ],
+          "observedAt": null,
+          "verifiedAt": null,
+          "note": "未执行此项验收"
+        }
+      ],
+      "status": "NOT_RUN",
+      "percent": 90,
+      "percentKind": "ENGINEERING_ESTIMATE",
+      "acceptancePercent": null,
+      "acceptedWeight": 80,
+      "plannedWeight": 100,
+      "contributionPoints": 5.4
+    },
+    {
+      "id": "process",
+      "name": "进程、线程与调度",
+      "weight": 10,
+      "acceptancePlanComplete": false,
+      "estimatedPercent": 55,
+      "estimateReviewedAt": "2026-11-06",
+      "estimateBasis": "有限fork/wait、子shell退出与串行32次创建回收已有历史运行证据；恢复调度探针仅私有模拟后端。",
+      "remainingWork": "线程共享/TLS、取消及真实后端调度联合验证尚缺。",
+      "acceptanceItems": [
+        {
+          "id": "process-basic",
+          "name": "有限fork/wait及子进程退出",
+          "weight": 25,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "有限fork/wait及子进程退出",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "PASS",
+              "scope": "有限fork/wait及子进程退出",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "PASS",
+              "scope": "有限fork/wait及子进程退出",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "PASS",
+          "evidencePaths": [
+            "docs/baseline/stage3-capabilities-results.json",
+            "tests/results/20261027T083548.982124Z-validation/result.json",
+            "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
+            "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+          ],
+          "observedAt": "2026-10-27",
+          "verifiedAt": "2026-10-27",
+          "note": null
+        },
+        {
+          "id": "process-bounded-stress",
+          "name": "32次串行创建等待退出",
+          "weight": 15,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "32次串行创建等待退出",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "PASS",
+              "scope": "32次串行创建等待退出",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "PASS",
+              "scope": "32次串行创建等待退出",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "PASS",
+          "evidencePaths": [
+            "docs/baseline/stage3-capabilities-results.json",
+            "tests/results/20261027T083548.982124Z-validation/result.json",
+            "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
+            "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+          ],
+          "observedAt": "2026-10-27",
+          "verifiedAt": "2026-10-27",
+          "note": null
+        },
+        {
+          "id": "process-executor-prototype",
+          "name": "恢复执行器/时钟探针（模拟后端）",
+          "weight": 15,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "恢复执行器/时钟探针（模拟后端）",
+          "verificationLevel": "KERNEL_SYNTHETIC_BACKEND",
+          "origin": "ORIGINAL_DESIGN_PROTOTYPE",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "PASS",
+              "scope": "恢复执行器/时钟探针（模拟后端）",
+              "source": [
+                {
+                  "path": "docs/baseline/stage4-preparation.json",
+                  "pointer": "/kernel_executor"
+                },
+                {
+                  "path": "tests/results/20261104T030215.683750Z-s4-executor/result.json"
+                }
+              ],
+              "observedAt": "2026-11-04",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "PASS",
+              "scope": "恢复执行器/时钟探针（模拟后端）",
+              "source": [
+                {
+                  "path": "docs/baseline/stage4-preparation.json",
+                  "pointer": "/kernel_executor"
+                },
+                {
+                  "path": "tests/results/20261104T030215.683750Z-s4-executor/result.json"
+                }
+              ],
+              "observedAt": "2026-11-04",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "PASS",
+          "evidencePaths": [
+            "docs/baseline/stage4-preparation.json",
+            "tests/results/20261104T030215.683750Z-s4-executor/result.json"
+          ],
+          "observedAt": "2026-11-04",
+          "verifiedAt": "2026-11-04",
+          "note": null
+        },
+        {
+          "id": "process-threads",
+          "name": "线程共享/TLS及生命周期目标合同",
+          "weight": 25,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "线程共享/TLS及生命周期目标合同",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "UNKNOWN",
+              "scope": "线程共享/TLS及生命周期目标合同",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "目标/实际验收尚未完整确认"
+            },
+            "loongarch64": {
+              "status": "UNKNOWN",
+              "scope": "线程共享/TLS及生命周期目标合同",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "目标/实际验收尚未完整确认"
+            }
+          },
+          "status": "UNKNOWN",
+          "evidencePaths": [
+            "docs/01-progress-and-plan.md"
+          ],
+          "observedAt": null,
+          "verifiedAt": null,
+          "note": "目标/实际验收尚未完整确认"
+        },
+        {
+          "id": "process-real-cancel",
+          "name": "真实后端与用户进程取消联合验证",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "真实后端与用户进程取消联合验证",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "NOT_RUN",
+              "scope": "真实后端与用户进程取消联合验证",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            },
+            "loongarch64": {
+              "status": "NOT_RUN",
+              "scope": "真实后端与用户进程取消联合验证",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            }
+          },
+          "status": "NOT_RUN",
+          "evidencePaths": [
+            "docs/01-progress-and-plan.md"
+          ],
+          "observedAt": null,
+          "verifiedAt": null,
+          "note": "未执行此项验收"
+        }
+      ],
+      "status": "UNKNOWN",
+      "percent": 55,
+      "percentKind": "ENGINEERING_ESTIMATE",
+      "acceptancePercent": null,
+      "acceptedWeight": 55,
+      "plannedWeight": 100,
+      "contributionPoints": 5.5
+    },
+    {
+      "id": "syscalls",
+      "name": "系统调用与兼容语义",
+      "weight": 16,
+      "acceptancePlanComplete": false,
+      "estimatedPercent": 35,
+      "estimateReviewedAt": "2026-11-06",
+      "estimateBasis": "已有有限ABI行为，60行能力矩阵不能换算成独立syscall语义通过数。",
+      "remainingWork": "独立接口目标、错误参数/边界合同及正式ABI套件未冻结。",
+      "acceptanceItems": [
+        {
+          "id": "syscall-contracts",
+          "name": "独立syscall目标与完整语义合同",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "独立syscall目标与完整语义合同",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "UNKNOWN",
+              "scope": "独立syscall目标与完整语义合同",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "目标/实际验收尚未完整确认"
+            },
+            "loongarch64": {
+              "status": "UNKNOWN",
+              "scope": "独立syscall目标与完整语义合同",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "目标/实际验收尚未完整确认"
+            }
+          },
+          "status": "UNKNOWN",
+          "evidencePaths": [
+            "docs/01-progress-and-plan.md"
+          ],
+          "observedAt": null,
+          "verifiedAt": null,
+          "note": "目标/实际验收尚未完整确认"
+        },
+        {
+          "id": "syscall-positive",
+          "name": "目标syscall正常路径完整验收",
+          "weight": 30,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "目标syscall正常路径完整验收",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "NOT_RUN",
+              "scope": "目标syscall正常路径完整验收",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            },
+            "loongarch64": {
+              "status": "NOT_RUN",
+              "scope": "目标syscall正常路径完整验收",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            }
+          },
+          "status": "NOT_RUN",
+          "evidencePaths": [
+            "docs/01-progress-and-plan.md"
+          ],
+          "observedAt": null,
+          "verifiedAt": null,
+          "note": "未执行此项验收"
+        },
+        {
+          "id": "syscall-negative",
+          "name": "目标syscall错误参数/边界验收",
+          "weight": 30,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "目标syscall错误参数/边界验收",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "NOT_RUN",
+              "scope": "目标syscall错误参数/边界验收",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            },
+            "loongarch64": {
+              "status": "NOT_RUN",
+              "scope": "目标syscall错误参数/边界验收",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            }
+          },
+          "status": "NOT_RUN",
+          "evidencePaths": [
+            "docs/01-progress-and-plan.md"
+          ],
+          "observedAt": null,
+          "verifiedAt": null,
+          "note": "未执行此项验收"
+        },
+        {
+          "id": "syscall-official",
+          "name": "正式ABI套件验收",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "正式ABI套件验收",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "NOT_RUN",
+              "scope": "正式ABI套件验收",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            },
+            "loongarch64": {
+              "status": "NOT_RUN",
+              "scope": "正式ABI套件验收",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            }
+          },
+          "status": "NOT_RUN",
+          "evidencePaths": [
+            "docs/01-progress-and-plan.md"
+          ],
+          "observedAt": null,
+          "verifiedAt": null,
+          "note": "未执行此项验收"
+        }
+      ],
+      "status": "UNKNOWN",
+      "percent": 35,
+      "percentKind": "ENGINEERING_ESTIMATE",
+      "acceptancePercent": null,
+      "acceptedWeight": 0,
+      "plannedWeight": 100,
+      "contributionPoints": 5.6
+    },
+    {
+      "id": "memory",
+      "name": "内存管理与映射",
+      "weight": 14,
+      "acceptancePlanComplete": false,
+      "estimatedPercent": 30,
+      "estimateReviewedAt": "2026-11-06",
+      "estimateBasis": "匿名VM有限运行及宿主协调原型已有证据；共享别名和稳定复制窗口尚未跑。",
+      "remainingWork": "实际VM唯一页/全部别名/截断及分配失败行为需实现并联合验证。",
+      "acceptanceItems": [
+        {
+          "id": "memory-anon",
+          "name": "有限匿名VM行为",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "有限匿名VM行为",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "PASS",
+              "scope": "有限匿名VM行为",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "PASS",
+              "scope": "有限匿名VM行为",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "PASS",
+          "evidencePaths": [
+            "docs/baseline/stage3-capabilities-results.json",
+            "tests/results/20261027T083548.982124Z-validation/result.json",
+            "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
+            "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+          ],
+          "observedAt": "2026-10-27",
+          "verifiedAt": "2026-10-27",
+          "note": null
+        },
+        {
+          "id": "memory-aliases",
+          "name": "G-B2全部共享别名登记",
+          "weight": 30,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "G-B2全部共享别名登记",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "NOT_RUN",
+              "scope": "G-B2全部共享别名登记",
+              "source": [
+                {
+                  "path": "docs/baseline/stage4-preparation.json",
+                  "pointer": "/gates/riscv64/G-B2"
+                }
+              ],
+              "observedAt": "2026-11-06",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "NOT_RUN",
+              "scope": "G-B2全部共享别名登记",
+              "source": [
+                {
+                  "path": "docs/baseline/stage4-preparation.json",
+                  "pointer": "/gates/loongarch64/G-B2"
+                }
+              ],
+              "observedAt": "2026-11-06",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "NOT_RUN",
+          "evidencePaths": [
+            "docs/baseline/stage4-preparation.json"
+          ],
+          "observedAt": "2026-11-06",
+          "verifiedAt": null,
+          "note": null
+        },
+        {
+          "id": "memory-snapshot",
+          "name": "G-B3稳定复制窗口",
+          "weight": 30,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "G-B3稳定复制窗口",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "NOT_RUN",
+              "scope": "G-B3稳定复制窗口",
+              "source": [
+                {
+                  "path": "docs/baseline/stage4-preparation.json",
+                  "pointer": "/gates/riscv64/G-B3"
+                }
+              ],
+              "observedAt": "2026-11-06",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "NOT_RUN",
+              "scope": "G-B3稳定复制窗口",
+              "source": [
+                {
+                  "path": "docs/baseline/stage4-preparation.json",
+                  "pointer": "/gates/loongarch64/G-B3"
+                }
+              ],
+              "observedAt": "2026-11-06",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "NOT_RUN",
+          "evidencePaths": [
+            "docs/baseline/stage4-preparation.json"
+          ],
+          "observedAt": "2026-11-06",
+          "verifiedAt": null,
+          "note": null
+        },
+        {
+          "id": "memory-oom",
+          "name": "实际VM分配失败/截断/取消边界",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "实际VM分配失败/截断/取消边界",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "NOT_RUN",
+              "scope": "实际VM分配失败/截断/取消边界",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            },
+            "loongarch64": {
+              "status": "NOT_RUN",
+              "scope": "实际VM分配失败/截断/取消边界",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            }
+          },
+          "status": "NOT_RUN",
+          "evidencePaths": [
+            "docs/01-progress-and-plan.md"
+          ],
+          "observedAt": null,
+          "verifiedAt": null,
+          "note": "未执行此项验收"
+        }
+      ],
+      "status": "NOT_RUN",
+      "percent": 30,
+      "percentKind": "ENGINEERING_ESTIMATE",
+      "acceptancePercent": null,
+      "acceptedWeight": 20,
+      "plannedWeight": 100,
+      "contributionPoints": 4.2
+    },
+    {
+      "id": "traps",
+      "name": "异常与中断",
+      "weight": 8,
+      "acceptancePlanComplete": false,
+      "estimatedPercent": 55,
+      "estimateReviewedAt": "2026-11-06",
+      "estimateBasis": "既有用户态系统调用及真实周期IRQ探针能运行；并未完成文件写异常通知设计。",
+      "remainingWork": "文件写异常先通知后授权、锁外重试及双架构联合回归。",
+      "acceptanceItems": [
+        {
+          "id": "traps-baseline",
+          "name": "有限用户态syscall与时钟行为",
+          "weight": 25,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "有限用户态syscall与时钟行为",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "PASS",
+              "scope": "有限用户态syscall与时钟行为",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "PASS",
+              "scope": "有限用户态syscall与时钟行为",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "PASS",
+          "evidencePaths": [
+            "docs/baseline/stage3-capabilities-results.json",
+            "tests/results/20261027T083548.982124Z-validation/result.json",
+            "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
+            "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+          ],
+          "observedAt": "2026-10-27",
+          "verifiedAt": "2026-10-27",
+          "note": null
+        },
+        {
+          "id": "traps-irq-prototype",
+          "name": "周期IRQ与预留调度提示（模拟后端）",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "周期IRQ与预留调度提示（模拟后端）",
+          "verificationLevel": "KERNEL_SYNTHETIC_BACKEND",
+          "origin": "ORIGINAL_DESIGN_PROTOTYPE",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "PASS",
+              "scope": "周期IRQ与预留调度提示（模拟后端）",
+              "source": [
+                {
+                  "path": "docs/baseline/stage4-preparation.json",
+                  "pointer": "/kernel_executor"
+                },
+                {
+                  "path": "tests/results/20261104T030215.683750Z-s4-executor/result.json"
+                }
+              ],
+              "observedAt": "2026-11-04",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "PASS",
+              "scope": "周期IRQ与预留调度提示（模拟后端）",
+              "source": [
+                {
+                  "path": "docs/baseline/stage4-preparation.json",
+                  "pointer": "/kernel_executor"
+                },
+                {
+                  "path": "tests/results/20261104T030215.683750Z-s4-executor/result.json"
+                }
+              ],
+              "observedAt": "2026-11-04",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "PASS",
+          "evidencePaths": [
+            "docs/baseline/stage4-preparation.json",
+            "tests/results/20261104T030215.683750Z-s4-executor/result.json"
+          ],
+          "observedAt": "2026-11-04",
+          "verifiedAt": "2026-11-04",
+          "note": null
+        },
+        {
+          "id": "traps-write-fault",
+          "name": "文件写异常先通知后授权与锁外重试",
+          "weight": 35,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "文件写异常先通知后授权与锁外重试",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "NOT_RUN",
+              "scope": "文件写异常先通知后授权与锁外重试",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            },
+            "loongarch64": {
+              "status": "NOT_RUN",
+              "scope": "文件写异常先通知后授权与锁外重试",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            }
+          },
+          "status": "NOT_RUN",
+          "evidencePaths": [
+            "docs/01-progress-and-plan.md"
+          ],
+          "observedAt": null,
+          "verifiedAt": null,
+          "note": "未执行此项验收"
+        },
+        {
+          "id": "traps-release",
+          "name": "目标版本异常/中断联合回归",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "目标版本异常/中断联合回归",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "NOT_RUN",
+              "scope": "目标版本异常/中断联合回归",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            },
+            "loongarch64": {
+              "status": "NOT_RUN",
+              "scope": "目标版本异常/中断联合回归",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            }
+          },
+          "status": "NOT_RUN",
+          "evidencePaths": [
+            "docs/01-progress-and-plan.md"
+          ],
+          "observedAt": null,
+          "verifiedAt": null,
+          "note": "未执行此项验收"
+        }
+      ],
+      "status": "NOT_RUN",
+      "percent": 55,
+      "percentKind": "ENGINEERING_ESTIMATE",
+      "acceptancePercent": null,
+      "acceptedWeight": 45,
+      "plannedWeight": 100,
+      "contributionPoints": 4.4
+    },
+    {
+      "id": "filesystem",
+      "name": "文件系统与同步正确性",
+      "weight": 18,
+      "acceptancePlanComplete": false,
+      "estimatedPercent": 25,
+      "estimateReviewedAt": "2026-11-06",
+      "estimateBasis": "普通文件行为、有限回收宿主原型已有证据；生产共享映射同步缺陷仍在。",
+      "remainingWork": "C屏障/真实回收、唯一FileState、完整块布局及受控B端到端同步尚缺。",
+      "acceptanceItems": [
+        {
+          "id": "fs-basic",
+          "name": "普通文件读写/追加/删除的有限行为",
+          "weight": 15,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "普通文件读写/追加/删除的有限行为",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "PASS",
+              "scope": "普通文件读写/追加/删除的有限行为",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "PASS",
+              "scope": "普通文件读写/追加/删除的有限行为",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "PASS",
+          "evidencePaths": [
+            "docs/baseline/stage3-capabilities-results.json",
+            "tests/results/20261027T083548.982124Z-validation/result.json",
+            "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
+            "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+          ],
+          "observedAt": "2026-10-27",
+          "verifiedAt": "2026-10-27",
+          "note": null
+        },
+        {
+          "id": "fs-shared-sync",
+          "name": "共享映射先读后写的同步正确性",
+          "weight": 25,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "共享映射先读后写的同步正确性",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "KNOWN_REGRESSION",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "FAIL",
+              "scope": "共享映射先读后写的同步正确性",
+              "source": [
+                {
+                  "path": "docs/baseline/stage4-preparation.json",
+                  "pointer": "/production_bug"
+                },
+                {
+                  "path": "docs/baseline/stage3-results.json",
+                  "pointer": "/observed_failure"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "FAIL",
+              "scope": "共享映射先读后写的同步正确性",
+              "source": [
+                {
+                  "path": "docs/baseline/stage4-preparation.json",
+                  "pointer": "/production_bug"
+                },
+                {
+                  "path": "docs/baseline/stage3-results.json",
+                  "pointer": "/observed_failure"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "FAIL",
+          "evidencePaths": [
+            "docs/baseline/stage3-results.json",
+            "docs/baseline/stage4-preparation.json"
+          ],
+          "observedAt": "2026-10-27",
+          "verifiedAt": "2026-10-27",
+          "note": null
+        },
+        {
+          "id": "fs-recovery",
+          "name": "真实内核回收与C屏障故障恢复",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "真实内核回收与C屏障故障恢复",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "ORIGINAL_DESIGN",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "NOT_RUN",
+              "scope": "真实内核回收与C屏障故障恢复",
+              "source": [
+                {
+                  "path": "docs/baseline/stage4-preparation.json",
+                  "pointer": "/kernel_runtime"
+                }
+              ],
+              "observedAt": "2026-11-06",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "NOT_RUN",
+              "scope": "真实内核回收与C屏障故障恢复",
+              "source": [
+                {
+                  "path": "docs/baseline/stage4-preparation.json",
+                  "pointer": "/kernel_runtime"
+                }
+              ],
+              "observedAt": "2026-11-06",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "NOT_RUN",
+          "evidencePaths": [
+            "docs/baseline/stage4-preparation.json"
+          ],
+          "observedAt": "2026-11-06",
+          "verifiedAt": null,
+          "note": null
+        },
+        {
+          "id": "fs-filestate",
+          "name": "唯一FileState/页及会话生命周期联合验证",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "唯一FileState/页及会话生命周期联合验证",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "NOT_RUN",
+              "scope": "唯一FileState/页及会话生命周期联合验证",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            },
+            "loongarch64": {
+              "status": "NOT_RUN",
+              "scope": "唯一FileState/页及会话生命周期联合验证",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            }
+          },
+          "status": "NOT_RUN",
+          "evidencePaths": [
+            "docs/01-progress-and-plan.md"
+          ],
+          "observedAt": null,
+          "verifiedAt": null,
+          "note": "未执行此项验收"
+        },
+        {
+          "id": "fs-layouts",
+          "name": "截断/extent/间接块/xattr完整边界",
+          "weight": 10,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "截断/extent/间接块/xattr完整边界",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "NOT_RUN",
+              "scope": "截断/extent/间接块/xattr完整边界",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            },
+            "loongarch64": {
+              "status": "NOT_RUN",
+              "scope": "截断/extent/间接块/xattr完整边界",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            }
+          },
+          "status": "NOT_RUN",
+          "evidencePaths": [
+            "docs/01-progress-and-plan.md"
+          ],
+          "observedAt": null,
+          "verifiedAt": null,
+          "note": "未执行此项验收"
+        },
+        {
+          "id": "fs-controlled-e2e",
+          "name": "受控B整合后的端到端同步/别名/错误回归",
+          "weight": 10,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "三门槛通过且完整整合后的真实内核端到端验收",
+          "verificationLevel": "KERNEL_INTEGRATED_E2E",
+          "origin": "ORIGINAL_DESIGN",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "NOT_RUN",
+              "scope": "三门槛通过且完整整合后的真实内核端到端验收",
+              "source": [
+                {
+                  "path": "docs/baseline/stage4-preparation.json",
+                  "pointer": "/controlled_b_e2e/riscv64"
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未完成受控B整合端到端验收"
+            },
+            "loongarch64": {
+              "status": "NOT_RUN",
+              "scope": "三门槛通过且完整整合后的真实内核端到端验收",
+              "source": [
+                {
+                  "path": "docs/baseline/stage4-preparation.json",
+                  "pointer": "/controlled_b_e2e/loongarch64"
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未完成受控B整合端到端验收"
+            }
+          },
+          "status": "NOT_RUN",
+          "evidencePaths": [
+            "docs/baseline/stage4-preparation.json"
+          ],
+          "observedAt": null,
+          "verifiedAt": null,
+          "note": "未完成受控B整合端到端验收"
+        }
+      ],
+      "status": "FAIL",
+      "percent": 25,
+      "percentKind": "ENGINEERING_ESTIMATE",
+      "acceptancePercent": null,
+      "acceptedWeight": 15,
+      "plannedWeight": 100,
+      "contributionPoints": 4.5
+    },
+    {
+      "id": "drivers",
+      "name": "驱动与设备 I/O",
+      "weight": 8,
+      "acceptancePlanComplete": false,
+      "estimatedPercent": 45,
+      "estimateReviewedAt": "2026-11-06",
+      "estimateBasis": "A设备原型双架构真实请求/错误/取消与零申请已有局部证据；未整合生产。",
+      "remainingWork": "连接C恢复屏障并验证完整元数据路径，补目标版本设备回归。",
+      "acceptanceItems": [
+        {
+          "id": "io-basic",
+          "name": "既有VirtIO普通文件I/O有限行为",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "既有VirtIO普通文件I/O有限行为",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "PASS",
+              "scope": "既有VirtIO普通文件I/O有限行为",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "PASS",
+              "scope": "既有VirtIO普通文件I/O有限行为",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "PASS",
+          "evidencePaths": [
+            "docs/baseline/stage3-capabilities-results.json",
+            "tests/results/20261027T083548.982124Z-validation/result.json",
+            "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
+            "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+          ],
+          "observedAt": "2026-10-27",
+          "verifiedAt": "2026-10-27",
+          "note": null
+        },
+        {
+          "id": "io-pool-prototype",
+          "name": "A完整请求预留池/直接队列/错误取消",
+          "weight": 35,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "A完整请求预留池/直接队列/错误取消",
+          "verificationLevel": "ISOLATED_KERNEL_REAL_DEVICE",
+          "origin": "ORIGINAL_DESIGN_PROTOTYPE",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "PASS",
+              "scope": "A完整请求预留池/直接队列/错误取消",
+              "source": [
+                {
+                  "path": "docs/baseline/stage4-preparation.json",
+                  "pointer": "/device_request_pool"
+                },
+                {
+                  "path": "tests/results/20261106T022301.827521Z-s4-device-pool/result.json"
+                }
+              ],
+              "observedAt": "2026-11-06",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "PASS",
+              "scope": "A完整请求预留池/直接队列/错误取消",
+              "source": [
+                {
+                  "path": "docs/baseline/stage4-preparation.json",
+                  "pointer": "/device_request_pool"
+                },
+                {
+                  "path": "tests/results/20261106T022301.827521Z-s4-device-pool/result.json"
+                }
+              ],
+              "observedAt": "2026-11-06",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "PASS",
+          "evidencePaths": [
+            "docs/baseline/stage4-preparation.json",
+            "tests/results/20261106T022301.827521Z-s4-device-pool/result.json"
+          ],
+          "observedAt": "2026-11-06",
+          "verifiedAt": "2026-11-06",
+          "note": null
+        },
+        {
+          "id": "io-barrier",
+          "name": "C屏障和真实回收使用预留设备槽",
+          "weight": 25,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "C屏障和真实回收使用预留设备槽",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "NOT_RUN",
+              "scope": "C屏障和真实回收使用预留设备槽",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            },
+            "loongarch64": {
+              "status": "NOT_RUN",
+              "scope": "C屏障和真实回收使用预留设备槽",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            }
+          },
+          "status": "NOT_RUN",
+          "evidencePaths": [
+            "docs/01-progress-and-plan.md"
+          ],
+          "observedAt": null,
+          "verifiedAt": null,
+          "note": "未执行此项验收"
+        },
+        {
+          "id": "io-release",
+          "name": "目标版本设备I/O回归",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "目标版本设备I/O回归",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "NOT_RUN",
+              "scope": "目标版本设备I/O回归",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            },
+            "loongarch64": {
+              "status": "NOT_RUN",
+              "scope": "目标版本设备I/O回归",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            }
+          },
+          "status": "NOT_RUN",
+          "evidencePaths": [
+            "docs/01-progress-and-plan.md"
+          ],
+          "observedAt": null,
+          "verifiedAt": null,
+          "note": "未执行此项验收"
+        }
+      ],
+      "status": "NOT_RUN",
+      "percent": 45,
+      "percentKind": "ENGINEERING_ESTIMATE",
+      "acceptancePercent": null,
+      "acceptedWeight": 55,
+      "plannedWeight": 100,
+      "contributionPoints": 3.6
+    },
+    {
+      "id": "userspace",
+      "name": "用户态切换与基础运行环境",
+      "weight": 6,
+      "acceptancePlanComplete": false,
+      "estimatedPercent": 65,
+      "estimateReviewedAt": "2026-11-06",
+      "estimateBasis": "双架构shell及基础子进程/管道/文件工作流已有运行证据。",
+      "remainingWork": "目标应用工作流清单与端到端回归尚未冻结，不等于应用已全覆盖。",
+      "acceptanceItems": [
+        {
+          "id": "user-shell",
+          "name": "shell启动、命令与子shell返回",
+          "weight": 35,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "shell启动、命令与子shell返回",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "PASS",
+              "scope": "shell启动、命令与子shell返回",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "PASS",
+              "scope": "shell启动、命令与子shell返回",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "PASS",
+          "evidencePaths": [
+            "docs/baseline/stage3-capabilities-results.json",
+            "tests/results/20261027T083548.982124Z-validation/result.json",
+            "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
+            "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+          ],
+          "observedAt": "2026-10-27",
+          "verifiedAt": "2026-10-27",
+          "note": null
+        },
+        {
+          "id": "user-pipe",
+          "name": "父子进程管道与退出状态",
+          "weight": 20,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "父子进程管道与退出状态",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "PASS",
+              "scope": "父子进程管道与退出状态",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "PASS",
+              "scope": "父子进程管道与退出状态",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "PASS",
+          "evidencePaths": [
+            "docs/baseline/stage3-capabilities-results.json",
+            "tests/results/20261027T083548.982124Z-validation/result.json",
+            "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
+            "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+          ],
+          "observedAt": "2026-10-27",
+          "verifiedAt": "2026-10-27",
+          "note": null
+        },
+        {
+          "id": "user-targets",
+          "name": "目标应用工作流清单与验收",
+          "weight": 45,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "目标应用工作流清单与验收",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "UNKNOWN",
+              "scope": "目标应用工作流清单与验收",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "目标/实际验收尚未完整确认"
+            },
+            "loongarch64": {
+              "status": "UNKNOWN",
+              "scope": "目标应用工作流清单与验收",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "目标/实际验收尚未完整确认"
+            }
+          },
+          "status": "UNKNOWN",
+          "evidencePaths": [
+            "docs/01-progress-and-plan.md"
+          ],
+          "observedAt": null,
+          "verifiedAt": null,
+          "note": "目标/实际验收尚未完整确认"
+        }
+      ],
+      "status": "UNKNOWN",
+      "percent": 65,
+      "percentKind": "ENGINEERING_ESTIMATE",
+      "acceptancePercent": null,
+      "acceptedWeight": 55,
+      "plannedWeight": 100,
+      "contributionPoints": 3.9
+    },
+    {
+      "id": "hal",
+      "name": "双架构适配与 HAL 保证",
+      "weight": 14,
+      "acceptancePlanComplete": false,
+      "estimatedPercent": 30,
+      "estimateReviewedAt": "2026-11-06",
+      "estimateBasis": "两架构可构建并启动；设备原型已双架构运行，但B的硬件保证尚未通过。",
+      "remainingWork": "G-B1/2/3各架构及整合后端到端验收均未跑；实板/SMP不由QEMU单核结果代替。",
+      "acceptanceItems": [
+        {
+          "id": "hal-build",
+          "name": "双架构固定源码构建",
+          "weight": 15,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "双架构固定源码构建",
+          "verificationLevel": "CROSS_COMPILE",
+          "origin": "INHERITED_VALIDATED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "PASS",
+              "scope": "双架构固定源码构建",
+              "source": [
+                {
+                  "path": "docs/baseline/closeout-results.json",
+                  "pointer": "/clean_source_build"
+                },
+                {
+                  "path": "tests/results/20261027T004302.498743Z-clean/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "PASS",
+              "scope": "双架构固定源码构建",
+              "source": [
+                {
+                  "path": "docs/baseline/closeout-results.json",
+                  "pointer": "/clean_source_build"
+                },
+                {
+                  "path": "tests/results/20261027T004302.498743Z-clean/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "PASS",
+          "evidencePaths": [
+            "docs/baseline/closeout-results.json",
+            "tests/results/20261027T004302.498743Z-clean/result.json"
+          ],
+          "observedAt": "2026-10-27",
+          "verifiedAt": "2026-10-27",
+          "note": null
+        },
+        {
+          "id": "hal-boot",
+          "name": "双架构QEMU单核用户态启动",
+          "weight": 15,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "双架构QEMU单核用户态启动",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "INHERITED_VALIDATED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "PASS",
+              "scope": "双架构QEMU单核用户态启动",
+              "source": [
+                {
+                  "path": "docs/baseline/closeout-results.json",
+                  "pointer": "/boot_acceptance"
+                },
+                {
+                  "path": "tests/results/20261027T004556.965811Z-boot-accept/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T004629.873628Z-smoke-riscv64/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T004635.603984Z-smoke-riscv64/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T004641.392736Z-smoke-riscv64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "PASS",
+              "scope": "双架构QEMU单核用户态启动",
+              "source": [
+                {
+                  "path": "docs/baseline/closeout-results.json",
+                  "pointer": "/boot_acceptance"
+                },
+                {
+                  "path": "tests/results/20261027T004556.965811Z-boot-accept/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T004646.808412Z-smoke-loongarch64/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T004651.843936Z-smoke-loongarch64/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T004656.752278Z-smoke-loongarch64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "PASS",
+          "evidencePaths": [
+            "docs/baseline/closeout-results.json",
+            "tests/results/20261027T004556.965811Z-boot-accept/result.json",
+            "tests/results/20261027T004629.873628Z-smoke-riscv64/result.json",
+            "tests/results/20261027T004635.603984Z-smoke-riscv64/result.json",
+            "tests/results/20261027T004641.392736Z-smoke-riscv64/result.json",
+            "tests/results/20261027T004646.808412Z-smoke-loongarch64/result.json",
+            "tests/results/20261027T004651.843936Z-smoke-loongarch64/result.json",
+            "tests/results/20261027T004656.752278Z-smoke-loongarch64/result.json"
+          ],
+          "observedAt": "2026-10-27",
+          "verifiedAt": "2026-10-27",
+          "note": null
+        },
+        {
+          "id": "hal-gb1",
+          "name": "G-B1反复写入重观察",
+          "weight": 35,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "G-B1反复写入重观察",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "NOT_RUN",
+              "scope": "G-B1反复写入重观察",
+              "source": [
+                {
+                  "path": "docs/baseline/stage4-preparation.json",
+                  "pointer": "/gates/riscv64/G-B1"
+                }
+              ],
+              "observedAt": "2026-11-06",
+              "historical": true,
+              "note": null
+            },
+            "loongarch64": {
+              "status": "NOT_RUN",
+              "scope": "G-B1反复写入重观察",
+              "source": [
+                {
+                  "path": "docs/baseline/stage4-preparation.json",
+                  "pointer": "/gates/loongarch64/G-B1"
+                }
+              ],
+              "observedAt": "2026-11-06",
+              "historical": true,
+              "note": null
+            }
+          },
+          "status": "NOT_RUN",
+          "evidencePaths": [
+            "docs/baseline/stage4-preparation.json"
+          ],
+          "observedAt": "2026-11-06",
+          "verifiedAt": null,
+          "note": null
+        },
+        {
+          "id": "hal-joint",
+          "name": "三门槛与整合端到端HAL/VM联合验收",
+          "weight": 35,
+          "critical": true,
+          "architectures": [
+            "riscv64",
+            "loongarch64"
+          ],
+          "scope": "三门槛与整合端到端HAL/VM联合验收",
+          "verificationLevel": "KERNEL_RUNTIME",
+          "origin": "PLANNED",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "NOT_RUN",
+              "scope": "三门槛与整合端到端HAL/VM联合验收",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            },
+            "loongarch64": {
+              "status": "NOT_RUN",
+              "scope": "三门槛与整合端到端HAL/VM联合验收",
+              "source": [
+                {
+                  "path": "docs/01-progress-and-plan.md",
+                  "pointer": ""
+                }
+              ],
+              "observedAt": null,
+              "historical": false,
+              "note": "未执行此项验收"
+            }
+          },
+          "status": "NOT_RUN",
+          "evidencePaths": [
+            "docs/01-progress-and-plan.md"
+          ],
+          "observedAt": null,
+          "verifiedAt": null,
+          "note": "未执行此项验收"
+        }
+      ],
+      "status": "NOT_RUN",
+      "percent": 30,
+      "percentKind": "ENGINEERING_ESTIMATE",
+      "acceptancePercent": null,
+      "acceptedWeight": 30,
+      "plannedWeight": 100,
+      "contributionPoints": 4.2
+    }
+  ],
+  "metrics": [
+    {
+      "id": "architectures",
+      "name": "双架构验收",
+      "value": 2,
+      "target": 2,
+      "unit": "架构",
+      "status": "PASS",
+      "scope": "历史QEMU单核用户态启动达标架构数；不是正式参赛完整达标架构数",
+      "perArchitecture": {
+        "riscv64": {
+          "value": 1,
+          "target": 1,
+          "status": "PASS",
+          "scope": "QEMU单核用户态启动各3次；实板/SMP/参赛版完整验收未覆盖"
+        },
+        "loongarch64": {
+          "value": 1,
+          "target": 1,
+          "status": "PASS",
+          "scope": "QEMU单核用户态启动各3次；实板/SMP/参赛版完整验收未覆盖"
+        }
+      },
+      "source": [
+        "docs/baseline/closeout-results.json",
+        "tests/results/20261027T004556.965811Z-boot-accept/result.json",
+        "tests/results/20261027T004629.873628Z-smoke-riscv64/result.json",
+        "tests/results/20261027T004635.603984Z-smoke-riscv64/result.json",
+        "tests/results/20261027T004641.392736Z-smoke-riscv64/result.json",
+        "tests/results/20261027T004646.808412Z-smoke-loongarch64/result.json",
+        "tests/results/20261027T004651.843936Z-smoke-loongarch64/result.json",
+        "tests/results/20261027T004656.752278Z-smoke-loongarch64/result.json"
+      ],
+      "observedAt": "2026-10-27",
+      "historical": true,
+      "fullTargetAcceptanceStatus": "UNKNOWN"
+    },
+    {
+      "id": "syscalls",
+      "name": "系统调用语义验收",
+      "value": null,
+      "target": null,
+      "unit": "独立syscall接口",
+      "status": "UNKNOWN",
+      "scope": "目标接口及完整语义合同未冻结；60行能力矩阵含多接口/重复检查，23/22行运行PASS不能换算成独立syscall完成数",
+      "perArchitecture": {
+        "riscv64": {
+          "value": null,
+          "target": null,
+          "status": "UNKNOWN"
+        },
+        "loongarch64": {
+          "value": null,
+          "target": null,
+          "status": "UNKNOWN"
+        }
+      },
+      "source": [
+        "docs/baseline/stage3-capabilities.csv",
+        "docs/baseline/stage3-capabilities-results.json"
+      ],
+      "observedAt": "2026-10-27",
+      "historical": true
+    },
+    {
+      "id": "official_tests",
+      "name": "正式测例",
+      "value": null,
+      "target": null,
+      "unit": "正式测例",
+      "status": "NOT_RUN",
+      "scope": "未接入正式runner/镜像；RV64、LA64均未运行，不使用本地QEMU或历史套件替代",
+      "perArchitecture": {
+        "riscv64": {
+          "value": null,
+          "executed": null,
+          "target": null,
+          "status": "NOT_RUN"
+        },
+        "loongarch64": {
+          "value": null,
+          "executed": null,
+          "target": null,
+          "status": "NOT_RUN"
+        }
+      },
+      "source": [
+        "tests/official/status.json"
+      ],
+      "observedAt": "2026-10-27",
+      "historical": true,
+      "executed": null
+    },
+    {
+      "id": "workflows",
+      "name": "应用工作流验收",
+      "value": 3,
+      "target": null,
+      "unit": "端到端工作流",
+      "status": "UNKNOWN",
+      "scope": "已有3项固定基础流程可追溯；11/20版完整应用工作流目标未冻结，分母未知",
+      "perArchitecture": {
+        "riscv64": {
+          "value": 3,
+          "target": null,
+          "status": "UNKNOWN"
+        },
+        "loongarch64": {
+          "value": 3,
+          "target": null,
+          "status": "UNKNOWN"
+        }
+      },
+      "source": [
+        "docs/baseline/stage3-capabilities-results.json"
+      ],
+      "observedAt": "2026-10-27",
+      "historical": true,
+      "workflows": [
+        {
+          "id": "shell_child_exit",
+          "name": "子shell运行、退出并回到父shell",
+          "checks": [
+            "busybox-prompt",
+            "child-shell",
+            "parent-continues"
+          ],
+          "status": "PASS",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "PASS",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "note": null
+            },
+            "loongarch64": {
+              "status": "PASS",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "note": null
+            }
+          }
+        },
+        {
+          "id": "file_cycle",
+          "name": "文件写读、追加、删除",
+          "checks": [
+            "write-read",
+            "append-read",
+            "delete"
+          ],
+          "status": "PASS",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "PASS",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "note": null
+            },
+            "loongarch64": {
+              "status": "PASS",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "note": null
+            }
+          }
+        },
+        {
+          "id": "pipe_child_exit",
+          "name": "父子进程管道及退出状态",
+          "checks": [
+            "pipe"
+          ],
+          "status": "PASS",
+          "perArchitecture": {
+            "riscv64": {
+              "status": "PASS",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "note": null
+            },
+            "loongarch64": {
+              "status": "PASS",
+              "source": [
+                {
+                  "path": "docs/baseline/stage3-capabilities-results.json",
+                  "pointer": "/fresh_extended_validation"
+                },
+                {
+                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
+                },
+                {
+                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+                }
+              ],
+              "observedAt": "2026-10-27",
+              "note": null
+            }
+          }
+        }
+      ],
+      "knownBaselineWorkflowCount": 3
+    },
+    {
+      "id": "core_design",
+      "name": "核心设计验收",
+      "value": null,
+      "target": 4,
+      "unit": "必需项（两架构均通过才计1）",
+      "status": "NOT_RUN",
+      "scope": "G-B1/2/3与整合端到端；宿主模型、编译和模拟后端探针不替代",
+      "perArchitecture": {
+        "riscv64": {
+          "value": null,
+          "target": 4,
+          "status": "NOT_RUN",
+          "items": {
+            "G-B1": "NOT_RUN",
+            "G-B2": "NOT_RUN",
+            "G-B3": "NOT_RUN",
+            "integration_e2e": "NOT_RUN"
+          }
+        },
+        "loongarch64": {
+          "value": null,
+          "target": 4,
+          "status": "NOT_RUN",
+          "items": {
+            "G-B1": "NOT_RUN",
+            "G-B2": "NOT_RUN",
+            "G-B3": "NOT_RUN",
+            "integration_e2e": "NOT_RUN"
+          }
+        }
+      },
+      "source": [
+        "docs/baseline/stage4-preparation.json"
+      ],
+      "observedAt": "2026-11-06",
+      "historical": true
+    },
+    {
+      "id": "regression",
+      "name": "稳定性与回归",
+      "value": 30,
+      "target": 30,
+      "unit": "固定guest检查",
+      "status": "PASS",
+      "scope": "历史extended固定15项/架构，QEMU单核；不混加46个设备窗口/宿主场景/长时压力，未构成参赛版完整回归",
+      "perArchitecture": {
+        "riscv64": {
+          "value": 15,
+          "target": 15,
+          "executed": 15,
+          "failed": 0,
+          "notRun": 0,
+          "status": "PASS"
+        },
+        "loongarch64": {
+          "value": 15,
+          "target": 15,
+          "executed": 15,
+          "failed": 0,
+          "notRun": 0,
+          "status": "PASS"
+        }
+      },
+      "source": [
+        "docs/baseline/stage3-capabilities-results.json"
+      ],
+      "observedAt": "2026-10-27",
+      "historical": true,
+      "executed": 30,
+      "failed": 0,
+      "notRun": 0,
+      "suite": "extended-15-checks-per-architecture-20261027"
+    }
+  ],
+  "nextActions": [
+    {
+      "id": "next-recovery-scope",
+      "action": "确认下一小批仅连接C屏障和空inode真实回收的范围",
+      "reason": "设备原型已过，真实元数据一致性尚未联合验证；本轮授权不自动延伸到接线",
+      "requiresDecision": true,
+      "source": "docs/04-technical-decisions.md"
+    },
+    {
+      "id": "next-gb1",
+      "action": "按既定G-B1合同准备独立双架构写入重观察原型",
+      "reason": "三门槛仍全部未跑，G-B1可与后端线独立推进；尚未启动协作者",
+      "requiresDecision": false,
+      "source": "docs/03-architecture-and-research.md"
+    },
+    {
+      "id": "next-plan",
+      "action": "冻结目标syscall、应用工作流与正式评测资源的验收范围",
+      "reason": "总体工程估算可展示，但严格验收百分比和新交付日期仍缺完整分母",
+      "requiresDecision": true,
+      "source": "docs/01-progress-and-plan.md"
+    }
+  ],
+  "blockers": [
+    {
+      "id": "recovery-wiring",
+      "problem": "真实内核C屏障/元数据回收尚未接线，且下一批范围待确认",
+      "scope": "回收一致性、会话最终释放与FileState后续整合",
+      "releaseCondition": "确认范围后，双架构连接真实回收并重跑原EIO反例，内容/位图/计数一致",
+      "status": "AWAITING_DECISION",
+      "source": "docs/04-technical-decisions.md",
+      "observedAt": "2026-11-06"
+    },
+    {
+      "id": "b-gates",
+      "problem": "G-B1/G-B2/G-B3在两架构均未运行",
+      "scope": "受控B完整整合",
+      "releaseCondition": "三门槛各架构全部实际PASS",
+      "status": "NOT_RUN",
+      "source": "docs/baseline/stage4-preparation.json",
+      "observedAt": "2026-11-06"
+    },
+    {
+      "id": "production-sync-bug",
+      "problem": "生产共享映射先读后写同步缺陷仍在",
+      "scope": "文件同步正确性",
+      "releaseCondition": "整合后端到端重跑原反例及同步回归通过",
+      "status": "FAIL",
+      "source": "docs/baseline/stage4-preparation.json",
+      "observedAt": "2026-11-06"
+    },
+    {
+      "id": "official-environment",
+      "problem": "正式runner/镜像/合同与注册尚未闭环",
+      "scope": "基本可参赛版正式验证及提交",
+      "releaseCondition": "配置并确认正式环境，完成注册和实际评测",
+      "status": "UNKNOWN",
+      "source": "tests/official/status.json",
+      "observedAt": "2026-10-27"
+    },
+    {
+      "id": "license-review",
+      "problem": "lwext4 Rust wrapper及musl归属许可问题未闭环",
+      "scope": "发布与参赛合规边界",
+      "releaseCondition": "按既有来源记录完成授权确认或经确认的替换方案",
+      "status": "UNKNOWN",
+      "source": "THIRD_PARTY.md",
+      "observedAt": "2026-10-27"
+    }
+  ],
+  "recentChanges": [
+    {
+      "observedAt": "2026-11-06T11:06:25+08:00",
+      "kind": "INITIAL_SNAPSHOT",
+      "reason": "首次发布；工程粗估与严格验收分列，11/20仅保留原计划属性",
+      "percent": 40
+    }
+  ],
+  "supplementaryMetrics": [
+    {
+      "id": "reserved_device_dma_bytes",
+      "name": "设备原型物理预留",
+      "value": 45056,
+      "target": null,
+      "unit": "bytes/device",
+      "scope": "A有界私有原型每设备；不是整机峰值",
+      "perArchitecture": {
+        "riscv64": {
+          "value": 45056
+        },
+        "loongarch64": {
+          "value": 45056
+        }
+      },
+      "observedAt": "2026-11-06",
+      "source": [
+        "tests/results/20261106T022301.827521Z-s4-device-pool/result.json"
+      ]
+    },
+    {
+      "id": "pool_request_windows",
+      "name": "设备原型零申请请求窗口",
+      "value": 46,
+      "target": 46,
+      "unit": "真实I/O测试窗口",
+      "scope": "独立原型集合，不加进固定回归或正式测例指标",
+      "observedAt": "2026-11-06",
+      "source": [
+        "tests/results/20261106T022301.827521Z-s4-device-pool/result.json"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "path": "docs/baseline/stage4-preparation.json",
+      "pointer": "",
+      "observedAt": "2026-11-06",
+      "scope": "当前隔离原型与门槛状态",
+      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "docs/baseline/stage4-preparation.json",
+      "pointer": "/dashboard_context",
+      "observedAt": "2026-11-06",
+      "scope": "人工对照01与实际执行记录维护的当前事实",
+      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "docs/baseline/closeout-results.json",
+      "pointer": "/boot_acceptance",
+      "observedAt": "2026-10-27",
+      "scope": "boot",
+      "sha256": "aad38f2e159ae14869799c1c9f0d21ae2b9d1b2e637078ee9db3e24ad9a418b6",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "tests/results/20261027T004556.965811Z-boot-accept/result.json",
+      "pointer": "",
+      "observedAt": "2026-10-27",
+      "scope": "boot",
+      "sha256": "9a69b3315dacb4beaa5518a8b50e7eaa1ce6e420d57198fdd9f0ce532464c858",
+      "availableLocally": true,
+      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
+    },
+    {
+      "path": "tests/results/20261027T004629.873628Z-smoke-riscv64/result.json",
+      "pointer": "",
+      "observedAt": "2026-10-27",
+      "scope": "boot",
+      "sha256": "2370c12502838d7e3e3e6f0170cc735ad2b12a98564b874a0254edd509df7b39",
+      "availableLocally": true,
+      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
+    },
+    {
+      "path": "tests/results/20261027T004635.603984Z-smoke-riscv64/result.json",
+      "pointer": "",
+      "observedAt": "2026-10-27",
+      "scope": "boot",
+      "sha256": "ae21eeb51f8a2fb70f312e5f9ca6e103e18431102c812288c1e9e1695db4a7cf",
+      "availableLocally": true,
+      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
+    },
+    {
+      "path": "tests/results/20261027T004641.392736Z-smoke-riscv64/result.json",
+      "pointer": "",
+      "observedAt": "2026-10-27",
+      "scope": "boot",
+      "sha256": "e2e8e7ccbc4db28911390bdf625318fe086d3882f8ed00dbd7d08dbd90602bbc",
+      "availableLocally": true,
+      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
+    },
+    {
+      "path": "tests/results/20261027T004646.808412Z-smoke-loongarch64/result.json",
+      "pointer": "",
+      "observedAt": "2026-10-27",
+      "scope": "boot",
+      "sha256": "d4f17e0b4f7735d5b97012ce73dd3c9649320bb83727962a56939e62469bcd05",
+      "availableLocally": true,
+      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
+    },
+    {
+      "path": "tests/results/20261027T004651.843936Z-smoke-loongarch64/result.json",
+      "pointer": "",
+      "observedAt": "2026-10-27",
+      "scope": "boot",
+      "sha256": "7a9ac05226a62da8e24d22476756f9ae7f955d57ae983ef664f328805959f127",
+      "availableLocally": true,
+      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
+    },
+    {
+      "path": "tests/results/20261027T004656.752278Z-smoke-loongarch64/result.json",
+      "pointer": "",
+      "observedAt": "2026-10-27",
+      "scope": "boot",
+      "sha256": "f401a2730c351c28133eece99613369a847d1906ab0b5b9c2462d0ceb5378e97",
+      "availableLocally": true,
+      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
+    },
+    {
+      "path": "docs/baseline/closeout-results.json",
+      "pointer": "/clean_source_build",
+      "observedAt": "2026-10-27",
+      "scope": "build",
+      "sha256": "aad38f2e159ae14869799c1c9f0d21ae2b9d1b2e637078ee9db3e24ad9a418b6",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "tests/results/20261027T004302.498743Z-clean/result.json",
+      "pointer": "",
+      "observedAt": "2026-10-27",
+      "scope": "build",
+      "sha256": "2d8562ba4bfd3c7274e80a50465725aa43478abb27a878cc475821431f1dfb6f",
+      "availableLocally": true,
+      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
+    },
+    {
+      "path": "docs/baseline/stage3-capabilities-results.json",
+      "pointer": "/fresh_extended_validation",
+      "observedAt": "2026-10-27",
+      "scope": "extended",
+      "sha256": "233395984738f95e7707526b2c94f971f1f54781440ad9cc76d43242729a75d2",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "tests/results/20261027T083548.982124Z-validation/result.json",
+      "pointer": "",
+      "observedAt": "2026-10-27",
+      "scope": "extended",
+      "sha256": "8248f64f75ea16cd325660152c8534894308e940df926253fe2d443c35dbe21d",
+      "availableLocally": true,
+      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
+    },
+    {
+      "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
+      "pointer": "",
+      "observedAt": "2026-10-27",
+      "scope": "extended",
+      "sha256": "a62ed371ddd2baf892038969d064315495a245152d0981035c2d08c894e2ea7f",
+      "availableLocally": true,
+      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
+    },
+    {
+      "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json",
+      "pointer": "",
+      "observedAt": "2026-10-27",
+      "scope": "extended",
+      "sha256": "3a50a37b34f72248aa03b5eb0ee2b4a2791b279fac24810a179831d135395b51",
+      "availableLocally": true,
+      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
+    },
+    {
+      "path": "docs/baseline/stage4-preparation.json",
+      "pointer": "/kernel_executor",
+      "observedAt": "2026-11-04",
+      "scope": "executor",
+      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "tests/results/20261104T030215.683750Z-s4-executor/result.json",
+      "pointer": "",
+      "observedAt": "2026-11-04",
+      "scope": "executor",
+      "sha256": "1a946699f86f750d5f382f9d684cf372aa6b05519f3be2d0f31f9b4b4132ca26",
+      "availableLocally": true,
+      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
+    },
+    {
+      "path": "docs/baseline/stage4-preparation.json",
+      "pointer": "/gates/riscv64/G-B2",
+      "observedAt": "2026-11-06",
+      "scope": "受控B门槛，必须实际内核运行",
+      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "docs/baseline/stage4-preparation.json",
+      "pointer": "/gates/loongarch64/G-B2",
+      "observedAt": "2026-11-06",
+      "scope": "受控B门槛，必须实际内核运行",
+      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "docs/baseline/stage4-preparation.json",
+      "pointer": "/gates/riscv64/G-B3",
+      "observedAt": "2026-11-06",
+      "scope": "受控B门槛，必须实际内核运行",
+      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "docs/baseline/stage4-preparation.json",
+      "pointer": "/gates/loongarch64/G-B3",
+      "observedAt": "2026-11-06",
+      "scope": "受控B门槛，必须实际内核运行",
+      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "docs/baseline/stage4-preparation.json",
+      "pointer": "/production_bug",
+      "observedAt": "2026-10-27",
+      "scope": "shared_bug",
+      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "docs/baseline/stage3-results.json",
+      "pointer": "/observed_failure",
+      "observedAt": "2026-10-27",
+      "scope": "shared_bug",
+      "sha256": "04db32850be4f31af4dafb530fd43b9b466d71aec47dd2ea5c7cad4c0ea867bf",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "docs/baseline/stage4-preparation.json",
+      "pointer": "/kernel_runtime",
+      "observedAt": "2026-11-06",
+      "scope": "core_integration",
+      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "docs/baseline/stage4-preparation.json",
+      "pointer": "/controlled_b_e2e/riscv64",
+      "observedAt": "2026-11-06",
+      "scope": "受控B完整整合端到端验收",
+      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "docs/baseline/stage4-preparation.json",
+      "pointer": "/controlled_b_e2e/loongarch64",
+      "observedAt": "2026-11-06",
+      "scope": "受控B完整整合端到端验收",
+      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "docs/baseline/stage4-preparation.json",
+      "pointer": "/device_request_pool",
+      "observedAt": "2026-11-06",
+      "scope": "pool",
+      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "tests/results/20261106T022301.827521Z-s4-device-pool/result.json",
+      "pointer": "",
+      "observedAt": "2026-11-06",
+      "scope": "pool",
+      "sha256": "4147854d911e5882dcb4d5f6ebc7c7ad380e7b20fd5cb1ef705850b9a8b73b93",
+      "availableLocally": true,
+      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
+    },
+    {
+      "path": "docs/baseline/stage4-preparation.json",
+      "pointer": "/gates/riscv64/G-B1",
+      "observedAt": "2026-11-06",
+      "scope": "受控B门槛，必须实际内核运行",
+      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "docs/baseline/stage4-preparation.json",
+      "pointer": "/gates/loongarch64/G-B1",
+      "observedAt": "2026-11-06",
+      "scope": "受控B门槛，必须实际内核运行",
+      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "tests/official/status.json",
+      "pointer": "",
+      "observedAt": null,
+      "scope": "正式测例和regional环境",
+      "sha256": "ffdc8b913e0a43acf937f4319b9128f7439266a4fbfa49fab7c70d97fd29f0bc",
+      "availableLocally": true,
+      "availability": "REPOSITORY_FILE"
+    }
+  ],
+  "generation": {
+    "mode": "READ_EXISTING_RECORDS_ONLY",
+    "testsRun": false,
+    "kernelModified": false,
+    "planSource": "config/dashboard-plan.json",
+    "planSha256": "eb405571df6fd75bfc41396aa797a0f956a221ae56cdc51b87abdef7ba95eadd",
+    "generatorSha256": "45d8b99365041a621cff89bae3968d21e2a411ef621b88e010fa0f590b2efb1e",
+    "productionEvidenceUnchanged": true,
+    "rawEvidenceDistribution": "tests/results不随Git分发；缺证据或输入变化重新生成时降为UNKNOWN，不假称本次重跑"
+  }
+}

@@ -180,3 +180,156 @@ git diff --check
 预期均退出 0；第一条打印 `PASS: R05 bounded protocol model`，在 `tests/results/*-r05-protocol-model/` 保存 result.json 与 README。模型报告状态/转换计数、反例轨迹、假设及源码哈希；negative control 的 PASS 表示发现了错误协议反例。它没有执行 C/Rust 会话或真实 HAL/TLB、VM/uaccess/磁盘 I/O，不能算 G-B1/G-B2/G-B3 通过，也不测性能。项目结构/格式通过同样不代表内核功能通过。
 
 本轮完整交付核查入口在 [R03/R05 当前结果索引](baseline/stage3-evolution-results.json) 的 R05 字段；其原始证据 README 提供具体命令、固定 HEAD、前置与未测项。真实三门槛的运行命令要在隔离原型实现后再补入本页，当前不提供会伪装成已存在测试的占位命令。
+
+## S4-01 隔离准备
+
+从本页执行区域运行（固定 Rust 工具链、宿主 `cc` 可用）：
+
+```bash
+python3 automation/prepare_stage4.py --export
+make check
+git diff --check
+```
+
+预期第一条 `PREPARED: S4 interface preparation` / 0，另两条退出0。准备工具编译独立 no_std Rust 接口声明与 C11 头文件（含布局断言），导出当前未忽略工作树到 `tests/results/<UTC>-s4-prepare/sandbox`，保存 source-manifest、uaccess-inventory、compile 日志和 result.json，核对主源码/已有内核产物/锁定基盘前后哈希。它不修改生产代码、不运行 QEMU、不调用历史模型。**PREPARED 不是门槛 PASS**；各架构 G-B1/2/3 与后端回归仍为 NOT_RUN。省略 `--export` 只做声明编译/清单/指纹检查。
+
+词法清单包含注释、读入口和内核地址操作，函数名仅提示，仍须逐项审阅；真实写入口分类及迁移责任见 [03](03-architecture-and-research.md#uaccess-写入口清单与迁移核对)。新增裸地址写法可能不被词法规则捕获，因此不能拿清单代替调用链/运行审计。
+
+后续在工具输出的 **sandbox** 中准备依赖和运行资源，下面是已存在构建工具的使用步骤，**本轮未执行这些后续步骤，不是新原型运行命令**：
+
+```bash
+# 在上面工具打印的实际 sandbox 目录打开终端，再执行；不要在生产根目录打原型补丁。
+export CARGO_HOME="$PWD/.cache/s4-cargo-home"
+make prepare-baseline
+make prepare-native
+# IMAGE 为另行取得的锁定父盘或派生盘完整路径；prepare-runtime 在副本中派生/核验。
+# make prepare-runtime IMAGE=/实际路径/alphaos-smoke.img
+make check
+```
+
+`prepare-baseline/native` 首次可能联网；离线准备沿用本页固定归档入口，不能直接复用未知哈希 C 库。镜像导入执行本页第3节的真实 `make prepare-runtime IMAGE=...` 命令，成功后 `make check-runtime`；源码、target、CARGO_HOME、测试盘保持副本私有，不用可写镜像符号链接指向生产盘。准备工具当前不导入依赖/镜像，也不声称副本已有可运行内核。
+
+接口落实后在该副本执行 `make test`；相关内核修改至少该检查，再做真实双架构运行。三门槛新 runner 须随 HAL/VM/后端原型实际实现后补入本节；尚未实现时保持 NOT_RUN，不拿旧 `stage3_design_experiment.py` 运行结果补位。调度点、故障注入和事件判据见 [03 的隔离原型执行设计](03-architecture-and-research.md#隔离原型执行与证据设计)。当前执行结果入口见 [S4 准备索引](baseline/stage4-preparation.json)。
+
+
+## S4-02 基础源码验证
+
+从本页执行区域运行：
+
+```bash
+python3 automation/check_stage4_runtime.py
+make check
+git diff --check
+```
+
+第一条预期 `PASS: S4 executable Rust foundation` / 0。需固定 nightly-2025-01-18、两个 Rust target；无需 vendor/C/QEMU/镜像。工具编译并实际执行 `tests/prototypes/s4_runtime` 的宿主 Rust 测试（当前29项，含300次线程交错、真实分配失败、范围/截断/页世代/有限目标与完成路径分配计数），再交叉编译同一 no_std 库（含 range.rs/page.rs）到 RV64/LA64，所有步骤启用 warnings 与 must_not_suspend 检查。每步超时60秒，完整 argv、退出码、环境、源哈希、原始日志及产物保存到 `tests/results/<UTC>-s4-runtime`，任一步失败退出1；同时核对生产源码、已有内核产物和基盘前后未变。
+
+本命令尚未接入生产 make test；它只验证隔离协调库，未运行真实后端/VM/HAL 或 QEMU，三门槛保持 NOT_RUN。生产接入前仍须遵守 make test 与对应真实运行要求。格式化使用已安装的 stable rustfmt（固定 nightly 未安装 rustfmt），实际编译和测试仍全部使用固定 nightly。
+
+
+## S4-02 后端会话与故障诊断
+
+本页执行区域、固定本地双架构 musl GCC 已准备（`make prepare-native`）；宿主另需 cc、e2fsprogs（mke2fs/debugfs/e2fsck）和 Python3：
+
+```bash
+python3 automation/check_stage4_backend.py
+```
+
+上述默认模式保留旧 quarantine-only 负对照，预期 **PARTIAL / 退出1**；它不运行已确认恢复方案1。编译或正常用例失败则 FAIL / 1，具体看 result.json；不能只看非零退出码就认为复现了预期反例。工具把固定第三方源码复制到 `tests/results/<UTC>-s4-backend/baseline` 与 `patched`，只在副本应用可审阅 patch.diff；不改生产源码。基线真实写 EIO 被覆盖的负对照、正常会话、修正后的错误传播/重试、回收部分进展反例分别记录，不汇总成全部后端通过。
+
+工具新建32MiB ext4基盘，再对每个用例复制私有测试盘，覆盖简化特性和当前锁定基盘相同特性集合；缓存16块。构建/执行不使用旧父盘，读取锁定基盘 stats 仅核特性，测试前后哈希保持一致。正常场景完成卸载后只读 e2fsck 预期退出0；故障现场保留，**不自动修盘**。真实宿主块设备回调的错误/短计数进入 C 库；inode 位图后的调度点仅控制下一次设备写何时返回 EIO，不直接伪造上层完成状态。
+
+命令版本/完整 argv、环境、生产/测试源哈希、镜像配置与产物位于 result.json 和日志；source-only diff 在 patch.diff，完整修改后的源在 patched。七个修改 C 单元分别交叉编译为 RV64/LA64 对象；它不链接/运行生产内核，不证明架构 guest 的错误传播。正常 C 侧场景通过也不替代 Rust FileState/VM 的12组联合回归。详细证据与已确认恢复机制见 [03](03-architecture-and-research.md#后端会话与真实镜像故障原型)、[04 原后端卡](04-technical-decisions.md#s4-02-原卡补充--回收失败后的元数据恢复机制已确认)。
+
+
+恢复方案1最小原型（11/02首批，11/04补入口准入回归，沿用本节环境）：
+
+```bash
+python3 automation/check_stage4_backend.py --recovery
+make check
+git diff --check
+```
+
+首条成功预期 `PASS_MINIMAL_HOST_PROTOTYPE_ONLY; backend=PARTIAL`，**退出0仅表示空inode最小宿主范围通过**；result.json 的 recovery_status 与后端整体 status 分别记录。任何正常/恢复用例、只读检查、源保护或编译失败均退出1。它还先用 `git apply --check` 验证导出的完整补丁对固定源码可应用，未修改生产源码/索引。
+
+恢复模式在两种新镜像上各执行15种场景（增加未授权缩短零写入拒绝），逐项保存STATE/FAULT/资源字节与内容/复用结果；每个镜像停写并关闭后执行 `e2fsck -fn`，再启动全新只读校验进程，检查8192/8197字节内容、长度及镜像哈希不变。fsck不写盘、不承担恢复。除旧负对照外，恢复成功镜像均应只读检查退出0。所有argv、环境/版本、源哈希、完整补丁、七个C单元的双架构对象、耗时及日志在 `tests/results/<UTC>-s4-backend`。
+
+范围/预算和同步故障模型见 [03最小实现](03-architecture-and-research.md#恢复方案1的有界最小实现1102)。当前没有执行生产make test、架构QEMU或三门槛，C/Rust/VM尚未完整接入；不把宿主线程退出当作内核进程取消验收，也不把正常关闭后的新读进程当跨启动自动恢复。
+
+11/04完整实现准入源码复核的执行区域见S4机器索引 `admission_review.evidence` 同目录README及review.py；源码摘录/哈希核对退出0只说明复核输入可追溯，不表示完整恢复、内核调度或三门槛通过。设计结论见[03](03-architecture-and-research.md#完整实现准入复核与下一批边界1104)。
+
+同块组直接尾块隔离原型（11/04，沿用上述环境）：
+
+```bash
+python3 automation/check_stage4_backend.py --direct-tail
+```
+
+预期退出0并打印 `PASS_BOUNDED_DIRECT_TAIL_HOST_ONLY; backend=PARTIAL`；它先执行原空inode30项，再执行两种镜像×13直接尾块场景共26项。每例均停写关闭后只读fsck和新只读进程内容/长度检查，修改C单元双架构编译通过；失败则整体FAIL/退出1，不能因先前独立空inode套件通过而报整体通过。所有命令、源哈希、镜像/原始日志和patch在新 `tests/results/<UTC>-s4-backend`，当前证据由S4索引 `direct_tail` 引用。
+
+镜像中用测试帮助函数在空inode上选择直接块布局，再经真实文件写接口分配数据；新文件也用直接布局以查验旧物理块实际复用，FS特性集合没有更换。具体同块组/最多12块/无洞/对齐及执行责任边界见[03](03-architecture-and-research.md#同块组直接尾块有界原型1104)。这不运行生产make test、架构QEMU或B的三门槛。
+
+有界恢复执行核心＋真实C/Rust宿主桥（11/04）：
+
+```bash
+python3 automation/check_stage4_backend.py --owner
+python3 automation/check_stage4_runtime.py
+```
+
+沿用上述依赖并需固定Rust工具链。首条包含原30项空inode和26项直接尾块回归，再运行两镜像各5项真实C/Rust场景，预期 `PASS_REAL_C_RUST_RESERVED_OWNER_HOST_ONLY; backend=PARTIAL` / 0。测试把实际C私有补丁编成宿主共享库，Rust链接同一库；线程退出后由预留槽持句柄继续恢复。每例停写关闭后只读完整fsck、新只读进程数据核验及哈希不变，原始输出含dispatch次数、Rust测量区分配次数和根大小。任一独立套件/联合场景失败，整体FAIL/1。
+
+第二条预期PASS/0，验证含新执行核心的no_std库宿主构建、既有29项回归及双架构库编译；不代表真实C/Rust桥已双架构链接。C/Rust桥、定时驱动和分配统计范围见[03](03-architecture-and-research.md#有界恢复执行核心与真实crust桥1104)。当前证据见S4索引 `recovery_owner`，不运行生产make test、内核执行器或三门槛。
+
+内核执行器/周期时钟隔离接线（11/04）：
+
+```bash
+python3 automation/check_stage4_runtime.py
+python3 automation/check_stage4_executor.py
+```
+
+第一条预期PASS/0，31项Rust宿主回归及双架构库编译。第二条在私有源码副本执行 `make test`，再分别启动RV64/LA64单核QEMU，预期 `PASS: isolated kernel executor/timer probe` / 0。需上述固定vendor、musl、Rust、QEMU、锁定盘/OpenSBI；共享输入只读使用，所有编译输出在新证据目录，QEMU强制-snapshot。等待完整探针标记及用户shell命令成功；任一构建、panic、超时或源保护失败均FAIL/1。
+
+完整源清单、私有补丁、make-test.log、串口日志和命令在 `tests/results/<UTC>-s4-executor`；当前入口为S4索引 `kernel_executor`。内核后端明确模拟有限错误，验证调度/IRQ存续通路，不是真实ext4恢复或真实用户取消验收，也不执行B三门槛。架构运行条件和分配计数边界见[03](03-architecture-and-research.md#内核执行器与周期时钟隔离接线1104)。
+
+### S4-02 · 真实设备错误/flush与资源审计
+
+Linux/WSL Bash；固定Rust/vendor/native、双架构QEMU及锁定运行盘均须就绪。
+
+```bash
+cd /home/yihan/workspace/kernel-contest/ours/alphaos
+python3 automation/check_stage4_device.py
+```
+
+预期PASS/0，仅导出私有源码，应用s4_device覆盖；运行原版/补丁实际Rust C回调的各10项计数场景、make test及双架构单核QEMU，始终snapshot。验证实际设备EIO到C、flush支持设备的实际调用、后续原内容读回和shell；记录每请求堆分配和DMA申请/释放，不发起回收批次。来源清单、完整补丁、日志及result.json在tests/results/<UTC>-s4-device；首轮计数宿主验证单独写ffi-counts.json，后续脚本内置相同步骤，当前证据由S4索引device_io_audit引用。计数范围/未测边界见03；支持flush的成功不能代替flush失败或无能力配置验证，资源预留方案仍待04决策。
+
+### S4-02 · A完整请求预留原型（11/06授权）
+
+沿用上述Linux/WSL Bash、锁定Rust/vendor/native、QEMU及运行盘环境：
+
+```bash
+cd /home/yihan/workspace/kernel-contest/ours/alphaos
+python3 automation/check_stage4_device_pool.py
+```
+
+预期PASS/0。工具导出非忽略源码，安装s4_device_pool私有覆盖；执行实际C回调计数对照、make test（原算法测试＋双架构构建），然后两架构分别运行普通、有限真实故障和无FLUSH能力三种配置。每次只写新建qcow2覆盖盘，锁定原盘作backing；显式blockdev图不受全局snapshot重定向，因此安全边界以私有覆盖盘和原盘前后哈希为准，不靠-snapshot字样保证。原参数仍保留-snapshot。
+
+实际窗口禁止两类申请，守卫自检须拒绝一笔堆/物理页申请后清零；读写/flush必须提交并收used、计数相等且内容符合。普通占满时完整恢复槽仍独占缓冲和队列项；取消后先保留，观察完成后才能复用。普通/故障各11窗口，无FLUSH配置单独验证拒绝同步成功。故障用blkdebug，写规则显式iotype=write、flush规则iotype=flush，防止错误类型串用；详细图、规则、命令、版本、补丁、输入hash及日志保存在tests/results/<UTC>-s4-device-pool。代码边界与容量见03，当前结果入口见S4索引device_request_pool；未完成时不能因独立窗口通过而报告整套通过。
+
+这不连接C恢复屏障、实际回收或FileState；调用者作用域取消与内核用户进程取消分别记录。仅设备原型通过后先报告证据，后续接线须另行决定。
+
+### 结构化看板更新（不运行内核测试）
+
+Linux/WSL Bash，在项目根目录；Python3标准库即可。实际进度/执行记录先更新01、相关S4机器索引和`config/dashboard-plan.json`；估算依据变化也在计划配置记录，不能让生成时间冒充证据时间。
+
+```bash
+cd /home/yihan/workspace/kernel-contest/ours/alphaos
+make dashboard
+make dashboard-check
+python3 automation/test_dashboard.py
+make check
+```
+
+均预期0。生成器只读取既有结构化记录与源码指纹，不启动编译/QEMU或修改内核；产物为`docs/dashboard/status.json`，九权重在配置冻结。`overall.percent`按用户补充为工程粗估：分项加权、每5点取整并明确区间/低置信；`acceptancePercent`另按PASS验收计算，清单未全则null。11/20只为原计划日期，无新承诺。分项/六指标均附范围、分架构、证据日期和来源，不把历史结果算本次运行。
+
+另一机器缺ignored原始日志时，`--check`可验证已发布快照的schema/数学与分架构一致性；重新生成则将无法核验的历史结果标UNKNOWN。已有生产输入或原型源码指纹变化也会失去旧PASS，不把不确定值写成0。六框ID/顺序固定，看板只读JSON更新原有位置。
+
+用户输入“更新仓库”后，复核这些材料、生成/校验，再将本次已授权改动和快照一起提交push。发布前用`git diff --cached --stat`确认未混入tests/results、镜像、vendor或凭据；推送后核对origin/main回执。原始测试结果仍不随Git分发，发布JSON不会使其跨机器自动可用。
