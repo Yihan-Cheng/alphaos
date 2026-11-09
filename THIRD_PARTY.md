@@ -65,3 +65,7 @@ GNU 官方说明区分 GPLv2-only 与允许后续版本的情形：[许可兼容
 11/05设备审计覆盖仅修改私有导出的AlphaOS块设备/DMA/Disk以及固定lwext4 Rust wrapper的回调计数判断，保留导出原文件与声明；未改vendor VirtIO库。原版/补丁源码哈希、完整差异、固定vendor源码摘录见S4索引device_io_audit。s4_device探针/覆盖工具为本轮新增，未解除既有wrapper许可核对缺口。
 
 11/06 A有界设备原型：s4_device_pool为新写的固定形状块请求池、16项split直接队列与探针，按VirtIO 1.1布局实施，未复制或修改vendor队列；复用锁定virtio-drivers的Hal/Transport接口和原MMIO/PCI映射。原声明随私有导出保留。QEMU 8.2.2 blkdebug仅用于故障注入，完整命令/规则与源码hash在设备请求池证据中；生产os/hal/third_party/vendor不改，已有wrapper许可缺口不据此消除。
+
+11/06空inode真实内核小批：s4_reclaim_kernel为新写的隔离组合覆盖、C夹具与Rust桥，复用前述lwext4固定会话/有界记录和块请求池。私有native配置固定16缓存/系统errno/lib-only，关闭debug后在ulibc补stdio声明；C分配宏只增测试追踪，设备与C生产源码均未改。原作者声明随导出保留，完整diff/源码manifest、QEMU blkdebug规则与原始失败见kernel_empty_reclaim证据；不改变现有许可审查状态。
+
+11/06定位与G-B1：s4_diagnostics的C原始计数观察、真实Inode同步夹具和只读寄存器/队列诊断，以及s4_gb1的双架构用户态单页程序/权限轨迹均为新写隔离验证代码；复用既有HAL切换、页表/TLB和lwext4接口。MMIO重置结论依据保留的原DeviceManager及锁定virtio-drivers Drop源码，没有修改vendor或生产发现流程。QEMU内建trace/blkdebug仅作测试，原始命令、配置、源码manifest/diff和失败尝试在sync_startup_diagnosis/gb1_single_page证据中；来源/许可待审项保持。

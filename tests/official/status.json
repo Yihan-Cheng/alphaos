@@ -1,11 +1,14 @@
 {
-  "status": "NOT_RUN",
-  "as_of": "2026-10-27",
+  "status": "AVAILABLE",
+  "as_of": "2026-11-09",
   "submission_guide": "AVAILABLE",
-  "regional_evaluation_contract": "UNCONFIRMED",
-  "regional_suite_revision": null,
-  "regional_image_sha256": null,
-  "note": "用户确认注册/正式 runner/镜像/配置与实板信息暂缺，可后补；仅准备就绪检查，正式评测及实板验证未运行。",
+  "regional_evaluation_contract": "CONFIRMED",
+  "regional_suite_revision": "8b58dd16d26d30f7c74d48d5832d870d3051b703",
+  "regional_suite_repository": "https://github.com/oscomp/testsuits-for-oskernel",
+  "regional_suite_branch": "pre-2025",
+  "regional_image": "zhouzhouyi/os-contest:20260510",
+  "toolchain_image_repo": "https://github.com/zhouzhouyi-hub/os-contest-image",
+  "note": "用户已确认并更新 2026 评测镜像 (zhouzhouyi/os-contest:20260510) 与预选赛测试用例 (pre-2025)。环境与镜像已拉取准备完毕。",
   "readiness_command": "make official-check",
   "configuration_template": "config/regional-evaluation.example.json"
 }

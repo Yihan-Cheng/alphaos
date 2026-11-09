@@ -316,6 +316,35 @@ python3 automation/check_stage4_device_pool.py
 
 这不连接C恢复屏障、实际回收或FileState；调用者作用域取消与内核用户进程取消分别记录。仅设备原型通过后先报告证据，后续接线须另行决定。
 
+### S4-02 · C屏障与空inode真实内核恢复（11/06有限授权）
+
+Linux/WSL Bash，沿用锁定Rust/vendor/native/QEMU/固件及运行盘；另需mke2fs、e2fsck、debugfs、qemu-img。执行：
+
+```bash
+cd /home/yihan/workspace/kernel-contest/ours/alphaos
+python3 automation/check_stage4_reclaim_kernel.py
+```
+
+预期PASS/0。导出非忽略源码，叠加已有后端/设备原型及s4_reclaim_kernel；生产os/hal/third_party/vendor与锁定镜像不改。私有make test后，RV64/LA64单核各运行正常、位图成功/GDT EIO后屏障EIO、仅屏障EIO、无FLUSH事前拒绝，共8模式。双设备配置：原1GiB backing不供夹具使用，第二设备新建32MiB/4096字节块/1024 inode ext4，均只写私有qcow2。原始数据/源码/镜像哈希前后核对。
+
+这是VFS和用户态初始化前的终止式内核自测，夹具正常卸载后guest正常关机退出0；不要求shell，也不构成用户态回归通过。保存原始串口状态、设备请求/C分配计数、故障规则、完整覆盖patch和源码manifest。完成后QEMU已退出，再转换关闭覆盖盘、执行只读e2fsck -fn（必须0）、只读debugfs读取replacement 512字节，核对内容及镜像哈希未变；不使用修复选项。无FLUSH先核对原始位图/GDT/SB哈希不变，再单独用旧普通路径清理夹具，不计作恢复成功。
+
+构建上限1200秒，每模式串口60秒、正常关机10秒，离线命令60秒；沿用原检查预算。11/06实际8模式PASS，证据 `tests/results/20261106T120107.070643Z-s4-reclaim-kernel/{result,acceptance-summary,final-verification}.json`，索引kernel_empty_reclaim。540设备窗口强制禁止申请；C破坏性链另行计数零申请，均仅限受测路径。早期编译、夹具SB准备及三设备启动失败尝试保留，不覆盖为PASS；诊断与范围见03。下一步不自动接FileState/用户取消或扩通用驱动。
+
+### S4-02 · 同步责任与首失败读定位；独立G-B1（11/06授权）
+
+Linux/WSL Bash，沿用锁定依赖、QEMU/固件和运行盘，诊断另需e2fsprogs/qemu-img：
+
+```bash
+cd /home/yihan/workspace/kernel-contest/ours/alphaos
+python3 automation/check_stage4_diagnostics.py
+python3 automation/check_stage4_gb1.py
+```
+
+诊断预期`PASS_DIAGNOSIS_COMPLETE`/0仅表示收集完整，**不表示发现的缺陷已修复或所有配置启动成功**。baseline/pool两个私有导出各make test；两架构各跑2设备普通同步、1/3设备首读/根盘C挂载对照，共12次。固定相同root backing/内核流程，raw→blkdebug(/dev/null)→私有qcow2；RV沿用旧布局：x0/root在bus0，x1/32MiB在bus1，x2/root在bus3，网卡bus2。块设备读请求前记录MMIO状态；池仅增错误起点/槽/环计数诊断，不改容量或重试。首读卡住最多观察30秒后终止进程，按TIMEOUT记录并继续其他配置，不用超时当PASS。QEMU trace记录notify/pop/complete及设备启停。同步对照调用真实Ext4Inode::sync，独立raw SB/GDT/位图读取后正常卸载，再关闭镜像只读e2fsck -fn，核验不改盘。不进入shell，不能当完整用户态启动回归。
+
+G-B1预期PASS/0；私有make test后两架构无盘QEMU，真实用户态同一页先读后写、每架构6轮，核对24条有序事件及不同内容，含不重保护对照，正常guest关机。构建命令上限1200秒，分架构实际构建见日志；G-B1串口60秒。修改仅私有main/UserVmSpace测试访问入口与探针，无FileState/文件系统/设备依赖。G-B1证据`tests/results/20261106T130425.778881Z-s4-gb1`；诊断最终目录由S4索引sync_startup_diagnosis给出，失败/预备对照保留，源码指纹、完整diff、参数、日志均在各结果目录。预算/检查日期不变。
+
 ### 结构化看板更新（不运行内核测试）
 
 Linux/WSL Bash，在项目根目录；Python3标准库即可。实际进度/执行记录先更新01、相关S4机器索引和`config/dashboard-plan.json`；估算依据变化也在计划配置记录，不能让生成时间冒充证据时间。

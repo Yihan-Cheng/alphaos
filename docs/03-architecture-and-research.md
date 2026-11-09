@@ -821,11 +821,64 @@ C桥原来忽略`Ok(n)`的n。私有补丁只接受n等于请求字节数，短�
 | 取消 | 读、写、flush提交后发起作用域Drop，收used前恢复槽再次申请仍EAGAIN；存续设备所有者收尾后世代更新，旧票据拒绝；另一个取消错误读留存错误，四次取消均归还 |
 | 能力与拒绝 | QEMU关闭write-cache/config-wce及其兼容开关，实际不提供FLUSH特性；读写完成，Disk.flush返回EOPNOTSUPP=95且未提交请求。不推断其他写出语义已获验证 |
 
-**未扩大证明。** 取消来自真实已发布请求的发起作用域退出，由验证上下文继续收割，不是用户进程kill或真实异步IRQ晚到完成；未知used/设备永不完成只按保留策略实现，未注入设备挂死。不穷尽物理内存，不宣称旧unwrap的OOM panic已复现。未接C恢复barrier、真实回收批次事前取槽、元数据恢复或FileState，因此不声称已重跑1012/1013原反例或证明第一次元数据修改前资源失败零修改；这些是后续接线验收。三门槛仍全部NOT_RUN。
+**该设备批未扩大证明（后续空inode批另见下节）。** 取消来自真实已发布请求的发起作用域退出，由验证上下文继续收割，不是用户进程kill或真实异步IRQ晚到完成；未知used/设备永不完成只按保留策略实现，未注入设备挂死。不穷尽物理内存，不宣称旧unwrap的OOM panic已复现。未接C恢复barrier、真实回收批次事前取槽、元数据恢复或FileState，因此不声称已重跑1012/1013原反例或证明第一次元数据修改前资源失败零修改；这些是后续接线验收。三门槛仍全部NOT_RUN。
 
 **失败证据保留。** 初版缺RangePPNHal导入导致编译失败；第二轮过滤器上方没有raw层，预期故障数为0而被工具判FAIL；第三轮未限定错误iotype，已武装写错误干扰读请求而停止。最终图为raw→blkdebug→私有qcow2→锁定backing，写/flush规则分别限定iotype，最终实际观察3/1才判PASS。配置原理参照[QEMU blkdebug文档](https://www.qemu.org/docs/master/devel/testing/blkdebug.html)，无FLUSH配置依据[QEMU v8.2.2源码](https://raw.githubusercontent.com/qemu/qemu/v8.2.2/hw/block/virtio-blk.c)。未改失败日志或降低期望。
 
-按11/06授权，本轮到设备原型证据检查点停止；下一步是否连接C屏障/真实回收另行决定，预算/检查日期不变，不扩到通用驱动重构。
+按11/06设备批授权，当批到设备原型证据检查点停止；下一步是否连接C屏障/真实回收另行决定，预算/检查日期不变，不扩到通用驱动重构。
+
+### C屏障与空inode真实内核恢复（11/06有限小批）
+
+**结论：S4-02隔离副本中，空inode的真实回收与同次挂载恢复通过。** `tests/prototypes/s4_reclaim_kernel/{apply_overlay.py,bridge.inc,disk_methods.rs,kernel_probe.rs}`组合既有后端/设备原型；运行入口见02，机器索引kernel_empty_reclaim。完整后端仍PARTIAL，未准入FileState/生产整合。
+
+实际链路：C会话打开空文件、unlink返回0、最后alpha_session_release进入alpha_recovery_begin；准备四目标与固定缓存后、第一次stage前，alpha_kernel_reserve核验FLUSH并持有完整恢复票据；Disk的读写与alpha_recovery_barrier经同一票据提交至实际MMIO/PCI队列。每次设备完成/状态核验后只回到Reserved；整批重试仍持该槽，最终C写入、flush、独立读回和缓存/内存核对成功后才retire并释放。无能力返回95，未开始stage、身份/pin仍有效、无槽遗留。原slot/DMA容量不变；C记录39,144B不变，夹具另用静态4KiB读回缓冲，不计为生产恢复记录。
+
+责任是存续C挂载/会话和Rust Box<Disk>，由内核验证根调用release/tick收尾；EIO由真实release/tick观察，挂载first_error=5/error_seq=1成功后保留。已返回unlink不是错误观察者。本批同步有界poll等待完成，不连接此前模拟IRQ调度探针或用户进程取消；超时未知完成仍持槽，不假装DMA已停。
+
+| 受测状态（两架构相同） | 观察与判定 |
+|---|---|
+| 修改前 | 位图空闲数、raw GDT、raw SB及内存SB均1012，inode在用 |
+| 位图成功、GDT写EIO | raw位图1013，raw GDT/SB仍1012；confirmed=1、uncertain=2；记录active、pin=1，槽不可再次取得 |
+| 同记录重试遇屏障EIO | 四块已确认写入，confirmed=15，但记录和门禁继续保留；原错误序号仍1 |
+| 设备恢复后 | 四块目标/校验和/缓存/内存核验后，raw三者均1013；计数只增一次，门禁开放，记录inactive、pin=0、槽归还 |
+| 仅屏障EIO | 数据块已写出、raw计数已一致仍不算完成；重试屏障成功与核验后才释放 |
+| 无FLUSH | stage前95，raw位图/GDT/SB整块哈希完全相同，计数不变；后续普通清理仅为关闭夹具，不冒充恢复 |
+
+失败期间3个公共入口及5个低层入口探针均EBUSY，防止分配/旧缓存写出；这证明指定入口受门禁，不等于真实并发交错全覆盖。恢复后创建replacement复用同inode但incarnation不同，旧token访问/写入ESTALE，新512字节内容运行时和关闭后独立读取一致。
+
+最终私有make test通过（原3项算法测试＋双架构构建），RV64/LA64各4模式共8次实际QEMU运行，正常卸载与关机后8份镜像e2fsck -fn全0，debugfs只读验证内容且镜像hash不变。证据 `tests/results/20261106T120107.070643Z-s4-reclaim-kernel` 的result/acceptance-summary/final-verification及每模式日志。设备窗口各架构65/115/90/0，共540次均强制禁止且零堆/物理页申请；独立的首次stage至retire C链计数，heap/frame/C malloc-calloc-realloc调用也均0。准备阶段可能申请cache，ext4_bcache.c的malloc/calloc仍存在；恢复期禁止cache miss，固定pin及目标缓冲避免走这些点。不能推广到其他布局、普通I/O或整内核零申请，未做准备阶段OOM panic注入。
+
+**失败尝试及新增边界：** 早期native配置/errno和FILE依赖导致编译失败，私有构建固定16缓存、lib-only、系统errno、关闭debug并补stdio声明后通过，未改生产或vendor。夹具普通cache flush留下内存SB1012而raw SB1013（113841证据），本次在开启恢复/故障前显式ext4_sb_write，确保不是把准备不一致误当回收故障；通用同步写出责任仍未解决。额外三设备启动实验中普通基线读EAGAIN、根挂载EIO（115646证据），尚未定位，未扩展通用驱动。本批最终回到双设备终止式内核，在VFS初始化前自测并关机；因此不能宣称后续shell/普通根挂载通过。失败证据保留于同日相应s4-reclaim-kernel目录，详见机器索引prior_attempts。
+
+本批仅空inode/32MiB单块组/同次挂载；复杂截断、extent/间接块/xattr、用户取消、FileState、真实IRQ异步恢复、掉电/跨启动均未测，G-B1/2/3仍NOT_RUN。已停检查点，预算和日期不增；新增普通写出/启动问题是实际整合前的风险证据，后续是否定位及范围须共同决定。
+
+### 普通同步与首失败读：有界定位结论（11/06，未修复）
+
+证据`tests/results/20261106T132449.126998Z-s4-diagnostics/{result,acceptance-summary,final-verification}.json`，索引sync_startup_diagnosis，命令与配置见02。两个私有导出（原驱动、请求池仅加诊断）分别make test，再各架构3场景，共12组；诊断收齐不等于缺陷修复或12组启动全PASS。
+
+**普通同步提交责任。** 实际调用链为sys_fsync→Inode::sync→Ext4Inode::sync→Ext4File::file_cache_flush→C ext4_cache_flush/ext4_block_cache_flush，再调用SuperBlock.device.flush。源码入口分别os/src/syscall/fs.rs:1593、os/src/fs/ext4/inode.rs:107、third_party/lwext4_rust/src/file.rs:266及native ext4.c:1425。设备flush只处理已提交写；C cache_flush只遍历块缓存，内存fs.sb不属于该缓存。inode分配更新内存SB free_inodes_count，显式SB写出在ext4_umount→ext4_fs_fini→ext4_sb_write（native ext4.c:444、ext4_fs.c:126）。普通alpha_session_flush同样只刷块缓存。
+
+两架构×两驱动的4组同步对照均：fresh32MiB/1024inode初始空闲1013 → 创建空文件后内存SB/原始位图/GDT均1012、原始SB1013 → **真实Ext4Inode::sync返回Ok，原始SB仍1013** → 正常卸载原始SB1012 → 关闭后只读fsck通过、独立读镜像字段1012，检查前后hash不变。原始读取通过实际设备接口，绕过C缓存。VFS superblock仅用最小持有者提供同一实际设备，真实inode方法/C挂载/设备flush没有替换；未执行用户FD/syscall分派，不称完整fsync端到端验收。
+
+这既不是新A池引入，也不是增加设备flush就能解决的缺口。cache_flush的窄语义有明确源码依据；但当前更高inode同步入口没有另行提交SB。需要在后端/FileState完整同步接线前明确挂载共享元数据提交及成功边界，属于该接线的阻塞；不能由一个总体计数字段就断言所有POSIX fsync行为失败，或擅自规定每次文件同步必须提交整个挂载的全部统计。本轮未改接口/写出责任，不重开已接受的空inode恢复出口。
+
+**首笔失败读与设备状态。** 固定同一1GiB根盘backing和相同挂载前流程，RV沿旧x0/bus0、x1/fresh32MiB/bus1、x2/root/bus3、NIC/bus2布局。单设备两驱动正常；旧三设备首笔读均指向sda0=x2、物理MMIO0x10004000、1GiB、sector2/512字节。读取前设备status=0，另外两盘status=15。原驱动同一请求一直未完成，30秒由宿主终止，不能写成它返回EAGAIN；池记录slot0 Submitted、slot1/recovery Free，avail1/used0/device-used0、submitted1/completed0，EAGAIN唯一命中sync-poll-budget-exhausted。普通剩余描述符3..5、恢复6..8仍空闲，首请求已取得0..2；不存在这笔请求因容量不够而被拒绝。
+
+根因位于已有设备发现代码：os/src/devices/manager.rs:113附近第二轮为找网卡重新构造每个MmioTransport；遇Block执行continue，临时对象析构。vendor/virtio-drivers/src/transport/mmio.rs:554的Drop会set_status(empty)，把已有驱动正在持有的同一设备重置。DTB扫描顺序中bus3块设备先于bus2网卡，找到网卡后break，所以bus1/0未被这轮扫描重置。QEMU trace确实记录该块设备data_plane_start后、首读前data_plane_stop，实际寄存器0与代码副作用相符；队列未产生pop/read/complete。无网卡的早期诊断配置会遍历并重置更多设备，不作为正式同配置对照；网卡/第三盘交换顺序的预备对照首读均正常，只作为拓扑依赖旁证。
+
+实际错误由诊断调用者看到；正常Disk::read把底层errno变成-1，C bread再映射EIO，VFS挂载调用处没有重试（旧真实回收启动实验已观察C EIO及panic）。最终诊断按要求停首失败读，没有为复现额外跑完整用户态。池超时后保留pending/取消标记，未假归还DMA；另一个空槽不是重置设备的修复。LA64对应PCI单/三设备首读和根盘C挂载通过，不能把RV MMIO状态寄存器规则套到PCI BAR；最终状态采样仅编译在RV。结论限这些实测配置，未宣称全部启动配置可靠。
+
+**影响与停止点。** 元数据提交分工影响完整后端同步；MMIO重复所有权影响对应初始化拓扑及扩大设备接线。二者都不阻塞独立无盘G-B1（已经通过）。本批仅定位，未扩池、修改通用驱动/HAL、修复发现流程或接FileState；原预算/检查日期不变，下一修复范围见04待讨论反馈。
+
+### G-B1：双架构真实用户态单页重保护（11/06）
+
+**G-B1单页硬件子验证PASS；正式G-B1未闭合，G-B2/3仍NOT_RUN。** 独立原型`tests/prototypes/s4_gb1/kernel_probe.rs`与`automation/check_stage4_gb1.py`未安装后端/驱动原型，不初始化设备或文件系统，QEMU没有磁盘。私有make test（宿主原3项及双架构构建）通过；RV64/LA64单核各运行一轮程序，每轮内部6次读→写→重保护。证据`tests/results/20261106T130425.778881Z-s4-gb1/{result,gate-results}.json`，机读gb1_single_page；formal_boundary明确原01合同要求的共同页通知/快照接线尚未执行，故正式gate为UNKNOWN，不使用初步gate-results绑定计PASS。
+
+原型通过现有HAL的TrapContext/restore进入真实U态，独立用户页表共享必要内核映射；代码页与数据页分开。每次先用户读取同一数据页并ecall返回，再执行不同字节的store。设置PTE W=false，LA同时清D，经真实TLB全刷；实际store触发StorePageFault，断言此前物理内容不变且W仍为0，先增加软件通知序号，再设W/D并刷TLB放行同一指令。用户store完成后ecall返回，撤W/TLB后复制物理页，验证6个不同字节32/51/70/89/108/127，再进入下一轮。每轮保留arm→notice→grant→snapshot-complete四事件，权限/通知/内容断言均通过。
+
+不重保护的对照实际写入成功但软件通知为0；LA一次PME由现有HAL内部处理为Processed，显示保留W仅清D会绕过软件观察。RV原set_dirty(false)仍为空操作，运行arm记录D=1，清W仍能强制真实通知；本路线不依赖精确清D。未改生产HAL，隔离通知由验证根接收，尚未接FileState/fault等待协议。
+
+这里的“同步”边界由夹具直接撤权、复制和确认，不是生产fsync或真实文件I/O；数据页代表待跟踪文件页，但未映射实际文件。只证明单页的硬件重新观察/通知先于授权能力，不证明别名覆盖、多进程/取消、并发复制稳定性或完整同步正确性。它不依赖超级块flush/三设备启动排查，两项问题不能据此阻塞已过的G-B1。后续改动失效时须重验该绑定，不能凭已有PASS放行完整整合。
 
 ## 10/29 已确认路线与研究边界
 

@@ -14,18 +14,18 @@
   "backend_regression": "PARTIAL_HOST_ONLY",
   "gates": {
     "riscv64": {
-      "G-B1": "NOT_RUN",
+      "G-B1": "UNKNOWN",
       "G-B2": "NOT_RUN",
       "G-B3": "NOT_RUN"
     },
     "loongarch64": {
-      "G-B1": "NOT_RUN",
+      "G-B1": "UNKNOWN",
       "G-B2": "NOT_RUN",
       "G-B3": "NOT_RUN"
     }
   },
   "production_bug": "UNCHANGED",
-  "kernel_runtime": "PRIVATE_A_COMPLETE_REQUEST_IO_PASS_REAL_METADATA_RECOVERY_NOT_RUN",
+  "kernel_runtime": "PRIVATE_EMPTY_INODE_RECOVERY_PASS_AND_GB1_SINGLE_PAGE_PASS_NO_FULL_INTEGRATION",
   "committed": false,
   "checks": [
     {
@@ -67,13 +67,13 @@
   },
   "not_run": [
     "production kernel regression (unchanged; private executor export make test passed)",
-    "HAL/VM prototype runtime",
-    "G-B1/G-B2/G-B3",
+    "integrated HAL/VM runtime and GB1 common-page notification/snapshot adapter (hardware single-page subcheck PASS)",
+    "G-B2/G-B3",
     "performance",
-    "joint C/Rust backend runtime regression",
-    "general nonempty/indirect/extent/xattr recovery"
+    "general nonempty/indirect/extent/xattr recovery",
+    "full backend C/Rust/FileState/VFS integration and userspace runtime"
   ],
-  "current_task": "S4-02-A-device-prototype-evidence-checkpoint-before-C-barrier-real-reclaim",
+  "current_task": "S4-02-diagnoses-complete-G-B1-hardware-subcheck-PASS-formal-gate-open-await-scope",
   "runtime_foundation": {
     "state": "IMPLEMENTED_AND_HOST_TESTED_CROSS_COMPILED",
     "evidence": "tests/results/20261101T112651.237450Z-s4-runtime/result.json",
@@ -1514,11 +1514,9 @@
     "final_verification": "tests/results/20261104T030215.683750Z-s4-executor/final-verification.json"
   },
   "collaboration_opportunity": {
-    "status": "SUGGESTED_NOT_STARTED",
-    "scope": "independent G-B1 RV64/LA64 write re-observation prototype under existing contract; separate private checkout and raw evidence",
-    "main_line": "device error/flush and FileState actual backend integration",
-    "why_now": "hardware gate can progress without waiting for complete ext4 reclaim; avoids shared source edits",
-    "agents_spawned": false
+    "state": "G-B1_INDEPENDENT_PROBE_COMPLETED_SINGLE_AGENT",
+    "date": "2026-11-06",
+    "note": "GB1 used a diskless private kernel and did not depend on backend diagnosis. No subagents started; GB2/3 next-batch scope not automatically opened."
   },
   "device_io_audit": {
     "status": "PASS_LIMITED_AUDIT_RESOURCE_ADMISSION_BLOCKED",
@@ -1761,12 +1759,13 @@
     ],
     "budget_or_dates_extended": false,
     "production_unchanged": true,
-    "next_wiring_authorized": false,
+    "next_wiring_authorized": true,
     "prior_pass": {
       "evidence": "tests/results/20261106T021506.994044Z-s4-device-pool/result.json",
       "scope": "42 windows before adding same-recovery-ticket repeated error test; retained unchanged"
     },
-    "final_verification": "tests/results/20261106T022301.827521Z-s4-device-pool/final-verification.json"
+    "final_verification": "tests/results/20261106T022301.827521Z-s4-device-pool/final-verification.json",
+    "later_wiring": "2026-11-06 explicitly authorized bounded empty-inode batch; separate kernel_empty_reclaim proof, not an expanded device-only claim"
   },
   "dashboard_context": {
     "stage": {
@@ -1774,48 +1773,66 @@
       "name": "第四阶段：详细设计、隔离原型与条件整合",
       "status": "PARTIAL",
       "taskId": "S4-02",
-      "currentTask": "A设备原型证据已提交；C屏障与真实回收接线范围待确认",
+      "currentTask": "同步SB与RV MMIO重置定位完成；G-B1单页硬件子验证PASS，正式门槛未闭合，停待下一范围",
       "observedAt": "2026-11-06",
       "source": "docs/01-progress-and-plan.md"
     },
     "nextActions": [
       {
-        "id": "next-recovery-scope",
-        "action": "确认下一小批仅连接C屏障和空inode真实回收的范围",
-        "reason": "设备原型已过，真实元数据一致性尚未联合验证；本轮授权不自动延伸到接线",
+        "id": "next-sync-scope",
+        "action": "确认挂载级共享元数据提交接口及错误责任的最小修复范围",
+        "reason": "真实inode同步成功时SB计数仍旧，卸载才写出；不能把设备flush当内存元数据提交",
         "requiresDecision": true,
         "source": "docs/04-technical-decisions.md"
       },
       {
-        "id": "next-gb1",
-        "action": "按既定G-B1合同准备独立双架构写入重观察原型",
-        "reason": "三门槛仍全部未跑，G-B1可与后端线独立推进；尚未启动协作者",
-        "requiresDecision": false,
-        "source": "docs/03-architecture-and-research.md"
+        "id": "next-mmio-scope",
+        "action": "确认设备发现/transport唯一所有权的局部修复与1/3设备复测",
+        "reason": "原驱动同样失败，网卡扫描重置已初始化MMIO块设备；不应扩池或改通用HAL",
+        "requiresDecision": true,
+        "source": "docs/04-technical-decisions.md"
       },
       {
-        "id": "next-plan",
-        "action": "冻结目标syscall、应用工作流与正式评测资源的验收范围",
-        "reason": "总体工程估算可展示，但严格验收百分比和新交付日期仍缺完整分母",
+        "id": "next-b-gates",
+        "action": "安排G-B1共同页通知/快照接线及G-B2/3的下一批独立验证",
+        "reason": "单页硬件前提已证实，但不等于正式G-B1闭合；没有后端排查阻塞这些独立验证的具体证据",
         "requiresDecision": true,
-        "source": "docs/01-progress-and-plan.md"
+        "source": "docs/03-architecture-and-research.md"
       }
     ],
     "blockers": [
       {
-        "id": "recovery-wiring",
-        "problem": "真实内核C屏障/元数据回收尚未接线，且下一批范围待确认",
-        "scope": "回收一致性、会话最终释放与FileState后续整合",
-        "releaseCondition": "确认范围后，双架构连接真实回收并重跑原EIO反例，内容/位图/计数一致",
-        "status": "AWAITING_DECISION",
-        "source": "docs/04-technical-decisions.md",
+        "id": "metadata-commit-boundary",
+        "problem": "普通inode同步返回成功时内存SB更新尚未提交，卸载才写出",
+        "scope": "完整后端/FileState的共享元数据提交与成功语义；不阻塞GB1",
+        "releaseCondition": "确认接口分工并在对应修复后验证卸载前独立盘面及错误传播",
+        "status": "BLOCKED",
+        "observedAt": "2026-11-06",
+        "source": "docs/baseline/stage4-preparation.json"
+      },
+      {
+        "id": "mmio-double-owner-reset",
+        "problem": "RV旧三设备拓扑的网卡扫描临时transport重置已初始化块设备，原驱动和池均失败",
+        "scope": "RV MMIO发现/transport所有权及对应启动配置，不是普通槽不足；LA PCI未复现",
+        "releaseCondition": "确认局部修复后验证设备状态不被扫描重置和首读/挂载对照",
+        "status": "FAIL",
+        "observedAt": "2026-11-06",
+        "source": "docs/baseline/stage4-preparation.json"
+      },
+      {
+        "id": "full-backend-integration",
+        "problem": "空inode终止式自测已过，FileState/VFS及复杂布局等完整后端仍未联合验证",
+        "scope": "后端完整整合，非本批空inode出口",
+        "releaseCondition": "共同确定下一范围并取得对应实际运行/错误/生命周期证据",
+        "status": "NOT_RUN",
+        "source": "docs/baseline/stage4-preparation.json",
         "observedAt": "2026-11-06"
       },
       {
         "id": "b-gates",
-        "problem": "G-B1/G-B2/G-B3在两架构均未运行",
+        "problem": "G-B1硬件子验证PASS，共同页通知/快照接线尚未验，正式门槛未闭合；G-B2/3未跑",
         "scope": "受控B完整整合",
-        "releaseCondition": "三门槛各架构全部实际PASS",
+        "releaseCondition": "补G-B1共同页接线及G-B2/3分架构实际验收，再取得完整整合证据",
         "status": "NOT_RUN",
         "source": "docs/baseline/stage4-preparation.json",
         "observedAt": "2026-11-06"
@@ -1861,5 +1878,482 @@
       "scope": "受控B完整整合后的真实端到端回归；设备/回收局部原型不能替代"
     }
   },
-  "publicationNote": "顶层committed沿用S4-01准备时记录；本轮是否已发布以Git提交和远端回执为准，不用该历史字段覆盖。"
+  "publicationNote": "顶层committed沿用S4-01准备时记录；本轮是否已发布以Git提交和远端回执为准，不用该历史字段覆盖。",
+  "kernel_empty_reclaim": {
+    "date": "2026-11-06",
+    "timezone": "Asia/Shanghai",
+    "status": "PASS_BOUNDED_EMPTY_INODE_REAL_KERNEL_SAME_MOUNT_RECOVERY",
+    "evidence": "tests/results/20261106T120107.070643Z-s4-reclaim-kernel/result.json",
+    "acceptance_summary": "tests/results/20261106T120107.070643Z-s4-reclaim-kernel/acceptance-summary.json",
+    "final_verification": "tests/results/20261106T120107.070643Z-s4-reclaim-kernel/final-verification.json",
+    "base_head": "798ac3045cf8f91e9d1fe23e4a45a05e9bba90b8",
+    "runner": "python3 automation/check_stage4_reclaim_kernel.py",
+    "scope": "Single CPU RV64/LA64, two devices, independent 32MiB ext4, terminal kernel self-test before VFS/userspace initialization. No production integration.",
+    "runs": {
+      "riscv64-normal": {
+        "status": "PASS_EMPTY_INODE_KERNEL_SAME_MOUNT_RECOVERY",
+        "allocation_audit": {
+          "chain_heap": 0,
+          "chain_frames": 0,
+          "c_allocations": 0,
+          "device_heap": 0,
+          "device_frames": 0,
+          "reserved_requests": 65,
+          "barriers": 1,
+          "barrier_errors": 0,
+          "reserves": 1,
+          "retires": 1
+        },
+        "serial": "tests/results/20261106T120107.070643Z-s4-reclaim-kernel/riscv64-normal-serial.log",
+        "post_probe_user_shell": "NOT_RUN_TERMINAL_KERNEL_SELF_TEST",
+        "qemu_exit_code": 0,
+        "kernel_sha256": "a639bc185a48fa186f96b9d56239694699a7ae53b60e548175fe00d6de85c3f8",
+        "offline_fsck": "PASS_READ_ONLY_AFTER_NORMAL_UNMOUNT",
+        "fresh_process_content": "PASS_DEBUGFS_READ_ONLY_512_BYTES",
+        "closed_image_sha256": "087915b8494f246d77962c3d6369ca01ee4c16c09a82d395486e5dd96d01fafb"
+      },
+      "riscv64-bitmap-then-group-and-barrier": {
+        "status": "PASS_EMPTY_INODE_KERNEL_SAME_MOUNT_RECOVERY",
+        "allocation_audit": {
+          "chain_heap": 0,
+          "chain_frames": 0,
+          "c_allocations": 0,
+          "device_heap": 0,
+          "device_frames": 0,
+          "reserved_requests": 115,
+          "barriers": 2,
+          "barrier_errors": 1,
+          "reserves": 1,
+          "retires": 1
+        },
+        "serial": "tests/results/20261106T120107.070643Z-s4-reclaim-kernel/riscv64-bitmap-then-group-and-barrier-serial.log",
+        "post_probe_user_shell": "NOT_RUN_TERMINAL_KERNEL_SELF_TEST",
+        "qemu_exit_code": 0,
+        "kernel_sha256": "a639bc185a48fa186f96b9d56239694699a7ae53b60e548175fe00d6de85c3f8",
+        "offline_fsck": "PASS_READ_ONLY_AFTER_NORMAL_UNMOUNT",
+        "fresh_process_content": "PASS_DEBUGFS_READ_ONLY_512_BYTES",
+        "closed_image_sha256": "b40e6b0004ab6a72cbf946d73205412249c952ecbda462256060e2a5d93d60a7"
+      },
+      "riscv64-barrier-only": {
+        "status": "PASS_EMPTY_INODE_KERNEL_SAME_MOUNT_RECOVERY",
+        "allocation_audit": {
+          "chain_heap": 0,
+          "chain_frames": 0,
+          "c_allocations": 0,
+          "device_heap": 0,
+          "device_frames": 0,
+          "reserved_requests": 90,
+          "barriers": 2,
+          "barrier_errors": 1,
+          "reserves": 1,
+          "retires": 1
+        },
+        "serial": "tests/results/20261106T120107.070643Z-s4-reclaim-kernel/riscv64-barrier-only-serial.log",
+        "post_probe_user_shell": "NOT_RUN_TERMINAL_KERNEL_SELF_TEST",
+        "qemu_exit_code": 0,
+        "kernel_sha256": "a639bc185a48fa186f96b9d56239694699a7ae53b60e548175fe00d6de85c3f8",
+        "offline_fsck": "PASS_READ_ONLY_AFTER_NORMAL_UNMOUNT",
+        "fresh_process_content": "PASS_DEBUGFS_READ_ONLY_512_BYTES",
+        "closed_image_sha256": "364f8e72b13723ac3227c2acb5893ad89d68fa9c2ed263193263db8c6882157f"
+      },
+      "riscv64-no-flush": {
+        "status": "PASS_REJECTION_BEFORE_MUTATION_ONLY",
+        "allocation_audit": {
+          "chain_heap": 0,
+          "chain_frames": 0,
+          "c_allocations": 0,
+          "device_heap": 0,
+          "device_frames": 0,
+          "reserved_requests": 0,
+          "barriers": 0,
+          "barrier_errors": 0,
+          "reserves": 0,
+          "retires": 0
+        },
+        "serial": "tests/results/20261106T120107.070643Z-s4-reclaim-kernel/riscv64-no-flush-serial.log",
+        "post_probe_user_shell": "NOT_RUN_TERMINAL_KERNEL_SELF_TEST",
+        "qemu_exit_code": 0,
+        "kernel_sha256": "a639bc185a48fa186f96b9d56239694699a7ae53b60e548175fe00d6de85c3f8",
+        "offline_fsck": "PASS_READ_ONLY_AFTER_NORMAL_UNMOUNT",
+        "fresh_process_content": "PASS_DEBUGFS_READ_ONLY_512_BYTES",
+        "closed_image_sha256": "3e4ba5ade9c5ba2b614de60171a0e5601f486ebf7f874b57c8ea3863f8b66c9a"
+      },
+      "loongarch64-normal": {
+        "status": "PASS_EMPTY_INODE_KERNEL_SAME_MOUNT_RECOVERY",
+        "allocation_audit": {
+          "chain_heap": 0,
+          "chain_frames": 0,
+          "c_allocations": 0,
+          "device_heap": 0,
+          "device_frames": 0,
+          "reserved_requests": 65,
+          "barriers": 1,
+          "barrier_errors": 0,
+          "reserves": 1,
+          "retires": 1
+        },
+        "serial": "tests/results/20261106T120107.070643Z-s4-reclaim-kernel/loongarch64-normal-serial.log",
+        "post_probe_user_shell": "NOT_RUN_TERMINAL_KERNEL_SELF_TEST",
+        "qemu_exit_code": 0,
+        "kernel_sha256": "610f68b5e5d85483fb6b886dd391c076ef05fe913e1fe8b6cb6186dda67f7631",
+        "offline_fsck": "PASS_READ_ONLY_AFTER_NORMAL_UNMOUNT",
+        "fresh_process_content": "PASS_DEBUGFS_READ_ONLY_512_BYTES",
+        "closed_image_sha256": "4ebe2205af21205adf0254acb0c2d70181dfd2d262c329e31717e9e58c75e8b4"
+      },
+      "loongarch64-bitmap-then-group-and-barrier": {
+        "status": "PASS_EMPTY_INODE_KERNEL_SAME_MOUNT_RECOVERY",
+        "allocation_audit": {
+          "chain_heap": 0,
+          "chain_frames": 0,
+          "c_allocations": 0,
+          "device_heap": 0,
+          "device_frames": 0,
+          "reserved_requests": 115,
+          "barriers": 2,
+          "barrier_errors": 1,
+          "reserves": 1,
+          "retires": 1
+        },
+        "serial": "tests/results/20261106T120107.070643Z-s4-reclaim-kernel/loongarch64-bitmap-then-group-and-barrier-serial.log",
+        "post_probe_user_shell": "NOT_RUN_TERMINAL_KERNEL_SELF_TEST",
+        "qemu_exit_code": 0,
+        "kernel_sha256": "610f68b5e5d85483fb6b886dd391c076ef05fe913e1fe8b6cb6186dda67f7631",
+        "offline_fsck": "PASS_READ_ONLY_AFTER_NORMAL_UNMOUNT",
+        "fresh_process_content": "PASS_DEBUGFS_READ_ONLY_512_BYTES",
+        "closed_image_sha256": "4feb714a941c0201550c5ca820a83ed7a414da1048733431c43178e74608aa5c"
+      },
+      "loongarch64-barrier-only": {
+        "status": "PASS_EMPTY_INODE_KERNEL_SAME_MOUNT_RECOVERY",
+        "allocation_audit": {
+          "chain_heap": 0,
+          "chain_frames": 0,
+          "c_allocations": 0,
+          "device_heap": 0,
+          "device_frames": 0,
+          "reserved_requests": 90,
+          "barriers": 2,
+          "barrier_errors": 1,
+          "reserves": 1,
+          "retires": 1
+        },
+        "serial": "tests/results/20261106T120107.070643Z-s4-reclaim-kernel/loongarch64-barrier-only-serial.log",
+        "post_probe_user_shell": "NOT_RUN_TERMINAL_KERNEL_SELF_TEST",
+        "qemu_exit_code": 0,
+        "kernel_sha256": "610f68b5e5d85483fb6b886dd391c076ef05fe913e1fe8b6cb6186dda67f7631",
+        "offline_fsck": "PASS_READ_ONLY_AFTER_NORMAL_UNMOUNT",
+        "fresh_process_content": "PASS_DEBUGFS_READ_ONLY_512_BYTES",
+        "closed_image_sha256": "21e0b65b0b6c34324a629c1e97c2878ee05b495fef437d72b2ee236535170df2"
+      },
+      "loongarch64-no-flush": {
+        "status": "PASS_REJECTION_BEFORE_MUTATION_ONLY",
+        "allocation_audit": {
+          "chain_heap": 0,
+          "chain_frames": 0,
+          "c_allocations": 0,
+          "device_heap": 0,
+          "device_frames": 0,
+          "reserved_requests": 0,
+          "barriers": 0,
+          "barrier_errors": 0,
+          "reserves": 0,
+          "retires": 0
+        },
+        "serial": "tests/results/20261106T120107.070643Z-s4-reclaim-kernel/loongarch64-no-flush-serial.log",
+        "post_probe_user_shell": "NOT_RUN_TERMINAL_KERNEL_SELF_TEST",
+        "qemu_exit_code": 0,
+        "kernel_sha256": "610f68b5e5d85483fb6b886dd391c076ef05fe913e1fe8b6cb6186dda67f7631",
+        "offline_fsck": "PASS_READ_ONLY_AFTER_NORMAL_UNMOUNT",
+        "fresh_process_content": "PASS_DEBUGFS_READ_ONLY_512_BYTES",
+        "closed_image_sha256": "6054836069793366a799f084563ca9c9a16cf40fcb89b7f997a3d3c1d94dfd3c"
+      }
+    },
+    "request_windows": 540,
+    "c_destructive_chain_allocation": "ZERO_SEPARATELY_COUNTED_ONLY_FOR_TESTED_EMPTY_INODE_CHAIN",
+    "no_flush_scope": "EOPNOTSUPP 95 before destructive stage, exact raw bitmap/GDT/SB hashes unchanged, no recovery slot acquired. Offline check is after explicitly separate ordinary legacy fixture cleanup; no no-FLUSH recovery success claimed.",
+    "owner": "C mount and pinned session plus surviving kernel Box<Disk>; release/tick returns EIO to fixture and sticky mount error sequence. Not unlink, FileState or user-process cancellation.",
+    "known_findings": [
+      {
+        "evidence": "tests/results/20261106T113841.478327Z-s4-reclaim-kernel/result.json",
+        "finding": "Preparation ordinary cache flush left memory SB1012/disk SB1013 before reclaim; fixture explicitly writes existing SB before arming faults. General flush not fixed."
+      },
+      {
+        "evidence": "tests/results/20261106T115646.678118Z-s4-reclaim-kernel/result.json",
+        "finding": "Three-device experiment saw ordinary baseline read EAGAIN before/after C; root mount EIO. Generic driver/three-device startup not fixed or accepted; final two-device test ends before VFS."
+      }
+    ],
+    "not_run": [
+      "FileState/VFS/user-space integration",
+      "complex file layouts",
+      "user process cancellation",
+      "IRQ asynchronous C recovery",
+      "power loss/cross-boot recovery",
+      "G-B1",
+      "G-B2",
+      "G-B3"
+    ],
+    "prior_attempts": [
+      {
+        "evidence": "tests/results/20261106T113206.506006Z-s4-reclaim-kernel/result.json",
+        "status": "FAIL",
+        "reason": "native errno EBUSY missing; no runtime"
+      },
+      {
+        "evidence": "tests/results/20261106T113354.679236Z-s4-reclaim-kernel/result.json",
+        "status": "FAIL",
+        "reason": "generated config overrode errno flags; no runtime"
+      },
+      {
+        "evidence": "tests/results/20261106T113604.734077Z-s4-reclaim-kernel/result.json",
+        "status": "FAIL",
+        "reason": "FILE declaration dependency after disabling debug; no runtime"
+      },
+      {
+        "evidence": "tests/results/20261106T113841.478327Z-s4-reclaim-kernel/result.json",
+        "status": "FAIL",
+        "reason": "fixture preparation memory SB1012/raw SB1013 before reclaim; added explicit ordinary SB write before fault arming"
+      },
+      {
+        "evidence": "tests/results/20261106T114131.927226Z-s4-reclaim-kernel/result.json",
+        "status": "FAIL",
+        "reason": "RV normal C recovery PASS then shell lacked sdcard in early harness; final configuration is terminal test, no shell acceptance"
+      },
+      {
+        "evidence": "tests/results/20261106T114530.224232Z-s4-reclaim-kernel/result.json",
+        "status": "FAIL",
+        "reason": "three-device fixture C recovery passed, subsequent root mount failed EIO; not resolved"
+      },
+      {
+        "evidence": "tests/results/20261106T115314.614949Z-s4-reclaim-kernel/result.json",
+        "status": "FAIL",
+        "reason": "three-device diagnostic traced root superblock read EIO; not resolved"
+      },
+      {
+        "evidence": "tests/results/20261106T115646.678118Z-s4-reclaim-kernel/result.json",
+        "status": "FAIL",
+        "reason": "three-device ordinary baseline read EAGAIN before/after fixture; root mount EIO. Diagnostic prechecks initially held manager lock, later removed; no generic-driver claim"
+      }
+    ],
+    "production_unchanged": true,
+    "budget_or_dates_extended": false,
+    "stop_at_checkpoint": true,
+    "next_scope_authorized": false,
+    "sources_sha256": {
+      "automation/check_stage4_reclaim_kernel.py": "f126b24a2b742c34324f73e576bb7603b4a3f326cebbc771faf9a99ea698091e",
+      "tests/prototypes/s4_reclaim_kernel/apply_overlay.py": "b93a433bf03552a193ee482e95f3665c1b2a82eae0bc40a02989a1e73ba5dabc",
+      "tests/prototypes/s4_reclaim_kernel/bridge.inc": "e294ce2a1fd66b8167ed075a8fb22dff531af91ebb67d06c518a933d46f10a64",
+      "tests/prototypes/s4_reclaim_kernel/disk_methods.rs": "28d7e02d5d27d9802c8fc78099981c37b4c607cec916bc7ed22ed467a399a61e",
+      "tests/prototypes/s4_reclaim_kernel/kernel_probe.rs": "75b6d2846472ad846e3e013d79216639099d5a33d3614406e9a956f50da860d7"
+    },
+    "runner_post_run_cleanup": "description corrected and unused historical FFI helper removed after run; tested kernel payload hashes unchanged (see final-verification)"
+  },
+  "gb1_single_page": {
+    "status": "PASS_ISOLATED_REAL_USER_MODE_SINGLE_PAGE_BOTH_ARCHES",
+    "date": "2026-11-06",
+    "evidence": "tests/results/20261106T130425.778881Z-s4-gb1/result.json",
+    "runner": "python3 automation/check_stage4_gb1.py",
+    "rounds_per_architecture": 6,
+    "make_test": "PASS_PRIVATE_HOST3_AND_DUAL_ARCH_BUILDS",
+    "scope": "Single CPU, one user data page plus executable page, first read then store; actual trap/notice before W/D grant, TLB revoke, snapshot with distinct bytes. No ext4, aliases, IRQ/C recovery or FileState integration.",
+    "runs": {
+      "riscv64": {
+        "status": "PASS_G_B1_ISOLATED_SINGLE_PAGE",
+        "command": [
+          "/usr/bin/qemu-system-riscv64",
+          "-machine",
+          "virt",
+          "-m",
+          "1G",
+          "-smp",
+          "1",
+          "-nographic",
+          "-monitor",
+          "none",
+          "-no-reboot",
+          "-snapshot",
+          "-bios",
+          "/home/yihan/workspace/kernel-contest/ours/alphaos/tests/results/20261106T130425.778881Z-s4-gb1/sandbox/.cache/runtime/fw_dynamic.bin",
+          "-kernel",
+          "/home/yihan/workspace/kernel-contest/ours/alphaos/tests/results/20261106T130425.778881Z-s4-gb1/sandbox/kernel-rv"
+        ],
+        "events": [
+          "S4_GB1_EVENT round=1 event=arm writable=0 dirty=1 tlb_flushed=1",
+          "S4_GB1_EVENT round=1 event=notice seq=1 writable=0 content_unchanged=1 trap=StorePageFault(131072)",
+          "S4_GB1_EVENT round=1 event=grant notice_seq=1 writable=1 dirty=1",
+          "S4_GB1_EVENT round=1 event=snapshot-complete byte=32 writable=0 tlb_flushed=1",
+          "S4_GB1_EVENT round=2 event=arm writable=0 dirty=1 tlb_flushed=1",
+          "S4_GB1_EVENT round=2 event=notice seq=2 writable=0 content_unchanged=1 trap=StorePageFault(131072)",
+          "S4_GB1_EVENT round=2 event=grant notice_seq=2 writable=1 dirty=1",
+          "S4_GB1_EVENT round=2 event=snapshot-complete byte=51 writable=0 tlb_flushed=1",
+          "S4_GB1_EVENT round=3 event=arm writable=0 dirty=1 tlb_flushed=1",
+          "S4_GB1_EVENT round=3 event=notice seq=3 writable=0 content_unchanged=1 trap=StorePageFault(131072)",
+          "S4_GB1_EVENT round=3 event=grant notice_seq=3 writable=1 dirty=1",
+          "S4_GB1_EVENT round=3 event=snapshot-complete byte=70 writable=0 tlb_flushed=1",
+          "S4_GB1_EVENT round=4 event=arm writable=0 dirty=1 tlb_flushed=1",
+          "S4_GB1_EVENT round=4 event=notice seq=4 writable=0 content_unchanged=1 trap=StorePageFault(131072)",
+          "S4_GB1_EVENT round=4 event=grant notice_seq=4 writable=1 dirty=1",
+          "S4_GB1_EVENT round=4 event=snapshot-complete byte=89 writable=0 tlb_flushed=1",
+          "S4_GB1_EVENT round=5 event=arm writable=0 dirty=1 tlb_flushed=1",
+          "S4_GB1_EVENT round=5 event=notice seq=5 writable=0 content_unchanged=1 trap=StorePageFault(131072)",
+          "S4_GB1_EVENT round=5 event=grant notice_seq=5 writable=1 dirty=1",
+          "S4_GB1_EVENT round=5 event=snapshot-complete byte=108 writable=0 tlb_flushed=1",
+          "S4_GB1_EVENT round=6 event=arm writable=0 dirty=1 tlb_flushed=1",
+          "S4_GB1_EVENT round=6 event=notice seq=6 writable=0 content_unchanged=1 trap=StorePageFault(131072)",
+          "S4_GB1_EVENT round=6 event=grant notice_seq=6 writable=1 dirty=1",
+          "S4_GB1_EVENT round=6 event=snapshot-complete byte=127 writable=0 tlb_flushed=1"
+        ],
+        "control": [
+          "S4_GB1_CONTROL no_reprotect=1 software_notice=0 actual_user_store=1 hal_processed=0"
+        ],
+        "marker": "S4_GB1_PASS rounds=6 notices=6 actual_user_read_first=1 real_traps=1 notice_before_grant=1 single_page=1 filesystem_dependency=0",
+        "code": 0,
+        "kernel_sha256": "6c64b863f410722b6ecc7a98b40f30817517a7ff9610e4073091ae277ee47901"
+      },
+      "loongarch64": {
+        "status": "PASS_G_B1_ISOLATED_SINGLE_PAGE",
+        "command": [
+          "/usr/bin/qemu-system-loongarch64",
+          "-machine",
+          "virt",
+          "-m",
+          "1G",
+          "-smp",
+          "1",
+          "-nographic",
+          "-monitor",
+          "none",
+          "-no-reboot",
+          "-snapshot",
+          "-kernel",
+          "/home/yihan/workspace/kernel-contest/ours/alphaos/tests/results/20261106T130425.778881Z-s4-gb1/sandbox/kernel-la"
+        ],
+        "events": [
+          "S4_GB1_EVENT round=1 event=arm writable=0 dirty=0 tlb_flushed=1",
+          "S4_GB1_EVENT round=1 event=notice seq=1 writable=0 content_unchanged=1 trap=StorePageFault(131072)",
+          "S4_GB1_EVENT round=1 event=grant notice_seq=1 writable=1 dirty=1",
+          "S4_GB1_EVENT round=1 event=snapshot-complete byte=32 writable=0 tlb_flushed=1",
+          "S4_GB1_EVENT round=2 event=arm writable=0 dirty=0 tlb_flushed=1",
+          "S4_GB1_EVENT round=2 event=notice seq=2 writable=0 content_unchanged=1 trap=StorePageFault(131072)",
+          "S4_GB1_EVENT round=2 event=grant notice_seq=2 writable=1 dirty=1",
+          "S4_GB1_EVENT round=2 event=snapshot-complete byte=51 writable=0 tlb_flushed=1",
+          "S4_GB1_EVENT round=3 event=arm writable=0 dirty=0 tlb_flushed=1",
+          "S4_GB1_EVENT round=3 event=notice seq=3 writable=0 content_unchanged=1 trap=StorePageFault(131072)",
+          "S4_GB1_EVENT round=3 event=grant notice_seq=3 writable=1 dirty=1",
+          "S4_GB1_EVENT round=3 event=snapshot-complete byte=70 writable=0 tlb_flushed=1",
+          "S4_GB1_EVENT round=4 event=arm writable=0 dirty=0 tlb_flushed=1",
+          "S4_GB1_EVENT round=4 event=notice seq=4 writable=0 content_unchanged=1 trap=StorePageFault(131072)",
+          "S4_GB1_EVENT round=4 event=grant notice_seq=4 writable=1 dirty=1",
+          "S4_GB1_EVENT round=4 event=snapshot-complete byte=89 writable=0 tlb_flushed=1",
+          "S4_GB1_EVENT round=5 event=arm writable=0 dirty=0 tlb_flushed=1",
+          "S4_GB1_EVENT round=5 event=notice seq=5 writable=0 content_unchanged=1 trap=StorePageFault(131072)",
+          "S4_GB1_EVENT round=5 event=grant notice_seq=5 writable=1 dirty=1",
+          "S4_GB1_EVENT round=5 event=snapshot-complete byte=108 writable=0 tlb_flushed=1",
+          "S4_GB1_EVENT round=6 event=arm writable=0 dirty=0 tlb_flushed=1",
+          "S4_GB1_EVENT round=6 event=notice seq=6 writable=0 content_unchanged=1 trap=StorePageFault(131072)",
+          "S4_GB1_EVENT round=6 event=grant notice_seq=6 writable=1 dirty=1",
+          "S4_GB1_EVENT round=6 event=snapshot-complete byte=127 writable=0 tlb_flushed=1"
+        ],
+        "control": [
+          "S4_GB1_CONTROL no_reprotect=1 software_notice=0 actual_user_store=1 hal_processed=1"
+        ],
+        "marker": "S4_GB1_PASS rounds=6 notices=6 actual_user_read_first=1 real_traps=1 notice_before_grant=1 single_page=1 filesystem_dependency=0",
+        "code": 0,
+        "kernel_sha256": "d619a9ea9ddd9b320f273b40e803e7f8c6983e1743b8e975db4d1f51d42f380b"
+      }
+    },
+    "negative_control": "W retained; user write succeeds without software notice; LA HAL handles PME internally, RV hardware writes directly.",
+    "rv_dirty_clear_boundary": "Existing RV set_dirty(false) remains no-op; gate depends on clearing W, not reliable D sampling.",
+    "production_unchanged": true,
+    "source_sha256": {
+      "automation/check_stage4_gb1.py": "8bd067b8ab77e34d9158a6d0442384728739d853b21bbee77cebec2837b6c09f",
+      "tests/prototypes/s4_gb1/kernel_probe.rs": "59bfc678e8c99e3a308ac568a5c889f18765f0a03dd9527d27b468661de9fbc9"
+    },
+    "G-B2": "NOT_RUN",
+    "G-B3": "NOT_RUN",
+    "formal_gate_status": "UNKNOWN",
+    "formal_gate_missing": "Common page notification/snapshot adapter is not exercised (01 independent-line contract). Hardware subcheck PASS does not close formal G-B1. No complete FileState integration authorized.",
+    "preliminary_binding_note": "Local gate-results.json was a preliminary single-page binding; not used as formal gate evidence. Current boundary is formal-gate-boundary.json.",
+    "formal_boundary": "tests/results/20261106T130425.778881Z-s4-gb1/formal-gate-boundary.json"
+  },
+  "sync_startup_diagnosis": {
+    "status": "DIAGNOSIS_COMPLETE_DEFECTS_NOT_FIXED",
+    "date": "2026-11-06",
+    "base_head": "798ac3045cf8f91e9d1fe23e4a45a05e9bba90b8",
+    "evidence": "tests/results/20261106T132449.126998Z-s4-diagnostics/result.json",
+    "matrix_runs": 12,
+    "ordinary_sync": {
+      "status": "REPRODUCED_BOTH_ARCHES_BOTH_DRIVERS",
+      "before_create": 1013,
+      "after_create": {
+        "memory_sb": 1012,
+        "raw_bitmap_free": 1012,
+        "raw_group": 1012,
+        "raw_sb": 1013
+      },
+      "actual_ext4_inode_sync_result": "Ok(())",
+      "after_inode_sync_raw_sb": 1013,
+      "after_normal_umount_raw_sb": 1012,
+      "closed_images_readonly_fsck": "PASS_ALL_FOUR_SYNC_CASES",
+      "actual_entry": "Ext4Inode::sync called with real C mount/device and a minimal VFS superblock holder, empty pagecache; actual sys_fsync FD dispatch not executed. sys_fsync delegates to same method (source trace).",
+      "responsibility": "C cache_flush writes cached blocks; device flush submits queued writes; explicit memory SB serialization is in ext4_fs_fini on umount. Neither ordinary C session flush nor current inode-sync chain adds this SB commit.",
+      "blocks": "Freezes shared-metadata commit/success semantics before complete backend/FileState sync wiring; does not block independent GB1. No assertion that every fsync must commit every mount-wide statistic or that all fsync behavior fails."
+    },
+    "first_read": {
+      "status": "BASELINE_MMIO_DEVICE_RESET_CONFIRMED_NOT_POOL_EXHAUSTION",
+      "scope": "RV64 old topology: x0 root bus0, x1 fresh32MiB bus1, x2 root bus3, NIC bus2. First failing read sda0 (x2), physical0x10004000, 1GiB, sector2/512B. LA64 PCI comparison passes.",
+      "original_driver": "same first read never completes, no errno returned; externally stopped at30s",
+      "pool_driver": "request admitted and published, slot0 Submitted, slot1/recovery Free; avail1/used0/device-used0, submitted1/completed0. EAGAIN at sync polling budget, then pending slot marked cancelled, not recycled",
+      "descriptor_capacity": "slot0 uses0..2; ordinary3..5 and recovery6..8 remain reserved/free. Not buffer/descriptor exhaustion.",
+      "device_status_before_read": 0,
+      "one_device_status": 15,
+      "mechanism": "DeviceManager second MMIO scan constructs an owned MmioTransport for initialized Block, skips via continue; Drop resets device status. In DTB order bus3 Block is visited before bus2 NIC; scan stops at NIC, bus1/0 blocks survive. QEMU dataplane stop precedes first read.",
+      "caller": "Diagnostic gets EAGAIN directly; ordinary Disk read erases errno to -1 and C bread maps error to EIO; VFS mount has no retry. Historical full-reclaim experiment observed that C EIO/root mount panic. Do not claim new matrix executes that full userspace path.",
+      "blocks": "Affected RV64 MMIO topology and safe expansion of driver wiring; not evidence to enlarge pool or generic HAL, not a GB1 dependency."
+    },
+    "G-B1": "HARDWARE_SINGLE_PAGE_SUBCHECK_PASS_FORMAL_GATE_UNKNOWN",
+    "production_unchanged": true,
+    "repair_applied": false,
+    "scope_or_dates_extended": false,
+    "checkpoint": "STOP_REPAIR_AND_NEXT_WIRING_REQUIRE_NEW_SCOPE",
+    "prior_attempts": [
+      {
+        "path": "tests/results/20261106T130252.546369Z-s4-diagnostics/result.json",
+        "status": "FAIL",
+        "note": "Wrong enum variant FILE; compile failed, no runtime."
+      },
+      {
+        "path": "tests/results/20261106T130443.987623Z-s4-diagnostics/result.json",
+        "status": "FAIL",
+        "note": "Preliminary harness omitted NIC; MMIO scan reset all encountered initialized blocks, first read timed out. Not the required same-topology comparison."
+      },
+      {
+        "path": "tests/results/20261106T130817.138916Z-s4-diagnostics/result.json",
+        "status": "PASS_DIAGNOSIS_COMPLETE",
+        "note": "Pilot placed fresh disk/NIC in different order and mounted first enumerated disk; first reads all passed. Topology-dependence evidence, not final root-mount matrix."
+      },
+      {
+        "path": "tests/results/20261106T131247.775005Z-s4-diagnostics/result.json",
+        "status": "FAIL",
+        "note": "Missing bitmap header after adding independent bitmap counts; native compile failed."
+      },
+      {
+        "path": "tests/results/20261106T131413.236881Z-s4-diagnostics/result.json",
+        "status": "PASS_DIAGNOSIS_COMPLETE",
+        "note": "Correct topology and raw bitmap/SB comparison; complete diagnosis, before direct device-status observation."
+      },
+      {
+        "path": "tests/results/20261106T131834.465750Z-s4-diagnostics/result.json",
+        "status": "PASS_DIAGNOSIS_COMPLETE",
+        "note": "RV direct status confirmed reset. Preliminary PCI BAR+0x70 sample is not a valid PCI device-status field and is discarded; final source limits that sample to RV. Read/mount observations retained."
+      }
+    ],
+    "final_verification": "tests/results/20261106T132449.126998Z-s4-diagnostics/final-verification.json",
+    "summary": "tests/results/20261106T132449.126998Z-s4-diagnostics/acceptance-summary.json",
+    "runner": "python3 automation/check_stage4_diagnostics.py",
+    "sources_sha256": {
+      "automation/check_stage4_diagnostics.py": "ef44280526769540b1475c693bae980b4425f3c6bc48504443515fe28bb98ab0",
+      "tests/prototypes/s4_diagnostics/probe.rs": "b14abb86c814afd4acb3399571fb47cd4aed923d05177159fc4fb8d4e4308085",
+      "tests/prototypes/s4_diagnostics/flush_bridge.inc": "21d283efd489126f5deae3a0d3c9912945a5bebcdc22260e15b41c3b7b7ccbb0",
+      "tests/prototypes/s4_diagnostics/apply_overlay.py": "476fff6c912bf326bab404a43661084a6695f3292c660a160532b59263f27dfb"
+    }
+  }
 }
