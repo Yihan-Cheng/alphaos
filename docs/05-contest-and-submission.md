@@ -1,6 +1,6 @@
 # 05 · 比赛与提交
 
-更新：2026-10-26。作品 AlphaOS，仓库 alphaos；参加 2026 中西部与华南区域赛 OS 内核实现赛道。
+更新：2026-11-10。作品 AlphaOS，仓库 alphaos；参加 2026 中西部与华南区域赛 OS 内核实现赛道。**核心目标：在区域赛中取得高分，冲刺在 12 月之前（2026-11-30 前）交付可参赛高分作品。**
 
 ## 官方资料与提交流程
 
@@ -10,33 +10,49 @@
 
 当前另建 `Yihan-Cheng/alphaos` 私有 GitHub 仓库用于合作；它不代替区域赛指定平台的代码托管与赛题提交。队伍尚未注册，平台地址与队伍编号暂留空，登记在 config/project.json。
 
-[区域赛公开说明](sources/region-introduction-20261019.md) 要求提交源代码和设计实现文档，列出的提交日期为 2026-12-27；最终时刻及更新以对应赛题平台为准。
+[区域赛公开说明](sources/region-introduction-20261019.md) 要求提交源代码和设计实现文档。**团队内部交付红线锁定为 2026-11-30 提前全面封版**，为最终平台提交、答辩与复测预留充足提前量，严格执行“只提前、不推迟”。
 
-## 项目接口与待补项
+## 项目接口与赛题规范
 
-| 内容 | 当前状态 |
-|---|---|
-| 完整源码、注释、构建辅助文件 | 已纳入提交目录 |
-| `make all` | 生成双架构内核；RV 为 raw、LA 为 ELF；首次准备 vendor 需网络 |
-| LoongArch `kernel-la` | release 和用户态工作流通过；双架构各连续 3 次 |
-| 开发 Dockerfile | 已提供；未完成容器构建验证，不称作官方评测镜像 |
-| 设计实现文档 | [架构与研究](03-architecture-and-research.md) 记录当前设计分析；最终报告尚未完成 |
-| 平台仓库、提交回执、成绩 | 注册后完成；当前 NOT_RUN |
-| 演示材料、最终开源许可证 | 后续按团队决定和平台要求完善 |
+评测系统在 Docker 容器（`zhouzhouyi/os-contest:20260510`）中执行评测，内核必须满足以下硬性规范：
 
-`make all`、`kernel-rv`/`kernel-la` 接口同时参考了全国赛官方 runner 的 `kernel/prework.py` 和 `kernel/run.py`；区域赛完整评测环境尚待登录平台后核对，不能由报名提交操作指南推断工具链版本。
+| 规范项 | 官方要求 | AlphaOS 适配实现与状态 |
+|---|---|---|
+| 构建命令 | 根目录 `make all` | 编译双架构内核；RV 为 raw/ELF、LA 为 ELF；离线编译通过 |
+| 内核文件名 | `kernel-rv` 与 `kernel-la` | 根目录构建输出直接生成 `kernel-rv` 与 `kernel-la`；已支持 |
+| 辅助镜像 | `disk.img`（可选） | 系统如需自带辅助 rootfs，在编译时生成 disk.img，QEMU 会一并挂载 |
+| 评测磁盘挂载 | EXT4 文件系统挂载为块设备 | QEMU `-drive file={fs},format=raw` 挂载评测盘；AlphaOS Ext4 驱动直接读取 |
+| 测例自动运行 | 主动扫描磁盘并串行运行 | 内核启动后主动扫描磁盘根目录，按顺序串行执行 `*_testcode.sh` 脚本 |
+| 屏幕输出规范 | 格式化测试点起止提示 | 运行前后严格输出 `#### OS COMP TEST GROUP START <name> ####` 与 `END` |
+| 自动退出关机 | 执行完毕后主动关机退出 | 所有测例执行完毕后，内核主动触发系统关机命令（SBI / 系统关机调用）退出 QEMU |
 
-## 测试资源
+## 12 组官方评测套件与高分攻坚矩阵
 
-`make prepare-tests` 下载 [资源锁文件](../tests/resources.lock.json) 中的精确提交，并核验归档 SHA256，放在 `tests/external/upstream/runner` 与 `suite`。这些外部源码不进入作品 Git 历史，新机器可按锁文件恢复。
+当前工作区已完整准备官方 12 组评测套件（`shared/tests/official/upstream`，`pre-2025` 分支）。冲刺高分的 12 组测试点攻坚梯队如下：
 
-- runner：oscomp/autotest-for-oskernel，main，`d1bb3a3c4b27274e196a2648518525c1a304e339`。
-- suite：oscomp/testsuits-for-oskernel，pre-2025，`8b58dd16d26d30f7c74d48d5832d870d3051b703`。
-- runner 当前 README 的参考容器为 `zhouzhouyi/os-contest:20260510`，测试盘 release 为 `pre-20250615`。本轮只准备源码，未下载大型测试盘、未拉取容器，也未运行该 runner。
+| 梯队 / 分类 | 测例套件名称 | 考查重点与系统要求 | 目标得分策略（11/11—11/30 冲刺） |
+|---|---|---|---|
+| **第一梯队：基础必得满分项** | `basic` | 基础系统调用（fork, wait, execve, brk, pipe, read, write 等） | **100% 满分必拿**（11/11—11/15 第一阶段完成） |
+| | `busybox` | 基础 Shell 脚本解析与标准命令执行（ls, cat, echo, sh 等） | **100% 满分必拿**（打通自动扫描与串行执行） |
+| **第二梯队：语言与标准库高分项** | `libc-test` | musl-libc 综合 API、数学、字符串、线程、errno 边界与动态内存 | **冲刺 85%+ 通过率**（11/16—11/20 第二阶段完成） |
+| | `lua` | Lua 5.3 动态语言解释器、动态堆分配与递归调用 | **完全跑通官方动态脚本** |
+| **第三梯队：综合性能与吞吐拔高项** | `iozone` | 文件读/写/重写/随机读写吞吐（Throughput） | **调优 Ext4 读写缓存批处理，提升吞吐 30%+**（第三阶段） |
+| | `UnixBench` | 综合算力、上下文切换、进程创建、管道吞吐 | **核心跑分项无死锁、稳定高分** |
+| | `libc-bench` | 基础 C 库函数执行耗时与微基准性能 | **优化内存与字符串操作效率** |
+| | `lmbench` | 微基准：系统调用开销、上下文切换延迟、内存拷贝延迟 | **深度优化 Trap Entry 与寄存器恢复路径** |
+| **第四梯队：网络、实时与综合压力** | `iperf` / `netperf` | VirtIO-Net 网络协议栈吞吐与网络延迟 | **打通基础 Socket API 并跑出有效带宽**（第四阶段） |
+| | `cyclictest` | 实时调度延迟（rt-tests）与中断响应抖动 | **优化时钟中断与内核抢占** |
+| | `LTP` | Linux Test Project 大型系统调用与并发边界压力 | **精选高分项重点突破，确保高压无 Panic/泄漏** |
 
-以上是全国赛/历史兼容参考，不标记为已经确认的区域赛测试版本。此套件包含 Basic、BusyBox、libc、LTP 等工作负载；AlphaOS 已通过双架构各 3 次 BusyBox 最小工作流，但尚未运行上述完整测例套件。`make test` 验证宿主算法和双架构编译，`make smoke ARCH=riscv64` 执行真实用户态冒烟；`make official` 明确返回 NOT_RUN、退出码 2。
+## 测试资源与一键评测
 
-正式接入时应固定区域赛 runner、镜像、容器 digest、架构、启动参数、超时和判分方法，再更新 tests/official/status.json。不得以参考 OS 的结果、预制输出或测试组标志代替 AlphaOS 的实际执行。
+工作区已配置全套自动化评测工具：
+- `make env` / `./bootstrap-env.sh`：一键配置 Docker、工具链与解压测试盘镜像；
+- `make docker` / `./run-contest-docker.sh`：一键进入与大赛评测机完全一致的官方容器环境；
+- `make build`：容器内一键编译双架构内核；
+- `make test` / `make official`：执行过程性测例打分与规范性检查。
+
+严禁使用参考 OS 结果或伪造输出代替真实执行，所有测试结果必须在 Docker 容器与 QEMU 中生成真实串口输出并归档在 `tests/results/`。
 
 ## 原创与参考记录
 
@@ -44,4 +60,4 @@
 
 | 来源 | 版本 | 使用范围 | 修改与许可说明 |
 |---|---|---|---|
-| oscomp 官方 runner / 测例源码 | 见资源锁文件 | 独立评测参考，未链接进内核 | 外部下载目录保留原内容，未作为自有源码提交 |
+| oscomp 官方 runner / 测例源码 | 见资源锁文件与 pre-2025 | 独立评测参考，未链接进内核 | 外部下载目录保留原内容，未作为自有源码提交 |

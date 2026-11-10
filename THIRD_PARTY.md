@@ -69,3 +69,5 @@ GNU 官方说明区分 GPLv2-only 与允许后续版本的情形：[许可兼容
 11/06空inode真实内核小批：s4_reclaim_kernel为新写的隔离组合覆盖、C夹具与Rust桥，复用前述lwext4固定会话/有界记录和块请求池。私有native配置固定16缓存/系统errno/lib-only，关闭debug后在ulibc补stdio声明；C分配宏只增测试追踪，设备与C生产源码均未改。原作者声明随导出保留，完整diff/源码manifest、QEMU blkdebug规则与原始失败见kernel_empty_reclaim证据；不改变现有许可审查状态。
 
 11/06定位与G-B1：s4_diagnostics的C原始计数观察、真实Inode同步夹具和只读寄存器/队列诊断，以及s4_gb1的双架构用户态单页程序/权限轨迹均为新写隔离验证代码；复用既有HAL切换、页表/TLB和lwext4接口。MMIO重置结论依据保留的原DeviceManager及锁定virtio-drivers Drop源码，没有修改vendor或生产发现流程。QEMU内建trace/blkdebug仅作测试，原始命令、配置、源码manifest/diff和失败尝试在sync_startup_diagnosis/gb1_single_page证据中；来源/许可待审项保持。
+
+11/10局部修复与真实用户态G-B1/B2/B3接线：s4_file_sync增加显式挂载元数据提交C函数alpha_mount_commit及Rust Superblock方法，修改DeviceManager为单次分类移交transport，增加支持5轮读写/别名的真实用户态程序user.c。私有修改仅应用于隔离测试副本，保留原作者及许可证头；完整差异与源码指纹在file_sync_repaired证据中；生产源码保持原样，现有wrapper许可核对缺口继续保留。

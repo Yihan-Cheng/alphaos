@@ -48,6 +48,9 @@ def apply(root,proto,patch):
 
 '''+s[b:];p.write_text(s)
  spec=importlib.util.spec_from_file_location('backend',proto.parent/'s4_backend/apply_overlay.py');m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);m.apply(root/'third_party/lwext4_rust/c/lwext4',proto.parent/'s4_backend',patch.with_name('backend.patch'))
+ edit('third_party/lwext4_rust/build.rs','-std=gnu99 -fPIC','-DCONFIG_USE_DEFAULT_CFG=1 -DCONFIG_HAVE_OWN_ERRNO=0 -DCONFIG_BLOCK_DEV_CACHE_SIZE=16 -DCONFIG_DEBUG_ASSERT=0 -DCONFIG_DEBUG_PRINTF=0 -std=gnu99 -fPIC')
+ edit('third_party/lwext4_rust/c/ulibc.c','#include <string.h>','#include <string.h>\n#include <stdio.h>')
+ edit('third_party/lwext4_rust/build.rs','.arg("-DCMAKE_BUILD_TYPE=Release")','.arg("-DLIB_ONLY=ON").arg("-DCMAKE_BUILD_TYPE=Release")')
  # Separate reusable writeout from unmount's state/cleanup transitions.
  edit('third_party/lwext4_rust/c/lwext4/src/ext4_fs.c','int ext4_fs_fini(struct ext4_fs *fs)','int alpha_fs_commit(struct ext4_fs *fs)\n{\n if (fs->read_only) return EOK;\n return ext4_sb_write(fs->bdev, &fs->sb);\n}\n\nint ext4_fs_fini(struct ext4_fs *fs)')
  edit('third_party/lwext4_rust/c/lwext4/src/ext4_fs.c','return ext4_sb_write(fs->bdev, &fs->sb);\n\n\treturn EOK;','return alpha_fs_commit(fs);\n\n\treturn EOK;')

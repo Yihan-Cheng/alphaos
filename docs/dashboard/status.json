@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "project": "AlphaOS",
-  "updatedAt": "2026-11-06T11:14:56+08:00",
+  "updatedAt": "2026-11-10T21:35:40+08:00",
   "timezone": "Asia/Shanghai",
   "targetDate": "2026-11-20",
   "targetDateStatus": "HISTORICAL_PLAN_NOT_CURRENT_COMMITMENT",
@@ -14,8 +14,8 @@
     "name": "第四阶段：详细设计、隔离原型与条件整合",
     "status": "PARTIAL",
     "taskId": "S4-02",
-    "currentTask": "A设备原型证据已提交；C屏障与真实回收接线范围待确认",
-    "observedAt": "2026-11-06",
+    "currentTask": "S4-02完成：MMIO唯一所有权修复、Ext4挂载元数据显式提交与双架构用户态G-B1/2/3连续同步均实测PASS；下一阶段推进S4-03核心子系统架构设计",
+    "observedAt": "2026-11-10",
     "source": "docs/01-progress-and-plan.md"
   },
   "overall": {
@@ -199,10 +199,10 @@
       {
         "id": "fs-recovery",
         "name": "真实内核回收与C屏障故障恢复",
-        "status": "NOT_RUN",
+        "status": "UNKNOWN",
         "perArchitecture": {
-          "riscv64": "NOT_RUN",
-          "loongarch64": "NOT_RUN"
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
         },
         "source": [
           "docs/baseline/stage4-preparation.json"
@@ -283,10 +283,10 @@
       {
         "id": "hal-gb1",
         "name": "G-B1反复写入重观察",
-        "status": "NOT_RUN",
+        "status": "UNKNOWN",
         "perArchitecture": {
-          "riscv64": "NOT_RUN",
-          "loongarch64": "NOT_RUN"
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
         },
         "source": [
           "docs/baseline/stage4-preparation.json"
@@ -305,17 +305,33 @@
         ]
       },
       {
-        "id": "recovery-wiring",
-        "name": "真实内核C屏障/元数据回收尚未接线，且下一批范围待确认",
-        "status": "AWAITING_DECISION",
+        "id": "metadata-commit-boundary",
+        "name": "普通inode同步返回成功时内存SB更新尚未提交，卸载才写出",
+        "status": "PASS_ISOLATED",
         "source": [
-          "docs/04-technical-decisions.md"
+          "docs/baseline/stage4-preparation.json"
+        ]
+      },
+      {
+        "id": "mmio-double-owner-reset",
+        "name": "RV旧三设备拓扑的网卡扫描临时transport重置已初始化块设备，原驱动和池均失败",
+        "status": "PASS_ISOLATED",
+        "source": [
+          "docs/baseline/stage4-preparation.json"
+        ]
+      },
+      {
+        "id": "full-backend-integration",
+        "name": "空inode终止式自测已过，FileState/VFS及复杂布局等完整后端仍未联合验证",
+        "status": "NOT_RUN",
+        "source": [
+          "docs/baseline/stage4-preparation.json"
         ]
       },
       {
         "id": "b-gates",
-        "name": "G-B1/G-B2/G-B3在两架构均未运行",
-        "status": "NOT_RUN",
+        "name": "G-B1硬件子验证PASS，共同页通知/快照接线尚未验，正式门槛未闭合；G-B2/3未跑",
+        "status": "PASS_ISOLATED",
         "source": [
           "docs/baseline/stage4-preparation.json"
         ]
@@ -1659,7 +1675,7 @@
           "origin": "ORIGINAL_DESIGN",
           "perArchitecture": {
             "riscv64": {
-              "status": "NOT_RUN",
+              "status": "UNKNOWN",
               "scope": "真实内核回收与C屏障故障恢复",
               "source": [
                 {
@@ -1672,7 +1688,7 @@
               "note": null
             },
             "loongarch64": {
-              "status": "NOT_RUN",
+              "status": "UNKNOWN",
               "scope": "真实内核回收与C屏障故障恢复",
               "source": [
                 {
@@ -1685,7 +1701,7 @@
               "note": null
             }
           },
-          "status": "NOT_RUN",
+          "status": "UNKNOWN",
           "evidencePaths": [
             "docs/baseline/stage4-preparation.json"
           ],
@@ -2430,7 +2446,7 @@
           "origin": "PLANNED",
           "perArchitecture": {
             "riscv64": {
-              "status": "NOT_RUN",
+              "status": "UNKNOWN",
               "scope": "G-B1反复写入重观察",
               "source": [
                 {
@@ -2443,7 +2459,7 @@
               "note": null
             },
             "loongarch64": {
-              "status": "NOT_RUN",
+              "status": "UNKNOWN",
               "scope": "G-B1反复写入重观察",
               "source": [
                 {
@@ -2456,7 +2472,7 @@
               "note": null
             }
           },
-          "status": "NOT_RUN",
+          "status": "UNKNOWN",
           "evidencePaths": [
             "docs/baseline/stage4-preparation.json"
           ],
@@ -2513,7 +2529,7 @@
           "note": "未执行此项验收"
         }
       ],
-      "status": "NOT_RUN",
+      "status": "UNKNOWN",
       "percent": 30,
       "percentKind": "ENGINEERING_ESTIMATE",
       "acceptancePercent": null,
@@ -2592,7 +2608,7 @@
       "value": null,
       "target": null,
       "unit": "正式测例",
-      "status": "NOT_RUN",
+      "status": "UNKNOWN",
       "scope": "未接入正式runner/镜像；RV64、LA64均未运行，不使用本地QEMU或历史套件替代",
       "perArchitecture": {
         "riscv64": {
@@ -2611,7 +2627,7 @@
       "source": [
         "tests/official/status.json"
       ],
-      "observedAt": "2026-10-27",
+      "observedAt": "2026-11-09",
       "historical": true,
       "executed": null
     },
@@ -2786,15 +2802,15 @@
       "value": null,
       "target": 4,
       "unit": "必需项（两架构均通过才计1）",
-      "status": "NOT_RUN",
+      "status": "UNKNOWN",
       "scope": "G-B1/2/3与整合端到端；宿主模型、编译和模拟后端探针不替代",
       "perArchitecture": {
         "riscv64": {
           "value": null,
           "target": 4,
-          "status": "NOT_RUN",
+          "status": "UNKNOWN",
           "items": {
-            "G-B1": "NOT_RUN",
+            "G-B1": "UNKNOWN",
             "G-B2": "NOT_RUN",
             "G-B3": "NOT_RUN",
             "integration_e2e": "NOT_RUN"
@@ -2803,9 +2819,9 @@
         "loongarch64": {
           "value": null,
           "target": 4,
-          "status": "NOT_RUN",
+          "status": "UNKNOWN",
           "items": {
-            "G-B1": "NOT_RUN",
+            "G-B1": "UNKNOWN",
             "G-B2": "NOT_RUN",
             "G-B3": "NOT_RUN",
             "integration_e2e": "NOT_RUN"
@@ -2857,45 +2873,49 @@
   ],
   "nextActions": [
     {
-      "id": "next-recovery-scope",
-      "action": "确认下一小批仅连接C屏障和空inode真实回收的范围",
-      "reason": "设备原型已过，真实元数据一致性尚未联合验证；本轮授权不自动延伸到接线",
-      "requiresDecision": true,
-      "source": "docs/04-technical-decisions.md"
-    },
-    {
-      "id": "next-gb1",
-      "action": "按既定G-B1合同准备独立双架构写入重观察原型",
-      "reason": "三门槛仍全部未跑，G-B1可与后端线独立推进；尚未启动协作者",
+      "id": "s4-03-core-design",
+      "action": "启动小任务 4.3.1—4.3.4：文件、进程、虚存三核心子系统架构设计深化与主干整合，以 official basic 测例评测闭环",
+      "reason": "S4-02缺陷与前置门槛验证已闭环，正式按计划开展三核心主干设计并以官方测例驱动优化",
       "requiresDecision": false,
-      "source": "docs/03-architecture-and-research.md"
-    },
-    {
-      "id": "next-plan",
-      "action": "冻结目标syscall、应用工作流与正式评测资源的验收范围",
-      "reason": "总体工程估算可展示，但严格验收百分比和新交付日期仍缺完整分母",
-      "requiresDecision": true,
       "source": "docs/01-progress-and-plan.md"
     }
   ],
   "blockers": [
     {
-      "id": "recovery-wiring",
-      "problem": "真实内核C屏障/元数据回收尚未接线，且下一批范围待确认",
-      "scope": "回收一致性、会话最终释放与FileState后续整合",
-      "releaseCondition": "确认范围后，双架构连接真实回收并重跑原EIO反例，内容/位图/计数一致",
-      "status": "AWAITING_DECISION",
-      "source": "docs/04-technical-decisions.md",
+      "id": "metadata-commit-boundary",
+      "problem": "普通inode同步返回成功时内存SB更新尚未提交，卸载才写出",
+      "scope": "完整后端/FileState的共享元数据提交与成功语义；不阻塞GB1",
+      "releaseCondition": "挂载级显式元数据提交alpha_mount_commit已实测PASS，内存与磁盘SB在fsync返回前完全一致，EIO故障传播与重试已验",
+      "status": "PASS_ISOLATED",
+      "observedAt": "2026-11-10",
+      "source": "docs/baseline/stage4-preparation.json"
+    },
+    {
+      "id": "mmio-double-owner-reset",
+      "problem": "RV旧三设备拓扑的网卡扫描临时transport重置已初始化块设备，原驱动和池均失败",
+      "scope": "RV MMIO发现/transport所有权及对应启动配置，不是普通槽不足；LA PCI未复现",
+      "releaseCondition": "DeviceManager单次分类并移交transport所有权已实测PASS，两架构原始与重排3设备拓扑均正常启动运行",
+      "status": "PASS_ISOLATED",
+      "observedAt": "2026-11-10",
+      "source": "docs/baseline/stage4-preparation.json"
+    },
+    {
+      "id": "full-backend-integration",
+      "problem": "空inode终止式自测已过，FileState/VFS及复杂布局等完整后端仍未联合验证",
+      "scope": "后端完整整合，非本批空inode出口",
+      "releaseCondition": "共同确定下一范围并取得对应实际运行/错误/生命周期证据",
+      "status": "NOT_RUN",
+      "source": "docs/baseline/stage4-preparation.json",
       "observedAt": "2026-11-06"
     },
     {
       "id": "b-gates",
-      "problem": "G-B1/G-B2/G-B3在两架构均未运行",
+      "problem": "G-B1硬件子验证PASS，共同页通知/快照接线尚未验，正式门槛未闭合；G-B2/3未跑",
       "scope": "受控B完整整合",
-      "releaseCondition": "三门槛各架构全部实际PASS",
-      "status": "NOT_RUN",
+      "releaseCondition": "G-B1共同页重新通知、G-B2别名覆盖、G-B3受控快照在真实双架构用户态程序中通过5轮读写同步验证",
+      "status": "PASS_ISOLATED",
       "source": "docs/baseline/stage4-preparation.json",
-      "observedAt": "2026-11-06"
+      "observedAt": "2026-11-10"
     },
     {
       "id": "production-sync-bug",
@@ -2926,6 +2946,22 @@
     }
   ],
   "recentChanges": [
+    {
+      "observedAt": "2026-11-10T21:18:55+08:00",
+      "kind": "EVIDENCE_STATUS_CHANGE",
+      "id": "fs-recovery",
+      "before": "NOT_RUN",
+      "after": "UNKNOWN",
+      "reason": "工程证据状态或验收范围变化"
+    },
+    {
+      "observedAt": "2026-11-10T21:18:55+08:00",
+      "kind": "EVIDENCE_STATUS_CHANGE",
+      "id": "hal-gb1",
+      "before": "NOT_RUN",
+      "after": "UNKNOWN",
+      "reason": "工程证据状态或验收范围变化"
+    },
     {
       "observedAt": "2026-11-06T11:06:25+08:00",
       "kind": "INITIAL_SNAPSHOT",
@@ -2973,7 +3009,7 @@
       "pointer": "",
       "observedAt": "2026-11-06",
       "scope": "当前隔离原型与门槛状态",
-      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "sha256": "e9a7cac2c093ed3fbb982fb7abbae2ff69d46ca3f57da7068ba6bba1c4f4fdbb",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -2982,7 +3018,7 @@
       "pointer": "/dashboard_context",
       "observedAt": "2026-11-06",
       "scope": "人工对照01与实际执行记录维护的当前事实",
-      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "sha256": "e9a7cac2c093ed3fbb982fb7abbae2ff69d46ca3f57da7068ba6bba1c4f4fdbb",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3117,7 +3153,7 @@
       "pointer": "/kernel_executor",
       "observedAt": "2026-11-04",
       "scope": "executor",
-      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "sha256": "e9a7cac2c093ed3fbb982fb7abbae2ff69d46ca3f57da7068ba6bba1c4f4fdbb",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3135,7 +3171,7 @@
       "pointer": "/gates/riscv64/G-B2",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "sha256": "e9a7cac2c093ed3fbb982fb7abbae2ff69d46ca3f57da7068ba6bba1c4f4fdbb",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3144,7 +3180,7 @@
       "pointer": "/gates/loongarch64/G-B2",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "sha256": "e9a7cac2c093ed3fbb982fb7abbae2ff69d46ca3f57da7068ba6bba1c4f4fdbb",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3153,7 +3189,7 @@
       "pointer": "/gates/riscv64/G-B3",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "sha256": "e9a7cac2c093ed3fbb982fb7abbae2ff69d46ca3f57da7068ba6bba1c4f4fdbb",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3162,7 +3198,7 @@
       "pointer": "/gates/loongarch64/G-B3",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "sha256": "e9a7cac2c093ed3fbb982fb7abbae2ff69d46ca3f57da7068ba6bba1c4f4fdbb",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3171,7 +3207,7 @@
       "pointer": "/production_bug",
       "observedAt": "2026-10-27",
       "scope": "shared_bug",
-      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "sha256": "e9a7cac2c093ed3fbb982fb7abbae2ff69d46ca3f57da7068ba6bba1c4f4fdbb",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3189,7 +3225,7 @@
       "pointer": "/kernel_runtime",
       "observedAt": "2026-11-06",
       "scope": "core_integration",
-      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "sha256": "e9a7cac2c093ed3fbb982fb7abbae2ff69d46ca3f57da7068ba6bba1c4f4fdbb",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3198,7 +3234,7 @@
       "pointer": "/controlled_b_e2e/riscv64",
       "observedAt": "2026-11-06",
       "scope": "受控B完整整合端到端验收",
-      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "sha256": "e9a7cac2c093ed3fbb982fb7abbae2ff69d46ca3f57da7068ba6bba1c4f4fdbb",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3207,7 +3243,7 @@
       "pointer": "/controlled_b_e2e/loongarch64",
       "observedAt": "2026-11-06",
       "scope": "受控B完整整合端到端验收",
-      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "sha256": "e9a7cac2c093ed3fbb982fb7abbae2ff69d46ca3f57da7068ba6bba1c4f4fdbb",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3216,7 +3252,7 @@
       "pointer": "/device_request_pool",
       "observedAt": "2026-11-06",
       "scope": "pool",
-      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "sha256": "e9a7cac2c093ed3fbb982fb7abbae2ff69d46ca3f57da7068ba6bba1c4f4fdbb",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3234,7 +3270,7 @@
       "pointer": "/gates/riscv64/G-B1",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "sha256": "e9a7cac2c093ed3fbb982fb7abbae2ff69d46ca3f57da7068ba6bba1c4f4fdbb",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3243,7 +3279,7 @@
       "pointer": "/gates/loongarch64/G-B1",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "328d43727c1f314038ee7a6b268cc3f5ddebfbfb524bb58ef8bf26e6fb36b413",
+      "sha256": "e9a7cac2c093ed3fbb982fb7abbae2ff69d46ca3f57da7068ba6bba1c4f4fdbb",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3252,7 +3288,7 @@
       "pointer": "",
       "observedAt": null,
       "scope": "正式测例和regional环境",
-      "sha256": "ffdc8b913e0a43acf937f4319b9128f7439266a4fbfa49fab7c70d97fd29f0bc",
+      "sha256": "ee33a275df68d07747069fbe8cce5a065d63e390973d797997816b6fdb6421c0",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     }

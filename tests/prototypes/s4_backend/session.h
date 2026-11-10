@@ -3,6 +3,9 @@
 #define ALPHAOS_SESSION_PROTO_H
 #include "alpha_backend.h"
 #include <stdbool.h>
+#ifndef EBUSY
+#define EBUSY 16
+#endif
 struct ext4_fs;
 struct ext4_blockdev;
 struct alpha_reservation { uint64_t session, identity; bool valid; };

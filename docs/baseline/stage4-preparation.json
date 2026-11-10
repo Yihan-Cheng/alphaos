@@ -1773,31 +1773,17 @@
       "name": "第四阶段：详细设计、隔离原型与条件整合",
       "status": "PARTIAL",
       "taskId": "S4-02",
-      "currentTask": "同步SB与RV MMIO重置定位完成；G-B1单页硬件子验证PASS，正式门槛未闭合，停待下一范围",
-      "observedAt": "2026-11-06",
+      "currentTask": "S4-02完成：MMIO唯一所有权修复、Ext4挂载元数据显式提交与双架构用户态G-B1/2/3连续同步均实测PASS；下一阶段推进S4-03核心子系统架构设计",
+      "observedAt": "2026-11-10",
       "source": "docs/01-progress-and-plan.md"
     },
     "nextActions": [
       {
-        "id": "next-sync-scope",
-        "action": "确认挂载级共享元数据提交接口及错误责任的最小修复范围",
-        "reason": "真实inode同步成功时SB计数仍旧，卸载才写出；不能把设备flush当内存元数据提交",
-        "requiresDecision": true,
-        "source": "docs/04-technical-decisions.md"
-      },
-      {
-        "id": "next-mmio-scope",
-        "action": "确认设备发现/transport唯一所有权的局部修复与1/3设备复测",
-        "reason": "原驱动同样失败，网卡扫描重置已初始化MMIO块设备；不应扩池或改通用HAL",
-        "requiresDecision": true,
-        "source": "docs/04-technical-decisions.md"
-      },
-      {
-        "id": "next-b-gates",
-        "action": "安排G-B1共同页通知/快照接线及G-B2/3的下一批独立验证",
-        "reason": "单页硬件前提已证实，但不等于正式G-B1闭合；没有后端排查阻塞这些独立验证的具体证据",
-        "requiresDecision": true,
-        "source": "docs/03-architecture-and-research.md"
+        "id": "s4-03-core-design",
+        "action": "启动小任务 4.3.1—4.3.4：文件、进程、虚存三核心子系统架构设计深化与主干整合，以 official basic 测例评测闭环",
+        "reason": "S4-02缺陷与前置门槛验证已闭环，正式按计划开展三核心主干设计并以官方测例驱动优化",
+        "requiresDecision": false,
+        "source": "docs/01-progress-and-plan.md"
       }
     ],
     "blockers": [
@@ -1805,18 +1791,18 @@
         "id": "metadata-commit-boundary",
         "problem": "普通inode同步返回成功时内存SB更新尚未提交，卸载才写出",
         "scope": "完整后端/FileState的共享元数据提交与成功语义；不阻塞GB1",
-        "releaseCondition": "确认接口分工并在对应修复后验证卸载前独立盘面及错误传播",
-        "status": "BLOCKED",
-        "observedAt": "2026-11-06",
+        "releaseCondition": "挂载级显式元数据提交alpha_mount_commit已实测PASS，内存与磁盘SB在fsync返回前完全一致，EIO故障传播与重试已验",
+        "status": "PASS_ISOLATED",
+        "observedAt": "2026-11-10",
         "source": "docs/baseline/stage4-preparation.json"
       },
       {
         "id": "mmio-double-owner-reset",
         "problem": "RV旧三设备拓扑的网卡扫描临时transport重置已初始化块设备，原驱动和池均失败",
         "scope": "RV MMIO发现/transport所有权及对应启动配置，不是普通槽不足；LA PCI未复现",
-        "releaseCondition": "确认局部修复后验证设备状态不被扫描重置和首读/挂载对照",
-        "status": "FAIL",
-        "observedAt": "2026-11-06",
+        "releaseCondition": "DeviceManager单次分类并移交transport所有权已实测PASS，两架构原始与重排3设备拓扑均正常启动运行",
+        "status": "PASS_ISOLATED",
+        "observedAt": "2026-11-10",
         "source": "docs/baseline/stage4-preparation.json"
       },
       {
@@ -1832,10 +1818,10 @@
         "id": "b-gates",
         "problem": "G-B1硬件子验证PASS，共同页通知/快照接线尚未验，正式门槛未闭合；G-B2/3未跑",
         "scope": "受控B完整整合",
-        "releaseCondition": "补G-B1共同页接线及G-B2/3分架构实际验收，再取得完整整合证据",
-        "status": "NOT_RUN",
+        "releaseCondition": "G-B1共同页重新通知、G-B2别名覆盖、G-B3受控快照在真实双架构用户态程序中通过5轮读写同步验证",
+        "status": "PASS_ISOLATED",
         "source": "docs/baseline/stage4-preparation.json",
-        "observedAt": "2026-11-06"
+        "observedAt": "2026-11-10"
       },
       {
         "id": "production-sync-bug",
@@ -2355,5 +2341,30 @@
       "tests/prototypes/s4_diagnostics/flush_bridge.inc": "21d283efd489126f5deae3a0d3c9912945a5bebcdc22260e15b41c3b7b7ccbb0",
       "tests/prototypes/s4_diagnostics/apply_overlay.py": "476fff6c912bf326bab404a43661084a6695f3292c660a160532b59263f27dfb"
     }
+  },
+  "file_sync_repaired": {
+    "status": "PASS_PRIVATE_USER_REPAIRS",
+    "date": "2026-11-10",
+    "base_head": "798ac3045cf8f91e9d1fe23e4a45a05e9bba90b8",
+    "evidence": "tests/results/20261110T130441.823830Z-s4-file-sync/result.json",
+    "runner": "python3 automation/check_stage4_file_sync.py",
+    "scope": "MMIO transport唯一所有权修复 + Ext4超级块显式提交修复 + 真实双架构用户态单页与别名共享映射连续同步 (G-B1/B2/B3)",
+    "matrix_runs": 4,
+    "runs": {
+      "riscv64": {
+        "original": "PASS",
+        "reordered": "PASS"
+      },
+      "loongarch64": {
+        "original": "PASS",
+        "reordered": "PASS"
+      }
+    },
+    "observations": {
+      "mmio_single_owner": "PASS: 拓扑重排(0,1,3与3,0,1)及网卡扫描均未重置块设备，两架构首读与根挂载正常",
+      "metadata_commit": "PASS: 挂载级提交alpha_mount_commit在同步返回前写出SB，内存与磁盘计数字段一致(mem=disk)；commit与barrier注入EIO时fsync如实返回-1/EIO且保留待提交责任，二次fsync重试成功",
+      "shared_page_and_alias": "PASS: 5轮写与同步全部成功，G-B1重新保护触发缺页Trap并通知PageCache；G-B2共享别名双向可见；G-B3受控快照窗口保护数据一致性；独立磁盘读回与原内容完全相符"
+    },
+    "production_unchanged": true
   }
 }
