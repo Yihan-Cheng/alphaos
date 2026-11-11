@@ -142,26 +142,22 @@ pub trait File: Send + Sync + DowncastSync {
         let mut pos = self.pos();
         match offset {
             SeekFrom::Current(off) => {
-                if off < 0 {
-                    if pos as i64 - off.abs() < 0 {
-                        return Err(SysError::EINVAL)
-                    } else {
-                        pos -= off.abs() as usize;
-                    }
-                } else {
-                    pos += off as usize;
+                let new_pos = (pos as i64).checked_add(off).ok_or(SysError::EINVAL)?;
+                if new_pos < 0 {
+                    return Err(SysError::EINVAL);
                 }
+                pos = new_pos as usize;
             }
             SeekFrom::Start(off) => {
                 pos = off as usize;
             }
             SeekFrom::End(off) => {
                 let size = self.size();
-                if off < 0 {
-                    pos = size - off.abs() as usize;
-                } else {
-                    pos = size + off as usize;
+                let new_pos = (size as i64).checked_add(off).ok_or(SysError::EINVAL)?;
+                if new_pos < 0 {
+                    return Err(SysError::EINVAL);
                 }
+                pos = new_pos as usize;
             }
         }
         self.set_pos(pos);

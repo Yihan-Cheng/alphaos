@@ -21,6 +21,9 @@ pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
     let task = current_task().unwrap().clone();
     log::debug!("task {} trying to write fd {}", task.gettid(), fd);
     let file = task.with_fd_table(|table| table.get_file(fd))?;
+    if len == 0 {
+        return Ok(0);
+    }
     let user_buf = 
         UserSliceRaw::new(buf as *mut u8, len)
             .ensure_read(&mut task.get_vm_space().lock())
@@ -51,6 +54,9 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
     let task = current_task().unwrap().clone();
     // log::info!("task {} trying to read fd {} to buf {:#x} with len {:#x}", task.gettid(), fd, buf, len);
     let file = task.with_fd_table(|table| table.get_file(fd))?;
+    if len == 0 {
+        return Ok(0);
+    }
     let user_buf = 
         UserSliceRaw::new(buf as *mut u8, len)
             .ensure_write(&mut task.get_vm_space().lock())
@@ -125,7 +131,12 @@ pub fn sys_lseek(fd: usize, offset: isize, whence: usize) -> SysResult {
     let file = task.with_fd_table(|t| t.get_file(fd))?;
     let whence = Whence::from_repr(whence).ok_or(SysError::EINVAL)?;
     let ret = match whence {
-        Whence::SeekSet => file.seek(SeekFrom::Start(offset as u64))?,
+        Whence::SeekSet => {
+            if offset < 0 {
+                return Err(SysError::EINVAL);
+            }
+            file.seek(SeekFrom::Start(offset as u64))?
+        }
         Whence::SeekCur => file.seek(SeekFrom::Current(offset as i64))?,
         Whence::SeekEnd => file.seek(SeekFrom::End(offset as i64))?,
         _ => {
@@ -200,7 +211,7 @@ pub fn sys_dup3(old_fd: usize, new_fd: usize, flags: u32) -> SysResult {
 /// then pathname is interpreted relative to the current working directory of the calling process (like open(2)).
 /// If pathname is absolute, then dirfd is ignored.
 pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, _mode: u32) -> SysResult {
-    let open_flags = OpenFlags::from_bits(flags as i32).unwrap();
+    let open_flags = OpenFlags::from_bits_truncate(flags as i32);
     let at_flags = AtFlags::from_bits_truncate(flags as i32);
     let task = current_task().unwrap().clone();
     let path = user_path_to_string(
@@ -211,30 +222,19 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, _mode: u32) -> 
     // log::info!("task {} trying to open {}, oflags: {:?}, atflags: {:?}, dirfd {}", task.tid(), path, open_flags, at_flags, dirfd);
     let dentry = at_helper(task.clone(), dirfd, pathname, at_flags)?;
     if open_flags.contains(OpenFlags::O_CREAT) {
-        // log::warn!("[sys_openat]: O_CREAT met");
-        // the dir may not exist
-        if abs_path_to_name(&path).unwrap() != abs_path_to_name(&dentry.path()).unwrap() {
-            return Err(SysError::ENOENT);
-        }
-        // inode not exist, create it as a regular file
         if open_flags.contains(OpenFlags::O_EXCL) && dentry.state() != DentryState::NEGATIVE {
             return Err(SysError::EEXIST);
         }
-        let parent = dentry.parent().expect("[sys_openat]: can not open root as file!");
-        let name = abs_path_to_name(&path).unwrap();
-        let new_inode = parent.inode().unwrap().create(&name, InodeMode::FILE);
-        match new_inode {
-            Ok(inode) => {
-                dentry.set_inode(inode);
+        if dentry.state() == DentryState::NEGATIVE {
+            if abs_path_to_name(&path).unwrap() != abs_path_to_name(&dentry.path()).unwrap() {
+                return Err(SysError::ENOENT);
             }
-            Err(SysError::EEXIST) => {}
-            _ => {
-                panic!("should not reach here")
-            }
+            let parent = dentry.parent().ok_or(SysError::ENOENT)?;
+            let name = abs_path_to_name(&path).unwrap();
+            let new_inode = parent.inode().unwrap().create(&name, InodeMode::FILE)?;
+            dentry.set_inode(new_inode);
+            parent.add_child(dentry.clone());
         }
-        
-        // we shall not add child to parent until child is valid!
-        parent.add_child(dentry.clone());
     }
     if dentry.state() == DentryState::NEGATIVE {
         log::warn!("cannot open {}, not exist", path);
@@ -243,6 +243,9 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, _mode: u32) -> 
     let inode = dentry.inode().unwrap();
     if open_flags.contains(OpenFlags::O_DIRECTORY) && inode.inode_type() != InodeMode::DIR {
         return Err(SysError::ENOTDIR);
+    }
+    if open_flags.contains(OpenFlags::O_TRUNC) && inode.inode_type() == InodeMode::FILE {
+        let _ = inode.truncate(0);
     }
     let file = dentry.open(open_flags).unwrap();
     file.set_flags(open_flags);
@@ -386,14 +389,14 @@ pub fn sys_fstat(fd: usize, stat_buf: usize) -> SysResult {
     let _sum_guard = SumGuard::new();
     let task = current_task().unwrap().clone();
     let file = task.with_fd_table(|t| t.get_file(fd))?;
-    let stat = file.inode().unwrap().getattr();
+    let inode = file.inode()?;
+    let stat = inode.getattr();
     log::debug!("[sys_fstat]: fstat file {}, size {}", fd, stat.st_size);
-    let stat_ptr = stat_buf as *mut Kstat;
-    unsafe {
-        let _sum_guard = SumGuard::new();
-        *stat_ptr = stat;
-    }
-    return Ok(0);
+    let stat_ptr = UserPtrRaw::new(stat_buf as *const Kstat)
+        .ensure_write(&mut task.get_vm_space().lock())
+        .ok_or(SysError::EFAULT)?;
+    stat_ptr.write(stat);
+    Ok(0)
 }
 
 /// syscall statfs
@@ -610,12 +613,12 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     inode.clean_cached();
     drop(inode);
     // use parent inode to remove the inode in the fs
-    let name = abs_path_to_name(&path).unwrap();
+    let name = dentry.name();
     let parent = dentry.parent().unwrap();
-    parent.inode().unwrap().remove(&name, inode_mode).expect("remove failed");
+    parent.inode().unwrap().remove(&name, inode_mode)
+        .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
     parent.remove_child(&name);
 
-    //inode.unlink().expect("inode unlink failed");
     Ok(0)
 }
 
@@ -1670,13 +1673,16 @@ pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: 
             while rel_path.starts_with("../") {
                 info!("before resolve parent {}, rel_path {}", parent_dentry.path(), rel_path);
                 if cnt > 0 {
-                    parent_dentry = parent_dentry.parent().expect("failed no parent");
+                    if let Some(p) = parent_dentry.parent() {
+                        parent_dentry = p;
+                    }
                 }
                 rel_path = rel_path.trim_start_matches("..").to_string();
                 rel_path = rel_path.trim_start_matches("/").to_string();
                 cnt += 1;
                 if cnt >= 40 {
                     warn!("should not have so many ../, may occur some error");
+                    return Err(SysError::ELOOP);
                 }
                 info!("finish resolve parent {}, rel_path {}", parent_dentry.path(), rel_path);
             }
@@ -1693,7 +1699,7 @@ pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: 
             task.with_cwd(|d| d.clone())
         } else {
             let file = task.with_fd_table(|t| t.get_file(dirfd as usize))?;
-            file.dentry().unwrap()
+            file.dentry().ok_or(SysError::EBADF)?
         }
     };
 

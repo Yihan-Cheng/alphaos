@@ -1432,6 +1432,12 @@ int ext4_cache_flush(const char *path)
 
 	EXT4_MP_LOCK(mp);
 	ret = ext4_block_cache_flush(mp->fs.bdev);
+	if (ret == EOK && !mp->fs.read_only) {
+		ret = ext4_sb_write(mp->fs.bdev, &mp->fs.sb);
+		if (ret == EOK) {
+			ret = ext4_block_cache_flush(mp->fs.bdev);
+		}
+	}
 	EXT4_MP_UNLOCK(mp);
 	return ret;
 }

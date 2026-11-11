@@ -29,6 +29,8 @@ pub struct DeviceManager {
     pub irq_map: BTreeMap<IrqNo, Arc<dyn Device>>,
     /// net device meta
     pub net_meta: Option<DeviceMeta>,
+    net_transport: Option<MmioTransport>,
+    net_driver: Option<alloc::boxed::Box<VirtIoNetDevImpl>>,
 }
 
 impl DeviceManager {
@@ -41,6 +43,8 @@ impl DeviceManager {
             devices: BTreeMap::new(),
             irq_map: BTreeMap::new(),
             net_meta: None,
+            net_transport: None,
+            net_driver: None,
         }
     }
 
@@ -94,46 +98,39 @@ impl DeviceManager {
         }
         
         let mmio = MmioManager::scan_mmio_root(device_tree);
-        for deivce in mmio.enumerate_devices() {
-            if let Ok(mmio_transport) = deivce.transport() {
-
-                let dev = match mmio_transport.device_type() {
-                    virtio_drivers::transport::DeviceType::Block => {
-                        Arc::new(VirtIOMMIOBlock::new(deivce.clone(), mmio_transport))
-                    }
-                    _ => continue
-                };
-
-                if let Some(irq_no) = dev.irq_no() {
-                    self.irq_map.insert(irq_no, dev.clone());
-                }
-                self.devices.insert(dev.dev_id(), dev);
-            }
-        }
         for device in mmio.enumerate_devices() {
-            let mmio_ranges = &device.mmio_region;
-            if let Ok(mmio_transport) = device.transport() {
-                match mmio_transport.device_type() {
-                    virtio_drivers::transport::DeviceType::Network => {
-                        log::warn!("find a virtio-net device, use it");
+            if let Ok(transport) = device.transport() {
+                let kind = transport.device_type();
+                match kind {
+                    virtio_drivers::transport::DeviceType::Block => {
+                        let dev = Arc::new(VirtIOMMIOBlock::new(device.clone(), transport));
+                        if let Some(irq_no) = dev.irq_no() {
+                            self.irq_map.insert(irq_no, dev.clone());
+                        }
+                        self.devices.insert(dev.dev_id(), dev);
+                    }
+                    virtio_drivers::transport::DeviceType::Network if self.net_transport.is_none() => {
+                        let mmio_ranges = &device.mmio_region;
                         self.net_meta = Some(
                             DeviceMeta {
                                 dev_id: DevId {
                                     major: DeviceMajor::Net,
                                     minor: 0,
                                 },
-                                name: "virtio-blk".to_string(),
+                                name: "virtio-net".to_string(),
                                 need_mapping: false,
-                                mmio_ranges: vec!(mmio_ranges.clone()),
+                                mmio_ranges: vec![mmio_ranges.clone()],
                                 irq_no: None,
                                 dtype: crate::devices::DeviceType::Net,  
                             }
-                        )
+                        );
+                        self.net_transport = Some(transport);
                     }
-                    _ => continue,
-                }
-                if self.net_meta.is_some() {
-                    break;
+                    _ => {
+                        // Deliberately reset unmanaged device by dropping its sole transport;
+                        // never revisit an initialized device.
+                        drop(transport);
+                    }
                 }
             }
         }
@@ -264,24 +261,13 @@ impl DeviceManager {
         } 
     }
 
-    pub fn init_net(&self) {
-        if let Some(meta) = self.net_meta.as_ref() {
-            let addr_range = &meta.mmio_ranges[0];
-            let paddr = addr_range.start;
-            let vaddr = paddr | Constant::KERNEL_ADDR_SPACE.start;
-            let size = addr_range.clone().count();
-            let header = core::ptr::NonNull::new(vaddr as *mut VirtIOHeader).unwrap();
-            let transport = unsafe {
-                MmioTransport::new(header, size)
-            }.unwrap();
-            let _dev = VirtIoNetDevImpl::new(transport).unwrap();
-            log::warn!("use virtio-net device");
-            // init_network(_dev, true);
-            init_network(LoopbackDevice::new(),false);
-        }else  {
-            log::warn!("use loopback device");
-            init_network(LoopbackDevice::new(),false);
+    pub fn init_net(&mut self) {
+        if let Some(transport) = self.net_transport.take() {
+            if let Ok(dev) = VirtIoNetDevImpl::new(transport) {
+                self.net_driver = Some(dev);
+            }
         }
+        init_network(LoopbackDevice::new(), false);
     }
 
     // get the current irq context id based on hart id

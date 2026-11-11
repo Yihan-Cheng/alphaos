@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "project": "AlphaOS",
-  "updatedAt": "2026-11-10T21:35:40+08:00",
+  "updatedAt": "2026-11-11T09:08:57+08:00",
   "timezone": "Asia/Shanghai",
   "targetDate": "2026-11-20",
   "targetDateStatus": "HISTORICAL_PLAN_NOT_CURRENT_COMMITMENT",
@@ -40,6 +40,30 @@
     "acceptancePlanIncompleteReason": "正式runner/目标syscall与应用工作流/目标版本固定回归集合尚未完整冻结；严格验收百分比保持null。",
     "criticalOpenItems": [
       {
+        "id": "boot-qemu",
+        "name": "双架构QEMU单核用户态各3次启动",
+        "status": "UNKNOWN",
+        "perArchitecture": {
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
+        },
+        "source": [
+          "docs/baseline/closeout-results.json"
+        ]
+      },
+      {
+        "id": "boot-build",
+        "name": "固定源码独立构建（不含运行）",
+        "status": "UNKNOWN",
+        "perArchitecture": {
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
+        },
+        "source": [
+          "docs/baseline/closeout-results.json"
+        ]
+      },
+      {
         "id": "boot-release",
         "name": "目标版本与正式运行资源启动复验",
         "status": "NOT_RUN",
@@ -49,6 +73,30 @@
         },
         "source": [
           "docs/01-progress-and-plan.md"
+        ]
+      },
+      {
+        "id": "process-basic",
+        "name": "有限fork/wait及子进程退出",
+        "status": "UNKNOWN",
+        "perArchitecture": {
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
+        },
+        "source": [
+          "docs/baseline/stage3-capabilities-results.json"
+        ]
+      },
+      {
+        "id": "process-bounded-stress",
+        "name": "32次串行创建等待退出",
+        "status": "UNKNOWN",
+        "perArchitecture": {
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
+        },
+        "source": [
+          "docs/baseline/stage3-capabilities-results.json"
         ]
       },
       {
@@ -124,6 +172,18 @@
         ]
       },
       {
+        "id": "memory-anon",
+        "name": "有限匿名VM行为",
+        "status": "UNKNOWN",
+        "perArchitecture": {
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
+        },
+        "source": [
+          "docs/baseline/stage3-capabilities-results.json"
+        ]
+      },
+      {
         "id": "memory-aliases",
         "name": "G-B2全部共享别名登记",
         "status": "NOT_RUN",
@@ -160,6 +220,18 @@
         ]
       },
       {
+        "id": "traps-baseline",
+        "name": "有限用户态syscall与时钟行为",
+        "status": "UNKNOWN",
+        "perArchitecture": {
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
+        },
+        "source": [
+          "docs/baseline/stage3-capabilities-results.json"
+        ]
+      },
+      {
         "id": "traps-write-fault",
         "name": "文件写异常先通知后授权与锁外重试",
         "status": "NOT_RUN",
@@ -184,12 +256,24 @@
         ]
       },
       {
+        "id": "fs-basic",
+        "name": "普通文件读写/追加/删除的有限行为",
+        "status": "UNKNOWN",
+        "perArchitecture": {
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
+        },
+        "source": [
+          "docs/baseline/stage3-capabilities-results.json"
+        ]
+      },
+      {
         "id": "fs-shared-sync",
         "name": "共享映射先读后写的同步正确性",
-        "status": "FAIL",
+        "status": "UNKNOWN",
         "perArchitecture": {
-          "riscv64": "FAIL",
-          "loongarch64": "FAIL"
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
         },
         "source": [
           "docs/baseline/stage3-results.json",
@@ -245,6 +329,18 @@
         ]
       },
       {
+        "id": "io-basic",
+        "name": "既有VirtIO普通文件I/O有限行为",
+        "status": "UNKNOWN",
+        "perArchitecture": {
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
+        },
+        "source": [
+          "docs/baseline/stage3-capabilities-results.json"
+        ]
+      },
+      {
         "id": "io-barrier",
         "name": "C屏障和真实回收使用预留设备槽",
         "status": "NOT_RUN",
@@ -269,6 +365,30 @@
         ]
       },
       {
+        "id": "user-shell",
+        "name": "shell启动、命令与子shell返回",
+        "status": "UNKNOWN",
+        "perArchitecture": {
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
+        },
+        "source": [
+          "docs/baseline/stage3-capabilities-results.json"
+        ]
+      },
+      {
+        "id": "user-pipe",
+        "name": "父子进程管道与退出状态",
+        "status": "UNKNOWN",
+        "perArchitecture": {
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
+        },
+        "source": [
+          "docs/baseline/stage3-capabilities-results.json"
+        ]
+      },
+      {
         "id": "user-targets",
         "name": "目标应用工作流清单与验收",
         "status": "UNKNOWN",
@@ -278,6 +398,30 @@
         },
         "source": [
           "docs/01-progress-and-plan.md"
+        ]
+      },
+      {
+        "id": "hal-build",
+        "name": "双架构固定源码构建",
+        "status": "UNKNOWN",
+        "perArchitecture": {
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
+        },
+        "source": [
+          "docs/baseline/closeout-results.json"
+        ]
+      },
+      {
+        "id": "hal-boot",
+        "name": "双架构QEMU单核用户态启动",
+        "status": "UNKNOWN",
+        "perArchitecture": {
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
+        },
+        "source": [
+          "docs/baseline/closeout-results.json"
         ]
       },
       {
@@ -388,70 +532,39 @@
           "origin": "INHERITED_VALIDATED",
           "perArchitecture": {
             "riscv64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "双架构QEMU单核用户态各3次启动",
               "source": [
                 {
                   "path": "docs/baseline/closeout-results.json",
                   "pointer": "/boot_acceptance"
-                },
-                {
-                  "path": "tests/results/20261027T004556.965811Z-boot-accept/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T004629.873628Z-smoke-riscv64/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T004635.603984Z-smoke-riscv64/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T004641.392736Z-smoke-riscv64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             },
             "loongarch64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "双架构QEMU单核用户态各3次启动",
               "source": [
                 {
                   "path": "docs/baseline/closeout-results.json",
                   "pointer": "/boot_acceptance"
-                },
-                {
-                  "path": "tests/results/20261027T004556.965811Z-boot-accept/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T004646.808412Z-smoke-loongarch64/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T004651.843936Z-smoke-loongarch64/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T004656.752278Z-smoke-loongarch64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             }
           },
-          "status": "PASS",
+          "status": "UNKNOWN",
           "evidencePaths": [
-            "docs/baseline/closeout-results.json",
-            "tests/results/20261027T004556.965811Z-boot-accept/result.json",
-            "tests/results/20261027T004629.873628Z-smoke-riscv64/result.json",
-            "tests/results/20261027T004635.603984Z-smoke-riscv64/result.json",
-            "tests/results/20261027T004641.392736Z-smoke-riscv64/result.json",
-            "tests/results/20261027T004646.808412Z-smoke-loongarch64/result.json",
-            "tests/results/20261027T004651.843936Z-smoke-loongarch64/result.json",
-            "tests/results/20261027T004656.752278Z-smoke-loongarch64/result.json"
+            "docs/baseline/closeout-results.json"
           ],
           "observedAt": "2026-10-27",
-          "verifiedAt": "2026-10-27",
-          "note": null
+          "verifiedAt": null,
+          "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
         },
         {
           "id": "boot-build",
@@ -467,46 +580,39 @@
           "origin": "INHERITED_VALIDATED",
           "perArchitecture": {
             "riscv64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "固定源码独立构建（不含运行）",
               "source": [
                 {
                   "path": "docs/baseline/closeout-results.json",
                   "pointer": "/clean_source_build"
-                },
-                {
-                  "path": "tests/results/20261027T004302.498743Z-clean/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             },
             "loongarch64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "固定源码独立构建（不含运行）",
               "source": [
                 {
                   "path": "docs/baseline/closeout-results.json",
                   "pointer": "/clean_source_build"
-                },
-                {
-                  "path": "tests/results/20261027T004302.498743Z-clean/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             }
           },
-          "status": "PASS",
+          "status": "UNKNOWN",
           "evidencePaths": [
-            "docs/baseline/closeout-results.json",
-            "tests/results/20261027T004302.498743Z-clean/result.json"
+            "docs/baseline/closeout-results.json"
           ],
           "observedAt": "2026-10-27",
-          "verifiedAt": "2026-10-27",
-          "note": null
+          "verifiedAt": null,
+          "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
         },
         {
           "id": "boot-release",
@@ -557,11 +663,11 @@
           "note": "未执行此项验收"
         }
       ],
-      "status": "NOT_RUN",
+      "status": "UNKNOWN",
       "percent": 90,
       "percentKind": "ENGINEERING_ESTIMATE",
       "acceptancePercent": null,
-      "acceptedWeight": 80,
+      "acceptedWeight": 0,
       "plannedWeight": 100,
       "contributionPoints": 5.4
     },
@@ -589,54 +695,39 @@
           "origin": "INHERITED_VALIDATED",
           "perArchitecture": {
             "riscv64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "有限fork/wait及子进程退出",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             },
             "loongarch64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "有限fork/wait及子进程退出",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             }
           },
-          "status": "PASS",
+          "status": "UNKNOWN",
           "evidencePaths": [
-            "docs/baseline/stage3-capabilities-results.json",
-            "tests/results/20261027T083548.982124Z-validation/result.json",
-            "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
-            "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+            "docs/baseline/stage3-capabilities-results.json"
           ],
           "observedAt": "2026-10-27",
-          "verifiedAt": "2026-10-27",
-          "note": null
+          "verifiedAt": null,
+          "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
         },
         {
           "id": "process-bounded-stress",
@@ -652,54 +743,39 @@
           "origin": "INHERITED_VALIDATED",
           "perArchitecture": {
             "riscv64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "32次串行创建等待退出",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             },
             "loongarch64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "32次串行创建等待退出",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             }
           },
-          "status": "PASS",
+          "status": "UNKNOWN",
           "evidencePaths": [
-            "docs/baseline/stage3-capabilities-results.json",
-            "tests/results/20261027T083548.982124Z-validation/result.json",
-            "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
-            "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+            "docs/baseline/stage3-capabilities-results.json"
           ],
           "observedAt": "2026-10-27",
-          "verifiedAt": "2026-10-27",
-          "note": null
+          "verifiedAt": null,
+          "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
         },
         {
           "id": "process-executor-prototype",
@@ -857,7 +933,7 @@
       "percent": 55,
       "percentKind": "ENGINEERING_ESTIMATE",
       "acceptancePercent": null,
-      "acceptedWeight": 55,
+      "acceptedWeight": 15,
       "plannedWeight": 100,
       "contributionPoints": 5.5
     },
@@ -1096,54 +1172,39 @@
           "origin": "INHERITED_VALIDATED",
           "perArchitecture": {
             "riscv64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "有限匿名VM行为",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             },
             "loongarch64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "有限匿名VM行为",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             }
           },
-          "status": "PASS",
+          "status": "UNKNOWN",
           "evidencePaths": [
-            "docs/baseline/stage3-capabilities-results.json",
-            "tests/results/20261027T083548.982124Z-validation/result.json",
-            "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
-            "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+            "docs/baseline/stage3-capabilities-results.json"
           ],
           "observedAt": "2026-10-27",
-          "verifiedAt": "2026-10-27",
-          "note": null
+          "verifiedAt": null,
+          "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
         },
         {
           "id": "memory-aliases",
@@ -1290,11 +1351,11 @@
           "note": "未执行此项验收"
         }
       ],
-      "status": "NOT_RUN",
+      "status": "UNKNOWN",
       "percent": 30,
       "percentKind": "ENGINEERING_ESTIMATE",
       "acceptancePercent": null,
-      "acceptedWeight": 20,
+      "acceptedWeight": 0,
       "plannedWeight": 100,
       "contributionPoints": 4.2
     },
@@ -1322,54 +1383,39 @@
           "origin": "INHERITED_VALIDATED",
           "perArchitecture": {
             "riscv64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "有限用户态syscall与时钟行为",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             },
             "loongarch64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "有限用户态syscall与时钟行为",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             }
           },
-          "status": "PASS",
+          "status": "UNKNOWN",
           "evidencePaths": [
-            "docs/baseline/stage3-capabilities-results.json",
-            "tests/results/20261027T083548.982124Z-validation/result.json",
-            "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
-            "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+            "docs/baseline/stage3-capabilities-results.json"
           ],
           "observedAt": "2026-10-27",
-          "verifiedAt": "2026-10-27",
-          "note": null
+          "verifiedAt": null,
+          "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
         },
         {
           "id": "traps-irq-prototype",
@@ -1523,11 +1569,11 @@
           "note": "未执行此项验收"
         }
       ],
-      "status": "NOT_RUN",
+      "status": "UNKNOWN",
       "percent": 55,
       "percentKind": "ENGINEERING_ESTIMATE",
       "acceptancePercent": null,
-      "acceptedWeight": 45,
+      "acceptedWeight": 20,
       "plannedWeight": 100,
       "contributionPoints": 4.4
     },
@@ -1555,54 +1601,39 @@
           "origin": "INHERITED_VALIDATED",
           "perArchitecture": {
             "riscv64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "普通文件读写/追加/删除的有限行为",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             },
             "loongarch64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "普通文件读写/追加/删除的有限行为",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             }
           },
-          "status": "PASS",
+          "status": "UNKNOWN",
           "evidencePaths": [
-            "docs/baseline/stage3-capabilities-results.json",
-            "tests/results/20261027T083548.982124Z-validation/result.json",
-            "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
-            "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+            "docs/baseline/stage3-capabilities-results.json"
           ],
           "observedAt": "2026-10-27",
-          "verifiedAt": "2026-10-27",
-          "note": null
+          "verifiedAt": null,
+          "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
         },
         {
           "id": "fs-shared-sync",
@@ -1618,7 +1649,7 @@
           "origin": "KNOWN_REGRESSION",
           "perArchitecture": {
             "riscv64": {
-              "status": "FAIL",
+              "status": "UNKNOWN",
               "scope": "共享映射先读后写的同步正确性",
               "source": [
                 {
@@ -1632,10 +1663,10 @@
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             },
             "loongarch64": {
-              "status": "FAIL",
+              "status": "UNKNOWN",
               "scope": "共享映射先读后写的同步正确性",
               "source": [
                 {
@@ -1649,17 +1680,17 @@
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             }
           },
-          "status": "FAIL",
+          "status": "UNKNOWN",
           "evidencePaths": [
             "docs/baseline/stage3-results.json",
             "docs/baseline/stage4-preparation.json"
           ],
           "observedAt": "2026-10-27",
-          "verifiedAt": "2026-10-27",
-          "note": null
+          "verifiedAt": null,
+          "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
         },
         {
           "id": "fs-recovery",
@@ -1854,11 +1885,11 @@
           "note": "未完成受控B整合端到端验收"
         }
       ],
-      "status": "FAIL",
+      "status": "UNKNOWN",
       "percent": 25,
       "percentKind": "ENGINEERING_ESTIMATE",
       "acceptancePercent": null,
-      "acceptedWeight": 15,
+      "acceptedWeight": 0,
       "plannedWeight": 100,
       "contributionPoints": 4.5
     },
@@ -1886,54 +1917,39 @@
           "origin": "INHERITED_VALIDATED",
           "perArchitecture": {
             "riscv64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "既有VirtIO普通文件I/O有限行为",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             },
             "loongarch64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "既有VirtIO普通文件I/O有限行为",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             }
           },
-          "status": "PASS",
+          "status": "UNKNOWN",
           "evidencePaths": [
-            "docs/baseline/stage3-capabilities-results.json",
-            "tests/results/20261027T083548.982124Z-validation/result.json",
-            "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
-            "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+            "docs/baseline/stage3-capabilities-results.json"
           ],
           "observedAt": "2026-10-27",
-          "verifiedAt": "2026-10-27",
-          "note": null
+          "verifiedAt": null,
+          "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
         },
         {
           "id": "io-pool-prototype",
@@ -2087,11 +2103,11 @@
           "note": "未执行此项验收"
         }
       ],
-      "status": "NOT_RUN",
+      "status": "UNKNOWN",
       "percent": 45,
       "percentKind": "ENGINEERING_ESTIMATE",
       "acceptancePercent": null,
-      "acceptedWeight": 55,
+      "acceptedWeight": 35,
       "plannedWeight": 100,
       "contributionPoints": 3.6
     },
@@ -2119,54 +2135,39 @@
           "origin": "INHERITED_VALIDATED",
           "perArchitecture": {
             "riscv64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "shell启动、命令与子shell返回",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             },
             "loongarch64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "shell启动、命令与子shell返回",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             }
           },
-          "status": "PASS",
+          "status": "UNKNOWN",
           "evidencePaths": [
-            "docs/baseline/stage3-capabilities-results.json",
-            "tests/results/20261027T083548.982124Z-validation/result.json",
-            "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
-            "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+            "docs/baseline/stage3-capabilities-results.json"
           ],
           "observedAt": "2026-10-27",
-          "verifiedAt": "2026-10-27",
-          "note": null
+          "verifiedAt": null,
+          "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
         },
         {
           "id": "user-pipe",
@@ -2182,54 +2183,39 @@
           "origin": "INHERITED_VALIDATED",
           "perArchitecture": {
             "riscv64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "父子进程管道与退出状态",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             },
             "loongarch64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "父子进程管道与退出状态",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             }
           },
-          "status": "PASS",
+          "status": "UNKNOWN",
           "evidencePaths": [
-            "docs/baseline/stage3-capabilities-results.json",
-            "tests/results/20261027T083548.982124Z-validation/result.json",
-            "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
-            "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
+            "docs/baseline/stage3-capabilities-results.json"
           ],
           "observedAt": "2026-10-27",
-          "verifiedAt": "2026-10-27",
-          "note": null
+          "verifiedAt": null,
+          "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
         },
         {
           "id": "user-targets",
@@ -2284,7 +2270,7 @@
       "percent": 65,
       "percentKind": "ENGINEERING_ESTIMATE",
       "acceptancePercent": null,
-      "acceptedWeight": 55,
+      "acceptedWeight": 0,
       "plannedWeight": 100,
       "contributionPoints": 3.9
     },
@@ -2312,46 +2298,39 @@
           "origin": "INHERITED_VALIDATED",
           "perArchitecture": {
             "riscv64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "双架构固定源码构建",
               "source": [
                 {
                   "path": "docs/baseline/closeout-results.json",
                   "pointer": "/clean_source_build"
-                },
-                {
-                  "path": "tests/results/20261027T004302.498743Z-clean/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             },
             "loongarch64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "双架构固定源码构建",
               "source": [
                 {
                   "path": "docs/baseline/closeout-results.json",
                   "pointer": "/clean_source_build"
-                },
-                {
-                  "path": "tests/results/20261027T004302.498743Z-clean/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             }
           },
-          "status": "PASS",
+          "status": "UNKNOWN",
           "evidencePaths": [
-            "docs/baseline/closeout-results.json",
-            "tests/results/20261027T004302.498743Z-clean/result.json"
+            "docs/baseline/closeout-results.json"
           ],
           "observedAt": "2026-10-27",
-          "verifiedAt": "2026-10-27",
-          "note": null
+          "verifiedAt": null,
+          "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
         },
         {
           "id": "hal-boot",
@@ -2367,70 +2346,39 @@
           "origin": "INHERITED_VALIDATED",
           "perArchitecture": {
             "riscv64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "双架构QEMU单核用户态启动",
               "source": [
                 {
                   "path": "docs/baseline/closeout-results.json",
                   "pointer": "/boot_acceptance"
-                },
-                {
-                  "path": "tests/results/20261027T004556.965811Z-boot-accept/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T004629.873628Z-smoke-riscv64/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T004635.603984Z-smoke-riscv64/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T004641.392736Z-smoke-riscv64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             },
             "loongarch64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "双架构QEMU单核用户态启动",
               "source": [
                 {
                   "path": "docs/baseline/closeout-results.json",
                   "pointer": "/boot_acceptance"
-                },
-                {
-                  "path": "tests/results/20261027T004556.965811Z-boot-accept/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T004646.808412Z-smoke-loongarch64/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T004651.843936Z-smoke-loongarch64/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T004656.752278Z-smoke-loongarch64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
               "historical": true,
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             }
           },
-          "status": "PASS",
+          "status": "UNKNOWN",
           "evidencePaths": [
-            "docs/baseline/closeout-results.json",
-            "tests/results/20261027T004556.965811Z-boot-accept/result.json",
-            "tests/results/20261027T004629.873628Z-smoke-riscv64/result.json",
-            "tests/results/20261027T004635.603984Z-smoke-riscv64/result.json",
-            "tests/results/20261027T004641.392736Z-smoke-riscv64/result.json",
-            "tests/results/20261027T004646.808412Z-smoke-loongarch64/result.json",
-            "tests/results/20261027T004651.843936Z-smoke-loongarch64/result.json",
-            "tests/results/20261027T004656.752278Z-smoke-loongarch64/result.json"
+            "docs/baseline/closeout-results.json"
           ],
           "observedAt": "2026-10-27",
-          "verifiedAt": "2026-10-27",
-          "note": null
+          "verifiedAt": null,
+          "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
         },
         {
           "id": "hal-gb1",
@@ -2533,7 +2481,7 @@
       "percent": 30,
       "percentKind": "ENGINEERING_ESTIMATE",
       "acceptancePercent": null,
-      "acceptedWeight": 30,
+      "acceptedWeight": 0,
       "plannedWeight": 100,
       "contributionPoints": 4.2
     }
@@ -2542,36 +2490,29 @@
     {
       "id": "architectures",
       "name": "双架构验收",
-      "value": 2,
+      "value": null,
       "target": 2,
       "unit": "架构",
-      "status": "PASS",
+      "status": "UNKNOWN",
       "scope": "历史QEMU单核用户态启动达标架构数；不是正式参赛完整达标架构数",
       "perArchitecture": {
         "riscv64": {
-          "value": 1,
+          "value": null,
           "target": 1,
-          "status": "PASS",
+          "status": "UNKNOWN",
           "scope": "QEMU单核用户态启动各3次；实板/SMP/参赛版完整验收未覆盖"
         },
         "loongarch64": {
-          "value": 1,
+          "value": null,
           "target": 1,
-          "status": "PASS",
+          "status": "UNKNOWN",
           "scope": "QEMU单核用户态启动各3次；实板/SMP/参赛版完整验收未覆盖"
         }
       },
       "source": [
-        "docs/baseline/closeout-results.json",
-        "tests/results/20261027T004556.965811Z-boot-accept/result.json",
-        "tests/results/20261027T004629.873628Z-smoke-riscv64/result.json",
-        "tests/results/20261027T004635.603984Z-smoke-riscv64/result.json",
-        "tests/results/20261027T004641.392736Z-smoke-riscv64/result.json",
-        "tests/results/20261027T004646.808412Z-smoke-loongarch64/result.json",
-        "tests/results/20261027T004651.843936Z-smoke-loongarch64/result.json",
-        "tests/results/20261027T004656.752278Z-smoke-loongarch64/result.json"
+        "docs/baseline/closeout-results.json"
       ],
-      "observedAt": "2026-10-27",
+      "observedAt": null,
       "historical": true,
       "fullTargetAcceptanceStatus": "UNKNOWN"
     },
@@ -2634,19 +2575,19 @@
     {
       "id": "workflows",
       "name": "应用工作流验收",
-      "value": 3,
+      "value": null,
       "target": null,
       "unit": "端到端工作流",
       "status": "UNKNOWN",
       "scope": "已有3项固定基础流程可追溯；11/20版完整应用工作流目标未冻结，分母未知",
       "perArchitecture": {
         "riscv64": {
-          "value": 3,
+          "value": null,
           "target": null,
           "status": "UNKNOWN"
         },
         "loongarch64": {
-          "value": 3,
+          "value": null,
           "target": null,
           "status": "UNKNOWN"
         }
@@ -2665,41 +2606,29 @@
             "child-shell",
             "parent-continues"
           ],
-          "status": "PASS",
+          "status": "UNKNOWN",
           "perArchitecture": {
             "riscv64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             },
             "loongarch64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             }
           }
         },
@@ -2711,41 +2640,29 @@
             "append-read",
             "delete"
           ],
-          "status": "PASS",
+          "status": "UNKNOWN",
           "perArchitecture": {
             "riscv64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             },
             "loongarch64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             }
           }
         },
@@ -2755,41 +2672,29 @@
           "checks": [
             "pipe"
           ],
-          "status": "PASS",
+          "status": "UNKNOWN",
           "perArchitecture": {
             "riscv64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             },
             "loongarch64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "source": [
                 {
                   "path": "docs/baseline/stage3-capabilities-results.json",
                   "pointer": "/fresh_extended_validation"
-                },
-                {
-                  "path": "tests/results/20261027T083548.982124Z-validation/result.json"
-                },
-                {
-                  "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json"
                 }
               ],
               "observedAt": "2026-10-27",
-              "note": null
+              "note": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
             }
           }
         }
@@ -2837,27 +2742,27 @@
     {
       "id": "regression",
       "name": "稳定性与回归",
-      "value": 30,
+      "value": null,
       "target": 30,
       "unit": "固定guest检查",
-      "status": "PASS",
+      "status": "UNKNOWN",
       "scope": "历史extended固定15项/架构，QEMU单核；不混加46个设备窗口/宿主场景/长时压力，未构成参赛版完整回归",
       "perArchitecture": {
         "riscv64": {
-          "value": 15,
+          "value": null,
           "target": 15,
-          "executed": 15,
-          "failed": 0,
-          "notRun": 0,
-          "status": "PASS"
+          "executed": null,
+          "failed": null,
+          "notRun": null,
+          "status": "UNKNOWN"
         },
         "loongarch64": {
-          "value": 15,
+          "value": null,
           "target": 15,
-          "executed": 15,
-          "failed": 0,
-          "notRun": 0,
-          "status": "PASS"
+          "executed": null,
+          "failed": null,
+          "notRun": null,
+          "status": "UNKNOWN"
         }
       },
       "source": [
@@ -2865,9 +2770,9 @@
       ],
       "observedAt": "2026-10-27",
       "historical": true,
-      "executed": 30,
-      "failed": 0,
-      "notRun": 0,
+      "executed": null,
+      "failed": null,
+      "notRun": null,
       "suite": "extended-15-checks-per-architecture-20261027"
     }
   ],
@@ -2947,26 +2852,44 @@
   ],
   "recentChanges": [
     {
-      "observedAt": "2026-11-10T21:18:55+08:00",
+      "observedAt": "2026-11-11T09:08:57+08:00",
       "kind": "EVIDENCE_STATUS_CHANGE",
-      "id": "fs-recovery",
-      "before": "NOT_RUN",
+      "id": "boot-qemu",
+      "before": "PASS",
       "after": "UNKNOWN",
-      "reason": "工程证据状态或验收范围变化"
+      "reason": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
     },
     {
-      "observedAt": "2026-11-10T21:18:55+08:00",
+      "observedAt": "2026-11-11T09:08:57+08:00",
       "kind": "EVIDENCE_STATUS_CHANGE",
-      "id": "hal-gb1",
-      "before": "NOT_RUN",
+      "id": "boot-build",
+      "before": "PASS",
       "after": "UNKNOWN",
-      "reason": "工程证据状态或验收范围变化"
+      "reason": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
     },
     {
-      "observedAt": "2026-11-06T11:06:25+08:00",
-      "kind": "INITIAL_SNAPSHOT",
-      "reason": "首次发布；工程粗估与严格验收分列，11/20仅保留原计划属性",
-      "percent": 40
+      "observedAt": "2026-11-11T09:08:57+08:00",
+      "kind": "EVIDENCE_STATUS_CHANGE",
+      "id": "process-basic",
+      "before": "PASS",
+      "after": "UNKNOWN",
+      "reason": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
+    },
+    {
+      "observedAt": "2026-11-11T09:08:57+08:00",
+      "kind": "EVIDENCE_STATUS_CHANGE",
+      "id": "process-bounded-stress",
+      "before": "PASS",
+      "after": "UNKNOWN",
+      "reason": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
+    },
+    {
+      "observedAt": "2026-11-11T09:08:57+08:00",
+      "kind": "EVIDENCE_STATUS_CHANGE",
+      "id": "memory-anon",
+      "before": "PASS",
+      "after": "UNKNOWN",
+      "reason": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
     }
   ],
   "supplementaryMetrics": [
@@ -3032,69 +2955,6 @@
       "availability": "REPOSITORY_FILE"
     },
     {
-      "path": "tests/results/20261027T004556.965811Z-boot-accept/result.json",
-      "pointer": "",
-      "observedAt": "2026-10-27",
-      "scope": "boot",
-      "sha256": "9a69b3315dacb4beaa5518a8b50e7eaa1ce6e420d57198fdd9f0ce532464c858",
-      "availableLocally": true,
-      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
-    },
-    {
-      "path": "tests/results/20261027T004629.873628Z-smoke-riscv64/result.json",
-      "pointer": "",
-      "observedAt": "2026-10-27",
-      "scope": "boot",
-      "sha256": "2370c12502838d7e3e3e6f0170cc735ad2b12a98564b874a0254edd509df7b39",
-      "availableLocally": true,
-      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
-    },
-    {
-      "path": "tests/results/20261027T004635.603984Z-smoke-riscv64/result.json",
-      "pointer": "",
-      "observedAt": "2026-10-27",
-      "scope": "boot",
-      "sha256": "ae21eeb51f8a2fb70f312e5f9ca6e103e18431102c812288c1e9e1695db4a7cf",
-      "availableLocally": true,
-      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
-    },
-    {
-      "path": "tests/results/20261027T004641.392736Z-smoke-riscv64/result.json",
-      "pointer": "",
-      "observedAt": "2026-10-27",
-      "scope": "boot",
-      "sha256": "e2e8e7ccbc4db28911390bdf625318fe086d3882f8ed00dbd7d08dbd90602bbc",
-      "availableLocally": true,
-      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
-    },
-    {
-      "path": "tests/results/20261027T004646.808412Z-smoke-loongarch64/result.json",
-      "pointer": "",
-      "observedAt": "2026-10-27",
-      "scope": "boot",
-      "sha256": "d4f17e0b4f7735d5b97012ce73dd3c9649320bb83727962a56939e62469bcd05",
-      "availableLocally": true,
-      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
-    },
-    {
-      "path": "tests/results/20261027T004651.843936Z-smoke-loongarch64/result.json",
-      "pointer": "",
-      "observedAt": "2026-10-27",
-      "scope": "boot",
-      "sha256": "7a9ac05226a62da8e24d22476756f9ae7f955d57ae983ef664f328805959f127",
-      "availableLocally": true,
-      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
-    },
-    {
-      "path": "tests/results/20261027T004656.752278Z-smoke-loongarch64/result.json",
-      "pointer": "",
-      "observedAt": "2026-10-27",
-      "scope": "boot",
-      "sha256": "f401a2730c351c28133eece99613369a847d1906ab0b5b9c2462d0ceb5378e97",
-      "availableLocally": true,
-      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
-    },
-    {
       "path": "docs/baseline/closeout-results.json",
       "pointer": "/clean_source_build",
       "observedAt": "2026-10-27",
@@ -3104,15 +2964,6 @@
       "availability": "REPOSITORY_FILE"
     },
     {
-      "path": "tests/results/20261027T004302.498743Z-clean/result.json",
-      "pointer": "",
-      "observedAt": "2026-10-27",
-      "scope": "build",
-      "sha256": "2d8562ba4bfd3c7274e80a50465725aa43478abb27a878cc475821431f1dfb6f",
-      "availableLocally": true,
-      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
-    },
-    {
       "path": "docs/baseline/stage3-capabilities-results.json",
       "pointer": "/fresh_extended_validation",
       "observedAt": "2026-10-27",
@@ -3120,33 +2971,6 @@
       "sha256": "233395984738f95e7707526b2c94f971f1f54781440ad9cc76d43242729a75d2",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
-    },
-    {
-      "path": "tests/results/20261027T083548.982124Z-validation/result.json",
-      "pointer": "",
-      "observedAt": "2026-10-27",
-      "scope": "extended",
-      "sha256": "8248f64f75ea16cd325660152c8534894308e940df926253fe2d443c35dbe21d",
-      "availableLocally": true,
-      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
-    },
-    {
-      "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
-      "pointer": "",
-      "observedAt": "2026-10-27",
-      "scope": "extended",
-      "sha256": "a62ed371ddd2baf892038969d064315495a245152d0981035c2d08c894e2ea7f",
-      "availableLocally": true,
-      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
-    },
-    {
-      "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json",
-      "pointer": "",
-      "observedAt": "2026-10-27",
-      "scope": "extended",
-      "sha256": "3a50a37b34f72248aa03b5eb0ee2b4a2791b279fac24810a179831d135395b51",
-      "availableLocally": true,
-      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
     },
     {
       "path": "docs/baseline/stage4-preparation.json",
@@ -3291,6 +3115,33 @@
       "sha256": "ee33a275df68d07747069fbe8cce5a065d63e390973d797997816b6fdb6421c0",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
+    },
+    {
+      "path": "tests/results/20261027T083548.982124Z-validation/result.json",
+      "pointer": "",
+      "observedAt": "2026-10-27",
+      "scope": "extended summary",
+      "sha256": "8248f64f75ea16cd325660152c8534894308e940df926253fe2d443c35dbe21d",
+      "availableLocally": true,
+      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
+    },
+    {
+      "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
+      "pointer": "",
+      "observedAt": "2026-10-27",
+      "scope": "固定15项extended回归",
+      "sha256": "a62ed371ddd2baf892038969d064315495a245152d0981035c2d08c894e2ea7f",
+      "availableLocally": true,
+      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
+    },
+    {
+      "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json",
+      "pointer": "",
+      "observedAt": "2026-10-27",
+      "scope": "固定15项extended回归",
+      "sha256": "3a50a37b34f72248aa03b5eb0ee2b4a2791b279fac24810a179831d135395b51",
+      "availableLocally": true,
+      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
     }
   ],
   "generation": {
@@ -3300,7 +3151,7 @@
     "planSource": "config/dashboard-plan.json",
     "planSha256": "eb405571df6fd75bfc41396aa797a0f956a221ae56cdc51b87abdef7ba95eadd",
     "generatorSha256": "45d8b99365041a621cff89bae3968d21e2a411ef621b88e010fa0f590b2efb1e",
-    "productionEvidenceUnchanged": true,
+    "productionEvidenceUnchanged": false,
     "rawEvidenceDistribution": "tests/results不随Git分发；缺证据或输入变化重新生成时降为UNKNOWN，不假称本次重跑"
   }
 }
