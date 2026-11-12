@@ -184,6 +184,9 @@ impl UserVmSpace {
     }
 
     pub fn reset_heap_break(&mut self, new_brk: VirtAddr) -> VirtAddr {
+        if new_brk.0 == 0 || new_brk.0 >= Constant::USER_ADDR_SPACE.end {
+            return self.brk.end;
+        }
         let range = match self.find_heap() {
             Some(heap) => heap.range_vpn(),
             None => {

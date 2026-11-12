@@ -422,7 +422,7 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_SETPRIORITY => sys_set_priority(args[0], args[1] as usize, args[2] as i32),
         SYSCALL_GETPRIORITY => sys_get_priority(args[0], args[1] as usize),
         SYSCALL_RT_SIGTIMEDWAIT => sys_rt_sigtimedwait(args[0] , args[1] , args[2] ).await,
-        SYSCALL_REBOOT => sys_reboot(args[0] as _, args[0] as _, args[0] as _, args[0]).await,
+        SYSCALL_REBOOT => sys_reboot(args[0] as _, args[1] as _, args[2] as _, args[3]).await,
         SYSCALL_SETRESUID => sys_setresuid(args[0] as i32, args[1] as i32, args[2] as i32),
         SYSCALL_GETRESUID => sys_getresuid(args[0], args[1], args[2]),
         SYSCALL_SETRESGID => sys_setresgid(args[0] as i32, args[1] as i32, args[2] as i32),

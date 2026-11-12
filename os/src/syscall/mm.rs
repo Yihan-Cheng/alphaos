@@ -188,8 +188,8 @@ pub fn sys_mmap(
 /// syscall munmap
 pub fn sys_munmap(addr: VirtAddr, mut length: usize) -> SysResult {
     let task = current_task().unwrap().clone();
-    if length == 0 {
-        return Ok(0);
+    if addr.page_offset() != 0 || length == 0 {
+        return Err(SysError::EINVAL);
     }
     length = (length - 1 + Constant::PAGE_SIZE) & !(Constant::PAGE_SIZE - 1);
     task.with_mut_vm_space(|m| {
