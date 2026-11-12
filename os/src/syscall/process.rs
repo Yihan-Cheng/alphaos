@@ -22,8 +22,10 @@ use crate::processor::processor::{current_processor, current_task, current_trap_
 use crate::signal::{SigInfo, SigSet, SIGKILL};
 use crate::timer::get_current_time_duration;
 use crate::utils::{suspend_now, user_path_to_string};
+use alloc::collections::BTreeMap;
 use alloc::string::ToString;
 use alloc::{sync::Arc, vec::Vec, string::String};
+use crate::task::task::TaskControlBlock;
 use fatfs::warn;
 use hal::addr::{PhysAddrHal, PhysPageNumHal, VirtAddr};
 use hal::instruction::{Instruction, InstructionHal};
@@ -270,8 +272,13 @@ pub fn sys_fork() -> isize {
 #[cfg(target_arch="riscv64")]
 pub async fn sys_clone(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, tls: VirtAddr, child_tid: VirtAddr) -> SysResult {
     // info!("[sys_clone]: into clone, stack addr: {:#x}, parent tid: {:?}", stack.0, parent_tid);
-    let signo = SigSet::from_bits_truncate(1 << ((flags & 0xff) - 1));
-    let flags = CloneFlags::from_bits(flags & !0xff).ok_or(SysError::EINVAL)?;
+    let exit_signal = (flags & 0xff) as u32;
+    let _signo = if exit_signal > 0 && exit_signal <= 64 {
+        SigSet::from_bits_truncate(1 << (exit_signal - 1))
+    } else {
+        SigSet::empty()
+    };
+    let flags = CloneFlags::from_bits_truncate(flags & !0xff);
     let task = current_task().unwrap();
     let new_task = task.fork(flags);
     new_task.get_trap_cx().set_ret_nth(0, 0);
@@ -286,7 +293,7 @@ pub async fn sys_clone(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, tls: V
     if flags.contains(CloneFlags::PARENT_SETTID) {
         let user_ptr = UserPtrRaw::new(parent_tid.0 as *mut u32)
             .ensure_write(&mut task.get_vm_space().lock())
-            .ok_or(SysError::EINVAL)?;
+            .ok_or(SysError::EFAULT)?;
         user_ptr.write(new_tid as u32);
     }
     if flags.contains(CloneFlags::CHILD_SETTID) {
@@ -298,7 +305,7 @@ pub async fn sys_clone(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, tls: V
         // thread does is to write its thread ID at this address.
         let user_ptr = UserPtrRaw::new(child_tid.0 as *mut u32)
             .ensure_write(&mut task.get_vm_space().lock())
-            .ok_or(SysError::EINVAL)?;
+            .ok_or(SysError::EFAULT)?;
         user_ptr.write(new_tid as u32);
     }
     if flags.contains(CloneFlags::CHILD_CLEARTID) {
@@ -319,7 +326,13 @@ pub async fn sys_clone(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, tls: V
 #[cfg(target_arch="loongarch64")]
 pub async fn sys_clone(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, child_tid: VirtAddr, tls: VirtAddr) -> SysResult {
     // info!("[sys_clone]: into clone, stack addr: {:#x}, parent tid: {:?}", stack.0, parent_tid);
-    let flags = CloneFlags::from_bits(flags & !0xff).ok_or(SysError::EINVAL)?;
+    let exit_signal = (flags & 0xff) as u32;
+    let _signo = if exit_signal > 0 && exit_signal <= 64 {
+        SigSet::from_bits_truncate(1 << (exit_signal - 1))
+    } else {
+        SigSet::empty()
+    };
+    let flags = CloneFlags::from_bits_truncate(flags & !0xff);
     let task = current_task().unwrap();
     let new_task = task.fork(flags);
     new_task.get_trap_cx().set_ret_nth(0, 0);
@@ -334,7 +347,7 @@ pub async fn sys_clone(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, child_
     if flags.contains(CloneFlags::PARENT_SETTID) {
         let user_ptr = UserPtrRaw::new(parent_tid.0 as *mut u32)
             .ensure_write(&mut task.get_vm_space().lock())
-            .ok_or(SysError::EINVAL)?;
+            .ok_or(SysError::EFAULT)?;
         user_ptr.write(new_tid as u32);
     }
     if flags.contains(CloneFlags::CHILD_SETTID) {
@@ -442,11 +455,12 @@ pub async fn sys_execve(pathname: usize, argv: usize, envp: usize) -> SysResult 
     log::info!("[sys_execve]: try to open file at path {}", dentry.path());
     if dentry.state() != DentryState::NEGATIVE {
         let task = current_task().unwrap();
-        let app = dentry.open(OpenFlags::empty()).unwrap();
+        let app = dentry.open(OpenFlags::empty()).ok_or(SysError::EACCES)?;
         let reader = FileReader::new(app.clone()).map_err(|_| SysError::EINVAL)?;
         let elf = xmas_elf::ElfFile::new(&reader).map_err(
             |err| {
-                log::warn!("[sys_execve] file: {} err: {}", app.dentry().unwrap().name(), err); 
+                let name = app.dentry().map(|d| d.name().to_string()).unwrap_or_default();
+                log::warn!("[sys_execve] file: {} err: {}", name, err); 
                 SysError::EINVAL
             }
         )?;
@@ -469,6 +483,53 @@ pub async fn sys_execve(pathname: usize, argv: usize, envp: usize) -> SysResult 
 /// pid = 0 meaning wait for any child process whose process group ID
 /// is equal to that of the calling process at the time of the call to waitpid().
 /// pid > 0 meaning wait for the child whose process ID is equal to the value of pid.
+fn find_child<'a>(
+    children: &'a BTreeMap<usize, Arc<TaskControlBlock>>,
+    current_pgid: usize,
+    pid: isize,
+) -> Result<Option<&'a Arc<TaskControlBlock>>, SysError> {
+    match pid {
+        -1 => Ok(children
+            .values()
+            .find(|c| c.is_zombie() && c.thread_group.lock().get_alive() == 0)),
+        pid if pid > 0 => {
+            if let Some(child) = children.get(&(pid as usize)) {
+                if child.is_zombie() && child.thread_group.lock().get_alive() == 0 {
+                    Ok(Some(child))
+                } else {
+                    Ok(None)
+                }
+            } else {
+                log::warn!("[sys_waitpid]: no child with pid {}", pid);
+                Err(SysError::ECHILD)
+            }
+        }
+        0 => {
+            let matched = children.values().any(|c| c.pgid() == current_pgid);
+            if !matched {
+                return Err(SysError::ECHILD);
+            }
+            Ok(children
+                .values()
+                .find(|c| c.pgid() == current_pgid && c.is_zombie() && c.thread_group.lock().get_alive() == 0))
+        }
+        pid if pid < -1 => {
+            let target_pgid = (-pid) as usize;
+            let matched = children.values().any(|c| c.pgid() == target_pgid);
+            if !matched {
+                return Err(SysError::ECHILD);
+            }
+            Ok(children
+                .values()
+                .find(|c| c.pgid() == target_pgid && c.is_zombie() && c.thread_group.lock().get_alive() == 0))
+        }
+        _ => {
+            log::warn!("[sys_waitpid]: invalid pid {}", pid);
+            Err(SysError::EINVAL)
+        }
+    }
+}
+
 pub async fn sys_waitpid(pid: isize, exit_code_ptr: usize, option: i32) -> SysResult {
     if option < 0 {
         return Err(SysError::EINVAL);
@@ -476,36 +537,12 @@ pub async fn sys_waitpid(pid: isize, exit_code_ptr: usize, option: i32) -> SysRe
     let task = current_task().unwrap().clone();
     // println!("[sys_waitpid]: TCB: {}, pid: {}, exitcode_ptr: {:x}, option: {}", task.tid(), pid, exit_code_ptr, option);
     let option = WaitOptions::from_bits_truncate(option);
-    // todo: now only support for pid == -1 and pid > 0
-    // get the all target zombie process
     let res_task = {
         let children = task.children();
         if children.is_empty() {
             return Err(SysError::ECHILD);
         }
-        match pid {
-            -1 => {
-                children
-                    .values()
-                    .find(|c|c.is_zombie() && c.thread_group.lock().get_alive() == 0)
-            }
-            pid if pid > 0 => {
-                if let Some(child) = children.get(&(pid as usize)) {
-                    if child.is_zombie() && child.thread_group.lock().get_alive() == 0 {
-                        Some(child)
-                    } else {
-                        None
-                    }
-                } else {
-                    log::warn!("[sys_waitpid]: no child with pid {}", pid);
-                    return Err(SysError::ECHILD);
-                }
-            }
-            _ => {
-                log::warn!("[sys_waitpid]: not implement");
-                return Err(SysError::EINVAL);
-            }
-        }.cloned()
+        find_child(&children, task.pgid(), pid)?.cloned()
     };
 
     if let Some(res_task) = res_task {
@@ -529,7 +566,7 @@ pub async fn sys_waitpid(pid: isize, exit_code_ptr: usize, option: i32) -> SysRe
         
         let tid = res_task.tid();
         task.remove_child(tid);
-        PROCESS_GROUP_MANAGER.remove(&task);
+        PROCESS_GROUP_MANAGER.remove(&res_task);
         return Ok(tid as isize);
     } else if option.contains(WaitOptions::WNOHANG) {
         return Ok(0);
@@ -555,33 +592,11 @@ pub async fn sys_waitpid(pid: isize, exit_code_ptr: usize, option: i32) -> SysRe
             if let Some(si) = si {
                 log::debug!("[sys_waitpid] task {} get signal: {}", task.gettid(), si.si_signo);
                 let children = task.children();
-                let child = match pid {
-                    -1 => {
-                        children
-                            .values()
-                            .find(|c|c.is_zombie() && c.thread_group.lock().get_alive() == 0)
-                    }
-                    pid if pid > 0 => {
-                        if let Some(child) = children.get(&(pid as usize)) {
-                            if child.is_zombie() && child.thread_group.lock().get_alive() == 0 {
-                                Some(child)
-                            } else {
-                                None
-                            }
-                        } else {
-                            log::warn!("[sys_waitpid]: no child with pid {}", pid);
-                            return Err(SysError::ECHILD);
-                        }
-                    }
-                    _ => {
-                        log::warn!("[sys_waitpid]: not implement");
-                        return Err(SysError::EINVAL);
-                    }
-                };
+                let child = find_child(&children, task.pgid(), pid)?;
                 if let Some(child) = child {
                     break child.clone();
                 }
-            }else {
+            } else {
                 log::warn!("[sys_waitpid] task {} wake up by unexpected signal", task.tid());
                 return Err(SysError::EINTR);
             }
@@ -590,10 +605,10 @@ pub async fn sys_waitpid(pid: isize, exit_code_ptr: usize, option: i32) -> SysRe
         res_task.time_recorder().update_child_time(res_task.time_recorder().time_pair());
         
         if exit_code_ptr != 0 {
-            let mut vm: crate::sync::mutex::spin_mutex::MutexGuard<'_, crate::mm::vm::UserVmSpace, crate::sync::mutex::SpinNoIrq> = task.get_vm_space().lock();
+            let mut vm = task.get_vm_space().lock();
             let exit_code_ptr = UserPtrRaw::new(exit_code_ptr as *mut i32)
                 .ensure_write(vm.deref_mut())
-                .ok_or(SysError::EINVAL)?;
+                .ok_or(SysError::EFAULT)?;
             let exit_code_mut = exit_code_ptr.to_mut();
             let exit_code = res_task.exit_code();
             *exit_code_mut = exit_code as i32;
@@ -607,7 +622,7 @@ pub async fn sys_waitpid(pid: isize, exit_code_ptr: usize, option: i32) -> SysRe
         
         let tid = res_task.tid();
         task.remove_child(tid);
-        PROCESS_GROUP_MANAGER.remove(&task);
+        PROCESS_GROUP_MANAGER.remove(&res_task);
         return Ok(tid as isize);
     }
 }

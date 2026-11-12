@@ -366,18 +366,16 @@ pub const PIPE_BUF_LEN: usize = 16 * PAGE_SIZE;
 /// todo: support flags
 pub fn sys_pipe2(pipe: *mut i32, flags: u32) -> SysResult {
     let task = current_task().unwrap().clone();
-    let flags = OpenFlags::from_bits(flags as i32).unwrap();
-    let (read_file, write_file) = make_pipe(PIPE_BUF_LEN);
-    let read_fd = task.with_mut_fd_table(|t|t.alloc_fd())?;
-    task.with_mut_fd_table(|t| t.put_file(read_fd, FdInfo { file: read_file, flags: flags.into() }))?;
-    let write_fd = task.with_mut_fd_table(|t|t.alloc_fd())?;
-    task.with_mut_fd_table(|t| t.put_file(write_fd, FdInfo { file: write_file, flags: flags.into() }))?;
-
-    let _sum = SumGuard::new();
-    // let pipefd = unsafe { core::slice::from_raw_parts_mut(pipe, 2 * core::mem::size_of::<i32>()) };
+    let open_flags = OpenFlags::from_bits_truncate(flags as i32);
     let pipefd = UserSliceRaw::new(pipe, 2)
-        .ensure_write(&mut task.vm_space.lock())
+        .ensure_write(&mut task.get_vm_space().lock())
         .ok_or(SysError::EFAULT)?;
+    let (read_file, write_file) = make_pipe(PIPE_BUF_LEN);
+    let read_fd = task.with_mut_fd_table(|t| t.alloc_fd())?;
+    task.with_mut_fd_table(|t| t.put_file(read_fd, FdInfo { file: read_file, flags: open_flags.into() }))?;
+    let write_fd = task.with_mut_fd_table(|t| t.alloc_fd())?;
+    task.with_mut_fd_table(|t| t.put_file(write_fd, FdInfo { file: write_file, flags: open_flags.into() }))?;
+
     info!("read fd: {}, write fd: {}", read_fd, write_fd);
     pipefd.to_mut()[0] = read_fd as i32;
     pipefd.to_mut()[1] = write_fd as i32;
