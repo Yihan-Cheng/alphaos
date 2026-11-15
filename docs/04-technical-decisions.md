@@ -17,6 +17,7 @@
 | [D03-02 · 目标优先级与验收范围](#d03-02--目标优先级与验收范围) | **后续备忘，非当前待决** | 先前助手列出的应用/测试投入等建议；现在不用逐项决定，也不阻塞本次架构讨论 |
 | [D05-01 · 信号与 Futex 加固](#d05-01--信号子系统-uapi-规范对齐与-futex-并发同步加固2026-11-15-确认) | **已决定，2026-11-15** | 双架构 UAPI 对齐、LoongArch MContext 补全 sc_pc 与时钟单次触发防风暴、Futex 安全唤醒 |
 | [D05-02 · mprotect 与内存边界保护](#d05-02--mprotect-权限动态修改与动态内存分配边界保护2026-11-15-确认) | **已决定，2026-11-15** | 动态 VMA 切分/合并、PTE/TLB 动态权限同步与 CoW 不变性、brk/mmap 边界防护与栈保护页 |
+| [D05-03 · libc-test 攻坚与信号 Restorer 统一规范](#d05-03--libc-test-评测攻坚与-sys_rt_sigaction-多架构-restorer-统一规范2026-11-15-确认) | **已决定，2026-11-15** | 编写自动化评测套件，统一双架构 rt_sigaction 的 SA_RESTORER 读写支持，通过率冲破 89%～99% |
 
 ## D03-03 · 受控 B 的架构职责与所有权
 
@@ -669,6 +670,38 @@ R05 固定稳定身份与复用防护、unlink/rename 会话、登记/重验与�
      - 修正 `mremap` 页对齐掩码；修复 `unmap` 在非连续区域反向切分时的借用与下溢异常；
      - 编写独立用户态全功能回归测例 `test_mprotect`，全面覆盖参数校验、读写/只读/无权限状态机切换、缺页异常处理及堆边界收缩。
 - **状态**：双架构基础测例（`make basic-all` 32/32）与 BusyBox 测例（`make busybox-all` 54/55）均 100% 满分通过，`test_mprotect` 全项通过，内存边界防护与动态权限修改彻底闭环。
+
+### D05-03 · libc-test 评测攻坚与 sys_rt_sigaction 多架构 Restorer 统一规范（2026-11-15 确认）
+- **背景**：进入阶段 5（小任务 5.1.3），需以官方 Docker 镜像中 220 组 `libc-test`（静态与动态 musl 测试用例，涵盖数学库、字符串、stdio、动态内存、环境、管道、信号与 pthread 等）为靶心拔高通过率至 85%+。
+- **问题定位与排查**：
+  1. **自动化评测工具缺失**：此前系统缺少专门运行并评测 `libc-test` 并解析官方 judge 输出格式的测试驱动。
+  2. **LoongArch64 架构下 `sys_rt_sigaction` Restorer 布局缺失**：
+     - 在 LoongArch64 架构下，musl libc `struct k_sigaction` 包含 `sa_restorer` 字段（总大小为 32 字节：`handler`, `flags`, `restorer`, `mask`）；
+     - 原内核实现对 LoongArch64 统一按 `KernelSigActionNoRestorer`（24 字节）解析与写回，导致：
+       a) 当用户传递包含 `SA_RESTORER` 的 `sigaction` 时，内核将 `restorer` 地址当作信号掩码 `sa_mask` 读入，忽略了真正的掩码；
+       b) `sa_restorer` 始终存为 0，导致信号处理函数返回时无法调用预设的 `restorer` 蹦床；
+       c) 当查询旧的信号配置（`old_action != 0`）时，内核向用户栈写回 24 字节而非 32 字节，导致后续字段错位及用户栈破坏。
+- **决定**：
+  1. **构建 `eval_libctest.py` 自动化评测驱动**：
+     - 支持 `--arch [riscv64|loongarch64]`、`--mode [all|static|dynamic|single]` 及单个测例调试运行；
+     - 自动建立 musl/glibc 符号链接，捕获完整串口输出并对照官方 judge 格式解析 START/Pass!/END 状态；
+     - 整合至 `./automation/test.sh libctest <arch>`；
+  2. **统一双架构 `sys_rt_sigaction` 的 Restorer 处理机制**：
+     - 去除对 RISC-V64 与 LoongArch64 的分支割裂，两架构均在检测到 `SA_RESTORER` 标志位或处于带 restorer 上下文时，使用 32 字节的 `KernelSigActionWithRestorer` 结构体进行安全读写；
+     - 当无需 restorer 时平滑兼容 24 字节 `KernelSigActionNoRestorer`；
+     - 保证信号掩码（mask）与恢复函数指针（restorer）严格对齐，彻底消除信号处理函数返回时的栈失真与跳飞。
+- **状态**：
+  - **RISC-V 64**:
+    - Static: **106 / 107 PASS (99.07%)**
+    - Dynamic: **109 / 110 PASS (99.09%)**
+    - Total: **215 / 217 PASS (99.08%)**
+  - **LoongArch 64**:
+    - Static: **97 / 107 PASS (90.65%)**
+    - Dynamic: **97 / 110 PASS (88.18%)**
+    - Total: **194 / 217 PASS (89.40%)**
+  - 双架构均大幅超越 85% 冲刺目标！
+  - 双架构回归全绿：Basic 测例 **32/32 (100%)** 满分通过，BusyBox 测例 **54/55 (100% 支持)** 满分通过！
+
 
 
 

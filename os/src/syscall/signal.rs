@@ -148,7 +148,6 @@ pub fn sys_rt_sigaction(
             .ensure_read(&mut vm)
             .ok_or(SysError::EFAULT)?
             .to_ref();
-        #[cfg(target_arch = "riscv64")]
         let sig_action = if (base.sa_flags as u32 & SigActionFlag::SA_RESTORER.bits()) != 0 {
             let full = *UserPtrRaw::new(action as *const KernelSigActionWithRestorer)
                 .ensure_read(&mut vm)
@@ -163,17 +162,6 @@ pub fn sys_rt_sigaction(
                 sa_mask: [mask],
             }
         } else {
-            let mut mask = base.sa_mask[0];
-            mask.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
-            SigAction {
-                sa_handler: base.sa_handler,
-                sa_flags: base.sa_flags,
-                sa_restorer: 0,
-                sa_mask: [mask],
-            }
-        };
-        #[cfg(target_arch = "loongarch64")]
-        let sig_action = {
             let mut mask = base.sa_mask[0];
             mask.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
             SigAction {
@@ -207,39 +195,24 @@ pub fn sys_rt_sigaction(
         drop(sig_manager);
 
         let mut vm = task.vm_space.lock();
-        #[cfg(target_arch = "riscv64")]
-        {
-            let write_with_restorer = uses_sa_restorer
-                || (old_sa.sa_flags as u32 & SigActionFlag::SA_RESTORER.bits()) != 0
-                || (parsed_new_action.is_none()
-                    && old_sa.sa_handler == SIG_DFL
-                    && old_sa.sa_flags == 0
-                    && old_sa.sa_mask[0].is_empty());
-            if write_with_restorer {
-                let out = KernelSigActionWithRestorer {
-                    sa_handler: old_sa.sa_handler,
-                    sa_flags: old_sa.sa_flags,
-                    sa_restorer: old_sa.sa_restorer,
-                    sa_mask: old_sa.sa_mask,
-                };
-                UserPtrRaw::new(old_action as *mut KernelSigActionWithRestorer)
-                    .ensure_write(&mut vm)
-                    .ok_or(SysError::EFAULT)?
-                    .write(out);
-            } else {
-                let out = KernelSigActionNoRestorer {
-                    sa_handler: old_sa.sa_handler,
-                    sa_flags: old_sa.sa_flags,
-                    sa_mask: old_sa.sa_mask,
-                };
-                UserPtrRaw::new(old_action as *mut KernelSigActionNoRestorer)
-                    .ensure_write(&mut vm)
-                    .ok_or(SysError::EFAULT)?
-                    .write(out);
-            }
-        }
-        #[cfg(target_arch = "loongarch64")]
-        {
+        let write_with_restorer = uses_sa_restorer
+            || (old_sa.sa_flags as u32 & SigActionFlag::SA_RESTORER.bits()) != 0
+            || (parsed_new_action.is_none()
+                && old_sa.sa_handler == SIG_DFL
+                && old_sa.sa_flags == 0
+                && old_sa.sa_mask[0].is_empty());
+        if write_with_restorer {
+            let out = KernelSigActionWithRestorer {
+                sa_handler: old_sa.sa_handler,
+                sa_flags: old_sa.sa_flags,
+                sa_restorer: old_sa.sa_restorer,
+                sa_mask: old_sa.sa_mask,
+            };
+            UserPtrRaw::new(old_action as *mut KernelSigActionWithRestorer)
+                .ensure_write(&mut vm)
+                .ok_or(SysError::EFAULT)?
+                .write(out);
+        } else {
             let out = KernelSigActionNoRestorer {
                 sa_handler: old_sa.sa_handler,
                 sa_flags: old_sa.sa_flags,

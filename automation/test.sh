@@ -11,6 +11,7 @@ case "$suite" in
   smoke) ./automation/build.sh "${2:-riscv64}"; python3 automation/smoke.py --arch "${2:-riscv64}" ;;
   basic) ./automation/build.sh "${2:-riscv64}"; python3 automation/eval_basic.py --arch "${2:-riscv64}" ;;
   busybox) ./automation/build.sh "${2:-riscv64}"; python3 automation/eval_busybox.py --arch "${2:-riscv64}" ;;
+  libctest) ./automation/build.sh "${2:-riscv64}"; python3 automation/eval_libctest.py --arch "${2:-riscv64}" "${@:3}" ;;
   official) python3 automation/official.py ;;
-  *) echo "usage: $0 [all|unit|build|smoke|basic|busybox|official]" >&2; exit 2 ;;
+  *) echo "usage: $0 [all|unit|build|smoke|basic|busybox|libctest|official]" >&2; exit 2 ;;
 esac
