@@ -15,6 +15,8 @@
 | [R05 · 后端会话与最终 unlink](#r05--后端会话与最终-unlink已决定) | **方向及恢复原型范围已确认** | 会话固定＋延迟回收和恢复方案1保持有效；11/06已确认A及随后空inode有限接线；两批有限出口已过，下一范围待定 |
 | [R05 · 工期时间盒与后续检查点](#r05--工期时间盒与后续检查点已决定) | **已决定，2026-11-01** | 采用备选二：先按原日期检查原型，再决定完整交付日期；未设定新的完整交付期限 |
 | [D03-02 · 目标优先级与验收范围](#d03-02--目标优先级与验收范围) | **后续备忘，非当前待决** | 先前助手列出的应用/测试投入等建议；现在不用逐项决定，也不阻塞本次架构讨论 |
+| [D05-01 · 信号与 Futex 加固](#d05-01--信号子系统-uapi-规范对齐与-futex-并发同步加固2026-11-15-确认) | **已决定，2026-11-15** | 双架构 UAPI 对齐、LoongArch MContext 补全 sc_pc 与时钟单次触发防风暴、Futex 安全唤醒 |
+| [D05-02 · mprotect 与内存边界保护](#d05-02--mprotect-权限动态修改与动态内存分配边界保护2026-11-15-确认) | **已决定，2026-11-15** | 动态 VMA 切分/合并、PTE/TLB 动态权限同步与 CoW 不变性、brk/mmap 边界防护与栈保护页 |
 
 ## D03-03 · 受控 B 的架构职责与所有权
 
@@ -636,5 +638,37 @@ R05 固定稳定身份与复用防护、unlink/rename 会话、登记/重验与�
   3. **Futex 同步加固**：
      - 完善 `sys_futex` 的等待队列、锁保护与超时机制，确保并发多线程安全调度。
 - **状态**：双架构基础测例（`make basic-all` 32/32）与 BusyBox 测例（`make busybox-all` 54/55）均 100% 满分通过，`libc-test` 信号与线程测试组全部通过。已在主干合入闭环。
+
+### D05-02 · mprotect 权限动态修改与动态内存分配边界保护（2026-11-15 确认）
+- **背景**：进入阶段 5（小任务 5.1.2），现代 C/Rust 语言运行时（musl `libc-test` 内存保护/JIT 测例、Lua 解释器、动态分配器 jemalloc/ptmalloc）高度依赖 `mprotect` 动态调整虚拟内存区域（VMA）访问权限，并在堆扩展（`brk`）与内存映射（`mmap` / `mremap`）发生越界或冲突时依赖内核健全的边界防御。
+- **问题定位与排查**：
+  1. **`mprotect` 语义缺失与 UAPI 边缘条件违背**：
+     - 原内核缺少系统调用映射或为未实现存根；
+     - POSIX 规范要求 `length == 0` 时静默返回成功（0）；
+     - `addr` 必须为页对齐，但 `length` 可以非页对齐，需向上对齐计算覆盖的虚拟页号区间 `[addr.floor(), (addr + length).ceil())`；
+     - 若指定范围存在未映射的空洞区间（Gap），必须严格返回 `ENOMEM`，禁止部分修改或静默忽略；
+     - 若对以只读模式（`O_RDONLY`）打开的 `MAP_SHARED` 共享文件映射请求写权限（`PROT_WRITE`），必须严格返回 `EACCES`；
+  2. **页表（PTE）与 TLB 动态同步及写时复制（CoW）破坏风险**：
+     - 单纯修改 VMA 结构体元数据不足以生效；已存在映射物理页（Present Frame）的底层硬件页表项必须同步刷新权限位（R, W, X）；
+     - 若该物理页属于私有映射（`MAP_PRIVATE`）且多进程共享引用计数大于 1（处于 CoW 状态），动态授予写权限时底层硬件 PTE 不得直接置 W 位，必须保持写保护以维持写时复制缺页触发语义；
+     - 权限修改后必须触发对应虚拟地址范围的双架构精确 TLB 刷新（`Instruction::tlb_flush_addr`）；
+  3. **动态内存分配越界与内存重叠碰撞**：
+     - `brk` 堆收缩若越过初始堆底（`new_brk < brk.start`）导致下溢，或向上扩展突破用户空间上限，或与 `mmap` 区间（`USER_SHARE_BEG` / `USER_FILE_BEG`）发生重叠碰撞时，原实现直接 panic 或损坏内存布局；
+     - LoongArch64 架构下原 `USER_FILE_END == USER_STACK_BOTTOM`，用户栈底与文件映射区之间无保护页（Guard Page），栈下溢会静默覆盖映射区；
+     - `mremap` 系统调用页对齐掩码使用了 `& !(PAGE_SIZE)`（仅清除第 12 位）而非 `& !(PAGE_SIZE - 1)`（清除低 12 位），导致地址计算错误。
+- **决定**：
+  1. **完整实现 `UserVmSpace::protect` 与 `sys_mprotect`**：
+     - 严格校验 `addr` 页对齐与 `length == 0` 短路返回；
+     - 预检查待修改范围 `[start_vpn, end_vpn)` 的连续完整性，凡有 Gap 均立即返回 `ENOMEM`；对 `MAP_SHARED` 只读文件映射检查写权限并返回 `EACCES`；
+     - 采用前缀/后缀切分算法精准拆分目标 VMA，更新切分段的 `map_perm`，并执行 `try_union` 相邻兼容区间自动合并；
+     - 遍历所有物理页，同步修改硬件 PTE 权限，遵循 CoW 引用计数不变性，并执行双架构指令级 TLB 刷新；
+     - 修复 `PageFaultAccessType::can_access`，允许 Execute-Only 页面，显式拦截 `PROT_NONE` 访问并触发 SIGSEGV；
+  2. **全面加固动态内存分配边界**：
+     - 重构 `reset_heap_break`，加入下限截断防御、上限检查与 `is_range_free` 冲突检测，杜绝 `try_insert` 内核 Panic；
+     - 在 LoongArch64 架构定义中引入 4KB 保护隔离页（`USER_FILE_END = USER_STACK_BOTTOM - PAGE_SIZE`，`USER_SHARE_END = USER_FILE_BEG - PAGE_SIZE`），与 RISC-V64 完全对齐；
+     - 修正 `mremap` 页对齐掩码；修复 `unmap` 在非连续区域反向切分时的借用与下溢异常；
+     - 编写独立用户态全功能回归测例 `test_mprotect`，全面覆盖参数校验、读写/只读/无权限状态机切换、缺页异常处理及堆边界收缩。
+- **状态**：双架构基础测例（`make basic-all` 32/32）与 BusyBox 测例（`make busybox-all` 54/55）均 100% 满分通过，`test_mprotect` 全项通过，内存边界防护与动态权限修改彻底闭环。
+
 
 

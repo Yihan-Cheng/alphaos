@@ -489,6 +489,10 @@ pub fn mremap(old_addr: usize, old_size: usize, new_size: usize, flags: MremapFl
     sys_mremap(old_addr, old_size, new_size, flags.bits, new_addr)
 }
 
+pub fn mprotect(addr: usize, len: usize, prot: MmapProt) -> isize {
+    sys_mprotect(addr, len, prot.bits)
+}
+
 pub fn shutdown() -> isize {
     sys_shutdown(0, 0, 0, 0)
 }

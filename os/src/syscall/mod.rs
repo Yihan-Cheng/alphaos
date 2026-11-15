@@ -209,7 +209,7 @@ pub enum SyscallId {
     SYSCALL_EXEC = 221,
     SYSCALL_MMAP = 222,
     SYSCALL_FADVISE64 = 223,
-    SYSCALL_MPROTECE = 226,
+    SYSCALL_MPROTECT = 226,
     SYSCALL_MSYNC = 227,
     SYSCALL_MLOCK = 228,
     SYSCALL_MUNLOCK = 229,
@@ -256,6 +256,9 @@ pub enum SyscallId {
     SYSCALL_FACCESSAT2 = 439,
     SYSCALL_EPOLL_PWAIT2 = 441,
 }
+
+#[allow(non_upper_case_globals)]
+pub const SYSCALL_MPROTECE: SyscallId = SyscallId::SYSCALL_MPROTECT;
 
 
 pub mod fs;
@@ -518,7 +521,7 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_SENDMSG => sys_sendmsg(args[0], args[1], args[2]).await,
         SYSCALL_RECVMSG => sys_recvmsg(args[0], args[1], args[2]).await,
         SYSCALL_READAHEAD => sys_readahead(args[0], args[1], args[2]),
-        SYSCALL_MPROTECE => sys_mprotect(args[0].into(), args[1], args[2] as _),
+        SYSCALL_MPROTECT => sys_mprotect(args[0].into(), args[1], args[2] as _),
         SYSCALL_MUNLOCK => sys_temp(syscall_id),
         SYSCALL_MLOCKALL => sys_temp(syscall_id),
         SYSCALL_MUNLOCKALL => sys_temp(syscall_id),

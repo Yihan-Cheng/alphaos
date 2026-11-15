@@ -184,23 +184,34 @@ impl UserVmSpace {
     }
 
     pub fn reset_heap_break(&mut self, new_brk: VirtAddr) -> VirtAddr {
-        if new_brk.0 == 0 || new_brk.0 >= Constant::USER_ADDR_SPACE.end {
+        if new_brk.0 == 0 {
+            return self.brk.end;
+        }
+        if new_brk < self.brk.start
+            || new_brk.0 >= Constant::USER_ADDR_SPACE.end
+            || new_brk.0 >= Constant::USER_SHARE_BEG.min(Constant::USER_FILE_BEG)
+        {
             return self.brk.end;
         }
         let range = match self.find_heap() {
             Some(heap) => heap.range_vpn(),
             None => {
                 if new_brk > self.brk.end {
-                    self.push_area(
-                        UserVmArea::new(
-                            self.brk.start..new_brk,
-                            UserVmAreaType::Heap,
-                            MapPerm::R | MapPerm::W | MapPerm::U,
-                        ), 
-                        None
+                    let new_range = self.brk.start.floor()..new_brk.ceil();
+                    if self.areas.is_range_free(new_range.clone()).is_err() {
+                        return self.brk.end;
+                    }
+                    let heap_vma = UserVmArea::new(
+                        self.brk.start..new_brk,
+                        UserVmAreaType::Heap,
+                        MapPerm::R | MapPerm::W | MapPerm::U,
                     );
-                    self.brk.end = new_brk;
-                    return new_brk;
+                    if self.areas.try_insert(heap_vma.range_vpn(), heap_vma).is_ok() {
+                        self.brk.end = new_brk;
+                        return new_brk;
+                    } else {
+                        return self.brk.end;
+                    }
                 } else {
                     return self.brk.end;
                 }
@@ -217,9 +228,9 @@ impl UserVmSpace {
                     let heap = self.areas.get_mut(range.start).unwrap();
                     heap.range_va.end = new_brk;
                     self.brk.end = new_brk;
-                    return new_brk
+                    return new_brk;
                 }
-                Err(_) => return self.brk.end
+                Err(_) => return self.brk.end,
             }
         } else if new_brk >= self.brk.start {
             while let Some(range) = self.find_heap().map(|vma| vma.range_vpn()) {
@@ -231,7 +242,7 @@ impl UserVmSpace {
                 if new_range.start >= new_range.end {
                     let heap = self.areas.force_remove_one(range);
                     heap.unmap(&mut self.page_table);
-                    self.brk.end = new_brk.max(self.brk.start);
+                    self.brk.end = self.brk.start;
                 } else {
                     match self.areas.reduce_back(new_range) {
                         Ok(_) => {
@@ -241,7 +252,7 @@ impl UserVmSpace {
                             self.brk.end = new_brk;
                             return new_brk;
                         }
-                        Err(_) => return self.brk.end
+                        Err(_) => return self.brk.end,
                     }
                 }
             }
@@ -356,19 +367,27 @@ impl UserVmSpace {
         let mut mid: UserVmArea;
         let old_range;
         let new_range;
+        let matched_range = self.areas.range(vpn..vpn+pg_len).next().map(|(r, _)| r);
         if let Some((range_vpn, front)) = self.areas.get_key_value_mut(vpn) {
             mid = front.split_off(va.floor());
             new_range = front.range_vpn();
             old_range = range_vpn;
-        } else {
-            if let Some((range_vpn, front)) = self.areas.range_mut(vpn..vpn+pg_len).next() {
-                mid = front.split_off(va.floor());
-                new_range = front.range_vpn();
-                old_range = range_vpn;
-            } else {
-                log::warn!("[unmap] no matched area");
-                return Err(SysError::EINVAL);
+        } else if let Some(vma_range) = matched_range {
+            mid = self.areas.force_remove_one(vma_range);
+            if vpn + pg_len < mid.range_vpn().end {
+                let back = mid.split_off(vpn + pg_len);
+                if !back.range_va.is_empty() {
+                    self.areas.try_insert(back.range_vpn(), back).map_err(|_| {
+                        log::warn!("[unmap] try insert error");
+                        SysError::EFAULT
+                    })?;
+                }
             }
+            mid.unmap(&mut self.page_table);
+            return Ok(mid);
+        } else {
+            log::warn!("[unmap] no matched area");
+            return Err(SysError::EINVAL);
         }
 
         if new_range.is_empty() {
@@ -393,6 +412,112 @@ impl UserVmSpace {
         mid.unmap(&mut self.page_table);
 
         Ok(mid)
+    }
+
+    /// Dynamically change protection flags of the memory range [va, va + len)
+    pub fn protect(&mut self, va: VirtAddr, len: usize, perm: MapPerm) -> Result<(), SysError> {
+        if va.page_offset() != 0 {
+            return Err(SysError::EINVAL);
+        }
+        if len == 0 {
+            return Ok(());
+        }
+        let end_va = va.0.checked_add(len).ok_or(SysError::ENOMEM)?;
+        if end_va > Constant::USER_ADDR_SPACE.end {
+            return Err(SysError::ENOMEM);
+        }
+
+        let start_vpn = va.floor();
+        let end_vpn = VirtAddr::from(end_va).ceil();
+
+        // 1. Validate complete coverage and permission constraints across [start_vpn, end_vpn)
+        let mut check_vpn = start_vpn;
+        while check_vpn < end_vpn {
+            if let Some(vma) = self.areas.get(check_vpn) {
+                if perm.contains(MapPerm::W) && vma.map_flags.contains(MapFlags::SHARED) {
+                    if let UserVmFile::File(ref file) = vma.file {
+                        if !file.writable() {
+                            return Err(SysError::EACCES);
+                        }
+                    }
+                }
+                check_vpn = vma.range_vpn().end;
+            } else {
+                return Err(SysError::ENOMEM);
+            }
+        }
+
+        // 2. Modify permissions of each overlapping VMA in [start_vpn, end_vpn)
+        let mut curr_vpn = start_vpn;
+        while curr_vpn < end_vpn {
+            let vma_range = self.areas.get(curr_vpn).unwrap().range_vpn();
+            let mut vma = self.areas.force_remove_one(vma_range);
+
+            // If VMA starts before start_vpn, preserve prefix with original permissions
+            if vma.range_vpn().start < start_vpn {
+                let mid_and_back = vma.split_off(start_vpn);
+                self.areas.try_insert(vma.range_vpn(), vma).map_err(|_| SysError::EFAULT)?;
+                vma = mid_and_back;
+            }
+
+            // If VMA extends past end_vpn, preserve suffix with original permissions
+            if vma.range_vpn().end > end_vpn {
+                let back = vma.split_off(end_vpn);
+                self.areas.try_insert(back.range_vpn(), back).map_err(|_| SysError::EFAULT)?;
+            }
+
+            // Update VMA permissions
+            vma.map_perm = perm;
+
+            // Synchronize page table entries and flush TLB for all present physical frames
+            for (&vpn, frame) in vma.frames.iter() {
+                if let Some((pte, _)) = self.page_table.find_pte(vpn) {
+                    if pte.is_valid() {
+                        if !perm.contains(MapPerm::R) {
+                            pte.set_readable(false);
+                        } else {
+                            pte.set_readable(true);
+                        }
+
+                        if !perm.contains(MapPerm::X) {
+                            pte.set_executable(false);
+                        } else {
+                            pte.set_executable(true);
+                        }
+
+                        if !perm.contains(MapPerm::W) {
+                            pte.set_writable(false);
+                        } else {
+                            if frame.get_owners() > 1 && !vma.map_flags.contains(MapFlags::SHARED) {
+                                pte.set_writable(false);
+                            } else {
+                                pte.set_writable(true);
+                            }
+                        }
+
+                        unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
+                    }
+                }
+            }
+
+            let next_vpn = vma.range_vpn().end;
+            self.areas.try_insert(vma.range_vpn(), vma).map_err(|_| SysError::EFAULT)?;
+            curr_vpn = next_vpn;
+        }
+
+        // 3. Try to merge contiguous adjacent VMAs that now share identical flags and permissions
+        if start_vpn.0 > 0 {
+            if let Some(prev) = self.areas.get(start_vpn - 1) {
+                let prev_start = prev.range_vpn().start;
+                let _ = self.try_union(prev_start, end_vpn.0 - prev_start.0);
+            } else {
+                let _ = self.try_union(start_vpn, end_vpn.0 - start_vpn.0);
+            }
+        } else {
+            let _ = self.try_union(start_vpn, end_vpn.0 - start_vpn.0);
+        }
+
+        Ok(())
     }
     
     pub fn check_free(&self, va: VirtAddr, len: usize) -> Result<(), ()> {

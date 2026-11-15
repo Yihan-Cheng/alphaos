@@ -31,6 +31,7 @@ const SYSCALL_EXECVE: usize = 221;
 const SYSCALL_WAITPID: usize = 260;
 const SYSCALL_MUNMAP: usize = 215;
 const SYSCALL_MREMAP: usize = 216;
+const SYSCALL_MPROTECT: usize = 226;
 const SYSCALL_MMAP: usize = 222;
 
 #[cfg(target_arch="riscv64")]
@@ -218,6 +219,10 @@ pub fn sys_mmap(addr: usize, len: usize, prot: i32, flags: i32, fd: usize, offse
 
 pub fn sys_mremap(old_addr: usize, old_size: usize, new_size: usize, flags: i32, new_addr:usize) -> isize {
     syscall(SYSCALL_MREMAP, [old_addr, old_size, new_size, flags as _, new_addr, 0])
+}
+
+pub fn sys_mprotect(addr: usize, len: usize, prot: i32) -> isize {
+    syscall(SYSCALL_MPROTECT, [addr, len, prot as _, 0, 0, 0])
 }
 
 pub fn sys_shutdown(magic1: i32, magic2: i32, cmd: u32, args: usize) -> isize {

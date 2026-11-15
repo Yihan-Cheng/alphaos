@@ -311,13 +311,16 @@ bitflags! {
 #[allow(missing_docs, unused)]
 impl PageFaultAccessType {
     pub fn can_access(self, flag: MapPerm) -> bool {
-        if !flag.contains(MapPerm::R) {
+        if self.contains(Self::READ) && !flag.contains(MapPerm::R) {
             return false;
         }
         if self.contains(Self::WRITE) && !flag.contains(MapPerm::W) {
             return false;
         }
         if self.contains(Self::EXECUTE) && !flag.contains(MapPerm::X) {
+            return false;
+        }
+        if flag.is_empty() || flag == MapPerm::U {
             return false;
         }
         true
@@ -403,6 +406,8 @@ pub trait UserVmSpaceHal: Sized {
     fn alloc_anon_area(&mut self, va: VirtAddr, len: usize, perm: MapPerm, flags: MmapFlags, shm_id: usize, pid: usize) -> Result<VirtAddr, SysError>;
 
     fn unmap(&mut self, va: VirtAddr, len: usize) -> Result<UserVmArea, SysError>;
+
+    fn protect(&mut self, va: VirtAddr, len: usize, perm: MapPerm) -> Result<(), SysError>;
 
     fn translate_vpn(&self, vpn: VirtPageNum) -> Option<PhysPageNum> {
         self.get_page_table().translate_vpn(vpn)

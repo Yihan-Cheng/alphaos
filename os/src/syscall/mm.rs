@@ -141,8 +141,20 @@ pub fn sys_mmap(
         return Err(SysError::EINVAL);
     }
 
+    let end_addr = addr.0.checked_add(length).ok_or(SysError::ENOMEM)?;
+    if end_addr > Constant::USER_ADDR_SPACE.end {
+        return Err(SysError::ENOMEM);
+    }
+
+    if !flags.contains(MmapFlags::MAP_ANONYMOUS) {
+        task.with_fd_table(|t| t.get_file(fd))?;
+    }
+
     if flags.contains(MmapFlags::MAP_FIXED) {
-        task.with_mut_vm_space(|m| m.unmap(addr, length))?;
+        if addr.page_offset() != 0 {
+            return Err(SysError::EINVAL);
+        }
+        let _ = sys_munmap(addr, length);
     }
 
     match flags.intersection(MmapFlags::MAP_TYPE_MASK) {
@@ -191,15 +203,18 @@ pub fn sys_munmap(addr: VirtAddr, mut length: usize) -> SysResult {
     if addr.page_offset() != 0 || length == 0 {
         return Err(SysError::EINVAL);
     }
+    let end_addr = addr.0.checked_add(length).ok_or(SysError::EINVAL)?;
+    if end_addr > Constant::USER_ADDR_SPACE.end {
+        return Err(SysError::EINVAL);
+    }
     length = (length - 1 + Constant::PAGE_SIZE) & !(Constant::PAGE_SIZE - 1);
     task.with_mut_vm_space(|m| {
         let end_vpn = (addr + length).ceil();
         let mut cur_vpn = addr.floor();
         while cur_vpn < end_vpn {
-            if let Ok(vma) = m.unmap(cur_vpn.start_addr(), length) {
-                let new_vpn = vma.range_vpn().end;
-                length -= (new_vpn.0 - cur_vpn.0) << Constant::PAGE_SIZE_BITS;
-                cur_vpn = new_vpn;
+            let cur_len = (end_vpn.0 - cur_vpn.0) << Constant::PAGE_SIZE_BITS;
+            if let Ok(vma) = m.unmap(cur_vpn.start_addr(), cur_len) {
+                cur_vpn = vma.range_vpn().end;
             } else {
                 break;
             }
@@ -210,30 +225,23 @@ pub fn sys_munmap(addr: VirtAddr, mut length: usize) -> SysResult {
 }
 
 /// syscall mprotect
-pub fn sys_mprotect(addr: VirtAddr, mut length: usize, prot: i32) -> SysResult {
-    if addr.page_offset() != 0 || length == 0 || length % Constant::PAGE_SIZE != 0 {
+pub fn sys_mprotect(addr: VirtAddr, length: usize, prot: i32) -> SysResult {
+    if addr.page_offset() != 0 {
         return Err(SysError::EINVAL);
     }
-    let prot = MmapProt::from_bits_truncate(prot);
-    let perm = MapPerm::from(prot);
-    // println!("[mprotect] {:#x} {:#x} {:?}", addr.0, length, prot);
+    if length == 0 {
+        return Ok(0);
+    }
+    // Only PROT_READ (0x1), PROT_WRITE (0x2), PROT_EXEC (0x4) are standard permission bits
+    if (prot & !0x7) != 0 {
+        return Err(SysError::EINVAL);
+    }
+    let prot_flags = MmapProt::from_bits_truncate(prot);
+    let perm = MapPerm::from(prot_flags);
+
     let task = current_task().unwrap().clone();
-    task.with_mut_vm_space(|vm| -> SysResult {
-        let end_vpn = (addr + length).ceil();
-        let mut cur_vpn = addr.floor();
-        while cur_vpn < end_vpn {
-            if let Ok(mut vma) = vm.unmap(cur_vpn.start_addr(), length) {
-                let new_vpn = vma.range_vpn().end;
-                length -= (new_vpn.0 - cur_vpn.0) << Constant::PAGE_SIZE_BITS;
-                cur_vpn = new_vpn;
-                vma.map_perm = perm;
-                vm.push_area(vma, None);
-            } else {
-                break;
-            }
-        }
-        Ok(0)
-    })
+    task.with_mut_vm_space(|vm| vm.protect(addr, length, perm))?;
+    Ok(0)
 }
 
 /// syscall
@@ -247,8 +255,8 @@ pub fn sys_mremap(
     if old_addr.page_offset() != 0 {
         return Err(SysError::EINVAL);
     }
-    old_size = (old_size - 1 + Constant::PAGE_SIZE) & !(Constant::PAGE_SIZE);
-    new_size = (new_size - 1 + Constant::PAGE_SIZE) & !(Constant::PAGE_SIZE);
+    old_size = (old_size - 1 + Constant::PAGE_SIZE) & !(Constant::PAGE_SIZE - 1);
+    new_size = (new_size - 1 + Constant::PAGE_SIZE) & !(Constant::PAGE_SIZE - 1);
     let flags = MremapFlags::from_bits(flags).ok_or(SysError::EINVAL)?;
     if (flags.contains(MremapFlags::FIXED) | flags.contains(MremapFlags::DONTUNMAP))
         && !flags.contains(MremapFlags::MAYMOVE)
