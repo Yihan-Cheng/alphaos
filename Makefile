@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := all
-.PHONY: all build kernel-rv kernel-la prepare-baseline test unit run smoke official prepare-tests check handoff
+.PHONY: all build kernel-rv kernel-la prepare-baseline test unit run smoke basic basic-all official prepare-tests check handoff
 all: build
 build:
 	./automation/build.sh all
@@ -17,6 +17,11 @@ run:
 	./automation/run.sh $(ARCH)
 smoke:
 	./automation/test.sh smoke $(or $(ARCH),riscv64)
+basic:
+	./automation/test.sh basic $(or $(ARCH),riscv64)
+basic-all:
+	./automation/test.sh basic riscv64
+	./automation/test.sh basic loongarch64
 official:
 	./automation/test.sh official
 prepare-tests:
