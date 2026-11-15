@@ -609,3 +609,11 @@ R05 固定稳定身份与复用防护、unlink/rename 会话、登记/重验与�
   2. **LoongArch64 架构**：通过向 QEMU ACPI/GED 关机 I/O 端口或特定寄存器写关机命令，并在 `sys_reboot` 与内核出口打通关机逻辑。
 - **状态**：进入实施验证。
 
+### D04-05 · 动态链接器软链接配置规范与 POSIX basic 自动化判定体系（2026-11-15 确认）
+- **背景**：大赛官方基本测例（`basic` 目录 32 个测例）及动态库依赖程序在 ELF 头部指定了解释器路径（RISC-V64 为 `/lib/ld-linux-riscv64-lp64d.so.1`，LoongArch64 为 `/lib64/ld-linux-loongarch-lp64d.so.1`），若根文件系统缺少对物理库目录的软链接将导致动态加载失败报 `ENOENT`。
+- **决定**：
+  1. **环境准备软链接规范**：遵循大赛标准环境约定，通过根文件系统符号链接将 `/lib` 及 `/lib64` 的解释器与核心共享库（`libc.so`, `libm.so`）指向对应架构的实际路径；
+  2. **自动化判定体系与留存证据**：实现 `automation/eval_basic.py`，通过 QMP 控制与原始串口输出流双通道驱动真实 QEMU，严格依据大赛断言对 32 个系统调用逐一断言并运行整组 `basic_testcode.sh`，生成真实 `serial.log`, `commands.json`, `result.json`，确保无人工虚构成绩；
+  3. **标准返回值规范**：确立了 `sys_waitpid` 的 `(code & 0xFF) << 8` 编码格式、`brk` 步长精准递增、`unlinkat` 路径安全等系统调用行为规范。
+- **状态**：双架构（RV64/LA64）均达成 32/32（100%）通过，评测脚本与文档已合入主干（Commit `59fd960`）。
+
