@@ -34,8 +34,8 @@ pub struct UContext {
     pub uc_stack: SigStack,
     /// the current context block list: SigSet
     pub uc_sigmask: usize,
-    /// (todo) align to the call standard
-    pub uc_sig: [usize; 16],
+    /// align to the call standard: 128 bytes total for sigset_t (16 * 8)
+    pub uc_sig: [usize; 15],
     /// save machine state
     pub uc_mcontext: MContext, 
 }
@@ -53,12 +53,28 @@ pub struct SigStack {
 }
 
 impl SigStack {
+    pub const SS_ONSTACK: i32 = 1;
+    pub const SS_DISABLE: i32 = 2;
+    pub const MINSIGSTKSZ: usize = 2048;
+
     pub fn new() -> Self {
         Self {
             ss_sp: 0,
-            ss_flags: 0,
+            ss_flags: Self::SS_DISABLE,
             ss_size: 0,
         }
+    }
+
+    pub fn is_disabled(&self) -> bool {
+        (self.ss_flags & Self::SS_DISABLE) != 0 || self.ss_size == 0
+    }
+
+    pub fn on_sig_stack(&self, sp: usize) -> bool {
+        !self.is_disabled() && sp >= self.ss_sp && sp < self.ss_sp.saturating_add(self.ss_size)
+    }
+
+    pub fn stack_top(&self) -> usize {
+        self.ss_sp.saturating_add(self.ss_size) & !0xf
     }
 }
 
@@ -70,7 +86,7 @@ impl UContextHal for UContext {
             uc_link: 0,
             uc_stack: uc_stack,
             uc_sigmask: old_blocked_sigs,
-            uc_sig: [0; 16],
+            uc_sig: [0; 15],
             uc_mcontext: MContext { user_x: cx.x, fpstate: [0; 66]},
         };
         ucx.uc_mcontext.user_x[0] = cx.sepc;

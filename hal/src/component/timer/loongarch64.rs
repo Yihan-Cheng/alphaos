@@ -17,16 +17,19 @@ impl TimerHal for Timer {
         counter
     }
     fn set_timer(timer: usize) {
-        let cur = Timer::read();
-        let init_val = if cur > timer {
-            4
-        } else {
-            (timer - cur + 3) & !3
-        };
-        register::tcfg::set_init_val(init_val);
         register::ticlr::clear_timer_interrupt();
-        register::tcfg::set_en(true);
-        register::tcfg::set_periodic(true);
+        let cur = Timer::read();
+        let min_delta = (Timer::get_timer_freq() / 100).max(10_000);
+        let delta = if timer > cur && timer - cur >= min_delta {
+            timer - cur
+        } else {
+            min_delta
+        };
+        let init_val = (delta + 3) & !3;
+        let tcfg_val = init_val | 1; // En=1, Periodic=0
+        unsafe {
+            core::arch::asm!("csrwr {}, 0x41", in(reg) tcfg_val);
+        }
     }
 
     fn get_timer_freq() -> usize {

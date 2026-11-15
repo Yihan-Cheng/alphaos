@@ -6,7 +6,7 @@ use alloc::sync::Arc;
 use fatfs::info;
 use hal::{addr::VirtAddr, println, signal::{sigreturn_trampoline_addr, SigStack, UContext, UContextHal}, trap::TrapContextHal};
 
-use crate::{mm::{vm::UserVmSpaceHal, UserPtrRaw}, signal::{KSigAction, LinuxSigInfo, SigAction, SigActionFlag, SigHandler, SigInfo, SigSet, SIGCHLD, SIGKILL, SIGSTOP}, task::INITPROC_PID, trap::trap_return};
+use crate::{mm::{vm::UserVmSpaceHal, UserPtrRaw}, signal::{core_sig_handler, KSigAction, LinuxSigInfo, SigAction, SigActionFlag, SigHandler, SigInfo, SigSet, SIGCHLD, SIGKILL, SIGSEGV, SIGSTOP}, task::INITPROC_PID, trap::trap_return};
 
 use super::task::TaskControlBlock;
 
@@ -16,11 +16,20 @@ impl TaskControlBlock {
     /// once the leader thread change the sig action
     /// all its follower should change
     pub fn set_sigaction(&self, signo: usize, sigaction: KSigAction) {
-        //info!("[TCB] sync all child thread sigaction");
-        // self.sig_manager.lock().set_sigaction(signo, sigaction);
         self.with_mut_thread_group(|tg| {
             for thread in tg.iter() {
                 thread.sig_manager.lock().set_sigaction(signo, sigaction);
+            }
+        })
+    }
+
+    fn reset_sigaction_other_threads(&self, signo: usize, sigaction: KSigAction) {
+        let my_tid = self.tid();
+        self.with_mut_thread_group(|tg| {
+            for thread in tg.iter() {
+                if thread.tid() != my_tid {
+                    thread.sig_manager.lock().set_sigaction(signo, sigaction);
+                }
             }
         })
     }
@@ -95,81 +104,111 @@ impl TaskControlBlock {
         loop {
             let mut sig_manager = self.sig_manager.lock();
             if let Some(sig) = sig_manager.dequeue_one() {
-                // handle a signal
-                // assert!(sig.si_signo != 0);
                 let sig_action = sig_manager.sig_handler[sig.si_signo];
-                // log::info!("[check_and_handle] task {} action {:?}", self.tid(), sig_action);
-                let sa_flags = SigActionFlag::from_bits_truncate(sig_action.sa.sa_flags);
-                if sa_flags.contains(SigActionFlag::SA_ONSTACK) {
-                        log::warn!("using new signal stack");
-                        // todo
-                };
+                let sa_flags = SigActionFlag::from_bits_truncate(sig_action.sa.sa_flags as u32);
+                let from_sigsuspend = sig_manager.saved_sigmask.is_some();
                 let trap_cx = self.trap_context.exclusive_access();
-                
-                if sa_flags.contains(SigActionFlag::SA_RESTART) && is_intr {
+
+                if sa_flags.contains(SigActionFlag::SA_RESTART) && is_intr && !from_sigsuspend {
                     *trap_cx.sepc() -= 4;
                     trap_cx.set_ret_nth(0, old_a0);
-                    is_intr = false
+                    is_intr = false;
                 }
 
-                
-
                 if sig_action.is_user {
-                    let old_blocked_sigs = sig_manager.blocked_sigs; // save for later restore
+                    if sa_flags.contains(SigActionFlag::SA_RESETHAND)
+                        && sig.si_signo != SIGKILL
+                        && sig.si_signo != SIGSTOP
+                    {
+                        let dfl = KSigAction::new(sig.si_signo, false);
+                        sig_manager.sig_handler[sig.si_signo] = dfl;
+                        self.reset_sigaction_other_threads(sig.si_signo, dfl);
+                    }
+
+                    let old_blocked_sigs = sig_manager
+                        .saved_sigmask
+                        .take()
+                        .unwrap_or(sig_manager.blocked_sigs);
                     if !sa_flags.contains(SigActionFlag::SA_NODEFER) {
                         sig_manager.blocked_sigs.add_sig(sig.si_signo);
-                    };
+                    }
                     sig_manager.blocked_sigs |= sig_action.sa.sa_mask[0];
+                    sig_manager.blocked_sigs.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
+
                     // save fx state
                     trap_cx.fx_encounter_signal();
-                    // push the current Ucontext into user stack
-                    // (todo) notice that user may provide signal stack
-                    // but now we dont support this flag
-                    if sa_flags.contains(SigActionFlag::SA_ONSTACK) {
-                        log::warn!("using new signal stack");
-                        // todo
+
+                    // Select normal user stack or alternate signal stack (sigaltstack)
+                    let current_sp = *trap_cx.sp();
+                    let alt_stack = self.get_signal_stack();
+                    let base_sp = match alt_stack {
+                        Some(stack)
+                            if sa_flags.contains(SigActionFlag::SA_ONSTACK)
+                                && !stack.is_disabled()
+                                && !stack.on_sig_stack(current_sp) =>
+                        {
+                            stack.stack_top()
+                        }
+                        _ => current_sp,
                     };
 
+                    let mut new_sp = (base_sp - size_of::<UContext>()) & !0xf;
+                    let mut ucontext =
+                        UContext::save_current_context(old_blocked_sigs.bits(), trap_cx);
+                    ucontext.uc_link = sig_manager.top_ucontext();
+                    if let Some(stack) = alt_stack {
+                        ucontext.uc_stack = stack;
+                    }
 
-                    let sp = *trap_cx.sp();
-                    let mut new_sp = sp - size_of::<UContext>();
-                    let ucontext = UContext::save_current_context(old_blocked_sigs.bits(), trap_cx);
-                    let dst = 
-                        UserPtrRaw::new(new_sp as *mut UContext).ensure_write(&mut self.get_vm_space().lock()).unwrap();
-                    // println!("copy_out to {:#x}", new_sp);
-                    // copy_out(&mut self.get_vm_space().lock(), VirtAddr(new_sp), ucontext_bytes);
+                    let Some(dst) = UserPtrRaw::new(new_sp as *mut UContext)
+                        .ensure_write(&mut self.get_vm_space().lock())
+                    else {
+                        drop(sig_manager);
+                        log::warn!(
+                            "[check_and_handle] invalid signal stack pointer {:#x}, terminating with SIGSEGV",
+                            new_sp
+                        );
+                        core_sig_handler(SIGSEGV as i32);
+                        break;
+                    };
                     dst.write(ucontext);
-                    self.set_sig_ucontext_ptr(new_sp);
-                    
-                    // the first argument of every signal handlers is signo
+                    let ucontext_addr = new_sp;
+                    sig_manager.push_ucontext(ucontext_addr);
+                    self.set_sig_ucontext_ptr(ucontext_addr);
+
+                    // First argument of every signal handler is signo
                     trap_cx.set_arg_nth(0, sig.si_signo);
 
-                    // SA_SIGINFO flag is set, need to pass more args
-                    // void (*sa_sigaction)(int, siginfo_t *, void *ucontext)
+                    // SA_SIGINFO: void (*sa_sigaction)(int, siginfo_t *, void *ucontext)
                     if sa_flags.contains(SigActionFlag::SA_SIGINFO) {
-                        log::warn!("using SA_SIGINFO flags, pass more arguments");
-                        // the second argument
-                        trap_cx.set_arg_nth(2, new_sp);
-                        // the third argument
+                        trap_cx.set_arg_nth(2, ucontext_addr);
                         let mut siginfo_v = LinuxSigInfo::default();
                         siginfo_v.si_signo = sig.si_signo as _;
                         siginfo_v.si_code = sig.si_code;
+                        siginfo_v._pad[0] = sig.si_pid.unwrap_or(0) as i32;
                         siginfo_v._pad[1] = sig.si_pid.unwrap_or(0) as i32;
-                        new_sp -= size_of::<LinuxSigInfo>();
-                        let dst = 
-                            UserPtrRaw::new(new_sp as *mut LinuxSigInfo).ensure_write(&mut self.get_vm_space().lock()).unwrap();
+                        new_sp = (new_sp - size_of::<LinuxSigInfo>()) & !0xf;
+                        let Some(dst) = UserPtrRaw::new(new_sp as *mut LinuxSigInfo)
+                            .ensure_write(&mut self.get_vm_space().lock())
+                        else {
+                            drop(sig_manager);
+                            core_sig_handler(SIGSEGV as i32);
+                            break;
+                        };
                         dst.write(siginfo_v);
                         trap_cx.set_arg_nth(1, new_sp);
                     }
 
-                    // set the current trap cx sepc to reach user handler
-                    // log::info!("set signal handler sepc: {:x}", sig_action.sa.sa_handler as *const usize as usize);
-                    *trap_cx.sepc() = sig_action.sa.sa_handler as *const usize as usize;
-                    // sp
+                    *trap_cx.sepc() = sig_action.sa.sa_handler;
                     *trap_cx.sp() = new_sp;
-                    // ra: when user signal handler ended, return to sigreturn_trampoline
-                    // which calls sys_sigreturn
-                    *trap_cx.ra() = sigreturn_trampoline_addr();
+                    let restorer = if sa_flags.contains(SigActionFlag::SA_RESTORER)
+                        && sig_action.sa.sa_restorer != 0
+                    {
+                        sig_action.sa.sa_restorer
+                    } else {
+                        sigreturn_trampoline_addr()
+                    };
+                    *trap_cx.ra() = restorer;
                     *trap_cx.tp() = ucontext.uc_mcontext.get_tp();
 
                     break;
@@ -181,8 +220,14 @@ impl TaskControlBlock {
                         )
                     };
                     handler(sig.si_signo as i32);
+                    if self.is_zombie() || self.is_stopped() {
+                        break;
+                    }
                 }
             } else {
+                if let Some(saved) = sig_manager.saved_sigmask.take() {
+                    sig_manager.blocked_sigs = saved;
+                }
                 break;
             }
         }
@@ -209,7 +254,7 @@ impl Future for IntrBySignalFuture {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let has_signal = !(self.task.sig_manager.lock().bitmap & !self.mask).is_empty();
+        let has_signal = self.task.sig_manager.lock().check_pending_flag(!self.mask);
         if has_signal {
             log::warn!("[IntrBySignalFuture] received interupt signal");
             Poll::Ready(())

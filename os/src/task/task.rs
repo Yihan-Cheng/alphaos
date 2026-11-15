@@ -499,8 +499,9 @@ impl TaskControlBlock {
         // close fd on exec
         self.with_mut_fd_table(|fd_table|fd_table.do_close_on_exec());
 
-        // reset the signal manager on exec
+        // reset the signal manager and alternate signal stack on exec
         self.with_mut_sig_manager(|sig_manager| sig_manager.reset_on_exec());
+        *self.sig_stack.lock() = None;
 
         // initialize trap_cx
         let mut trap_cx = TrapContext::app_init_context(
@@ -530,11 +531,12 @@ impl TaskControlBlock {
         let cwd;
         let itimers;
         let elf;
-        let sig_manager = new_shared(
-            match flag.contains(CloneFlags::SIGHAND) {
-            true => SigManager::from_another(&self.sig_manager.lock()),
-            false => SigManager::new(),
-        });
+        let sig_manager = new_shared(SigManager::from_another(&self.sig_manager.lock()));
+        let child_sig_stack = if flag.contains(CloneFlags::VM) {
+            None
+        } else {
+            *self.sig_stack.lock()
+        };
 
         if flag.contains(CloneFlags::THREAD){
             is_leader = false;
@@ -601,7 +603,7 @@ impl TaskControlBlock {
             pgid,
             sig_manager,
             sig_ucontext_ptr: AtomicUsize::new(0),
-            sig_stack: new_shared(None),
+            sig_stack: new_shared(child_sig_stack),
             cwd,
             elf,
             itimers,

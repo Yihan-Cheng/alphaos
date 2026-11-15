@@ -43,38 +43,46 @@ fn add_awaiter(fm: &mut FutexManager, task: &Arc<TaskControlBlock>, key: FutexHa
 /// get futex
 #[allow(unused_variables)]
 pub async fn sys_futex(
-    uaddr: usize, mut futex_op: i32, val: u32,
+    uaddr_raw: usize, mut futex_op: i32, val: u32,
     timeout: SendWrapper<*const TimeSpec>, // or val2: u32
-    uaddr2: usize, val3: u32
+    uaddr2_raw: usize, val3: u32
 ) -> SysResult {
+    if uaddr_raw == 0 || (uaddr_raw & 0x3) != 0 {
+        return Err(SysError::EINVAL);
+    }
     let _sum = SumGuard::new();
-    let uaddr = unsafe {
-        &*(uaddr as *mut AtomicU32)
-    };
-    let uaddr2 = unsafe {
-        &*(uaddr2 as *mut AtomicU32)
-    };
+    let task = current_task().unwrap().clone();
+    {
+        let mut vm = task.get_vm_space().lock();
+        UserPtrRaw::new(uaddr_raw as *const AtomicU32)
+            .ensure_read(&mut vm)
+            .ok_or(SysError::EFAULT)?;
+    }
+    let uaddr = unsafe { &*(uaddr_raw as *const AtomicU32) };
 
     let is_private = futex_op & FUTEX_PRIVATE_FLAG_BITMASK != 0;
     let is_realtime = futex_op & FUTEX_CLOCK_REALTIME_BITMASK != 0;
     futex_op &= !(FUTEX_PRIVATE_FLAG_BITMASK | FUTEX_CLOCK_REALTIME_BITMASK);
 
     let futex_op = FutexOp::from(futex_op);
-    let task = current_task().unwrap().clone();
-    
+    if is_realtime && !matches!(futex_op, FutexOp::Wait | FutexOp::WaitBitset) {
+        return Err(SysError::ENOSYS);
+    }
+
     log::info!("[sys_futex] task {}, futexop {:?}", task.tid(), futex_op);
     let key = if is_private {
         FutexHashKey::Private {
             mm: task.get_raw_vm_ptr(),
-            vaddr: VirtAddr::from(uaddr as *const _ as usize),
+            vaddr: VirtAddr::from(uaddr_raw),
         }
     } else {
         let paddr = task.with_mut_vm_space(|vm| {
             translate_uva_checked(
-                vm, 
-                VirtAddr::from(uaddr as *const _ as usize), 
-                PageFaultAccessType::WRITE
-            ).ok_or(SysError::EINVAL)
+                vm,
+                VirtAddr::from(uaddr_raw),
+                PageFaultAccessType::READ,
+            )
+            .ok_or(SysError::EFAULT)
         })?;
         FutexHashKey::Shared { paddr }
     };
@@ -84,58 +92,50 @@ pub async fn sys_futex(
             let mask = if futex_op == FutexOp::WaitBitset {
                 if val3 == 0 {
                     return Err(SysError::EINVAL);
-                } 
+                }
                 val3
             } else {
                 FutexWaiter::FUTEX_BITSET_MATCH_ANY
             };
-            
-            if timeout.0.is_null() {
-                {
-                    if uaddr.load(Ordering::Acquire) != val {
-                        return Err(SysError::EAGAIN);
-                    }
-                    // lock futex manager before check
-                    let mut fm = futex_manager();
-                    if uaddr.load(Ordering::Acquire) != val {
-                        return Err(SysError::EAGAIN);
-                    }
-                    add_awaiter(&mut fm, &task, key, mask);
+
+            let timeout_dur = if !timeout.0.is_null() {
+                let ts = *UserPtrRaw::new(timeout.0)
+                    .ensure_read(&mut task.get_vm_space().lock())
+                    .ok_or(SysError::EFAULT)?
+                    .to_ref();
+                if !ts.is_valid() {
+                    return Err(SysError::EINVAL);
                 }
-                suspend_now().await;
+                let d: Duration = ts.into();
+                Some(d)
             } else {
+                None
+            };
+
+            if let Some(raw_timeout) = timeout_dur {
                 let dur;
                 {
                     if uaddr.load(Ordering::Acquire) != val {
                         return Err(SysError::EAGAIN);
                     }
-                    // lock futex manager before check
                     let mut fm = futex_manager();
                     if uaddr.load(Ordering::Acquire) != val {
                         return Err(SysError::EAGAIN);
                     }
-                    add_awaiter(&mut fm, &task, key, mask);
-                    let cur = get_current_time_duration();
-                    let timeout = unsafe {
-                        timeout.0.read()
-                    };
-                    if !timeout.is_valid() {
-                        return Err(SysError::EINVAL);
-                    }
-                    let timeout: Duration = timeout.into();
-                    if is_realtime {
-                        if timeout <= cur {
-                            task.set_running();
-                            if fm.remove_waiter(&key, task.tid()).is_none() {
-                                return Ok(0);
-                            }
-                            log::info!("[sys_futex] Woken by timeout");
+                    let is_abs = is_realtime || futex_op == FutexOp::WaitBitset;
+                    if is_abs {
+                        let cur = get_current_time_duration();
+                        if raw_timeout <= cur {
                             return Err(SysError::ETIMEOUT);
                         }
-                        dur = timeout - cur;
+                        dur = raw_timeout - cur;
                     } else {
-                        dur = timeout;
+                        if raw_timeout.is_zero() {
+                            return Err(SysError::ETIMEOUT);
+                        }
+                        dur = raw_timeout;
                     }
+                    add_awaiter(&mut fm, &task, key, mask);
                 }
                 let rem = suspend_timeout(&task, dur).await;
                 let mut fm = futex_manager();
@@ -147,11 +147,21 @@ pub async fn sys_futex(
                     log::info!("[sys_futex] Woken by timeout");
                     return Err(SysError::ETIMEOUT);
                 }
+            } else {
+                {
+                    if uaddr.load(Ordering::Acquire) != val {
+                        return Err(SysError::EAGAIN);
+                    }
+                    let mut fm = futex_manager();
+                    if uaddr.load(Ordering::Acquire) != val {
+                        return Err(SysError::EAGAIN);
+                    }
+                    add_awaiter(&mut fm, &task, key, mask);
+                }
+                suspend_now().await;
             }
             let mut fm = futex_manager();
-            let wake_up_sigs = task.with_sig_manager(|s| {
-                    !s.blocked_sigs
-                });
+            let wake_up_sigs = task.with_sig_manager(|s| !s.blocked_sigs);
             if task.with_sig_manager(|s| s.check_pending_flag(wake_up_sigs)) {
                 task.set_running();
                 if fm.remove_waiter(&key, task.tid()).is_none() {
@@ -160,7 +170,7 @@ pub async fn sys_futex(
                 log::info!("[sys_futex] Woken by signal");
                 return Err(SysError::EINTR);
             }
-            log::info!("[sys_futex] woken at {:#x}", uaddr as *const _ as usize);
+            log::info!("[sys_futex] woken at {:#x}", uaddr_raw);
             task.set_running();
             Ok(0)
         }
@@ -172,83 +182,121 @@ pub async fn sys_futex(
             return Err(SysError::EINVAL);
         }
         FutexOp::Requeue => {
-            let n_woke = futex_manager().wake(&key, val)?;
+            if uaddr2_raw == 0 || (uaddr2_raw & 0x3) != 0 {
+                return Err(SysError::EINVAL);
+            }
             let new_key = if is_private {
                 FutexHashKey::Private {
                     mm: task.get_raw_vm_ptr(),
-                    vaddr: (uaddr2 as *const _ as usize).into(),
+                    vaddr: uaddr2_raw.into(),
                 }
             } else {
                 let paddr = task.with_mut_vm_space(|vm| {
                     translate_uva_checked(
-                        vm, 
-                        (uaddr2 as *const _ as usize).into(), 
-                        PageFaultAccessType::WRITE
-                    ).ok_or(SysError::EINVAL)
+                        vm,
+                        uaddr2_raw.into(),
+                        PageFaultAccessType::READ,
+                    )
+                    .ok_or(SysError::EFAULT)
                 })?;
                 FutexHashKey::Shared { paddr }
             };
-            // info!("[sys_futex] requeue {:?} to {:?}", key, new_key);
-            let timeout = timeout.0 as usize;
-            futex_manager().requeue_waiters(key, new_key, timeout)?;
+            let n_req = (timeout.0 as usize) & (u32::MAX as usize);
+            let mut fm = futex_manager();
+            let n_woke = fm.wake(&key, val)?;
+            fm.requeue_waiters(key, new_key, n_req)?;
             Ok(n_woke)
         }
         FutexOp::CmpRequeue => {
-            if {
-                let _sum = SumGuard::new();
-                uaddr.load(Ordering::Acquire)
-            } != val3 {
-                return Err(SysError::EAGAIN);
+            if uaddr2_raw == 0 || (uaddr2_raw & 0x3) != 0 {
+                return Err(SysError::EINVAL);
             }
-            let n_woke = futex_manager().wake(&key, val)?;
             let new_key = if is_private {
                 FutexHashKey::Private {
                     mm: task.get_raw_vm_ptr(),
-                    vaddr: (uaddr2 as *const _ as usize).into(),
+                    vaddr: uaddr2_raw.into(),
                 }
             } else {
                 let paddr = task.with_mut_vm_space(|vm| {
                     translate_uva_checked(
-                        vm, 
-                        (uaddr2 as *const _ as usize).into(), 
-                        PageFaultAccessType::WRITE
-                    ).ok_or(SysError::EINVAL)
+                        vm,
+                        uaddr2_raw.into(),
+                        PageFaultAccessType::READ,
+                    )
+                    .ok_or(SysError::EFAULT)
                 })?;
                 FutexHashKey::Shared { paddr }
             };
-            let timeout = timeout.0 as usize;
-            futex_manager().requeue_waiters(key, new_key, timeout)?;
-            Ok(n_woke)
+            let n_req = (timeout.0 as usize) & (u32::MAX as usize);
+            let mut fm = futex_manager();
+            if uaddr.load(Ordering::Acquire) != val3 {
+                return Err(SysError::EAGAIN);
+            }
+            let n_woke = fm.wake(&key, val)?;
+            let n_requeued = fm.requeue_waiters(key, new_key, n_req)?;
+            Ok(n_woke + n_requeued)
         }
         FutexOp::WakeOp => {
             info!("[sys_futex] wake op");
-            let val2 = timeout.0 as u32;
+            if uaddr2_raw == 0 || (uaddr2_raw & 0x3) != 0 {
+                return Err(SysError::EINVAL);
+            }
+            {
+                let mut vm = task.get_vm_space().lock();
+                UserPtrRaw::new(uaddr2_raw as *mut AtomicU32)
+                    .ensure_write(&mut vm)
+                    .ok_or(SysError::EFAULT)?;
+            }
+            let uaddr2 = unsafe { &*(uaddr2_raw as *mut AtomicU32) };
+            let key2 = if is_private {
+                FutexHashKey::Private {
+                    mm: task.get_raw_vm_ptr(),
+                    vaddr: VirtAddr::from(uaddr2_raw),
+                }
+            } else {
+                let paddr = task.with_mut_vm_space(|vm| {
+                    translate_uva_checked(
+                        vm,
+                        VirtAddr::from(uaddr2_raw),
+                        PageFaultAccessType::WRITE,
+                    )
+                    .ok_or(SysError::EFAULT)
+                })?;
+                FutexHashKey::Shared { paddr }
+            };
+
+            let val2 = timeout.0 as usize as u32;
             let op = (val3 >> 28) & 0xF;
             let cmp = (val3 >> 24) & 0xF;
             let oparg = (val3 >> 12) & 0xFFF;
             let cmparg = val3 & 0xFFF;
-            
+
             let actual_oparg = if (op & FUTEX_OP_ARG_SHIFT) != 0 {
-                1 << oparg
+                if oparg >= 32 {
+                    return Err(SysError::EINVAL);
+                }
+                1u32 << oparg
             } else {
                 oparg
             };
 
+            let mut fm = futex_manager();
             let mut spin_times = 0;
             let mut oldval = uaddr2.load(Ordering::Acquire);
             loop {
-                let newval;
-                match op & 0x7 {
-                    FUTEX_OP_SET => newval = actual_oparg,
-                    FUTEX_OP_ADD => newval = oldval.wrapping_add(actual_oparg),
-                    FUTEX_OP_OR => newval = oldval | actual_oparg,
-                    FUTEX_OP_ANDN => newval = oldval & !actual_oparg,
-                    FUTEX_OP_XOR => newval = oldval ^ actual_oparg,
-                    _ => panic!("Unknown futex op"),
+                let newval = match op & 0x7 {
+                    FUTEX_OP_SET => actual_oparg,
+                    FUTEX_OP_ADD => oldval.wrapping_add(actual_oparg),
+                    FUTEX_OP_OR => oldval | actual_oparg,
+                    FUTEX_OP_ANDN => oldval & !actual_oparg,
+                    FUTEX_OP_XOR => oldval ^ actual_oparg,
+                    _ => return Err(SysError::ENOSYS),
                 };
                 match uaddr2.compare_exchange(
-                    oldval, newval, 
-                    Ordering::AcqRel, Ordering::Relaxed
+                    oldval,
+                    newval,
+                    Ordering::AcqRel,
+                    Ordering::Relaxed,
                 ) {
                     Ok(_) => break,
                     Err(v) => oldval = v,
@@ -259,36 +307,20 @@ pub async fn sys_futex(
                 }
                 spin_times += 1;
             }
-            let mut fm = futex_manager();
             let n_woke1 = fm.wake(&key, val)?;
 
             let check = match cmp {
                 FUTEX_OP_CMP_EQ => oldval == cmparg,
                 FUTEX_OP_CMP_NE => oldval != cmparg,
                 FUTEX_OP_CMP_GE => oldval >= cmparg,
-                FUTEX_OP_CMP_GT => oldval >  cmparg,
+                FUTEX_OP_CMP_GT => oldval > cmparg,
                 FUTEX_OP_CMP_LE => oldval <= cmparg,
-                FUTEX_OP_CMP_LT => oldval <  cmparg,
-                _ => panic!("Unknown futex op cmp"),
+                FUTEX_OP_CMP_LT => oldval < cmparg,
+                _ => return Err(SysError::ENOSYS),
             };
 
             let n_woke2 = if check {
-                let key2 = if is_private {
-                    FutexHashKey::Private {
-                        mm: task.get_raw_vm_ptr(),
-                        vaddr: VirtAddr::from(uaddr2 as *const _ as usize),
-                    }
-                } else {
-                    let paddr = task.with_mut_vm_space(|vm| {
-                        translate_uva_checked(
-                            vm, 
-                            VirtAddr::from(uaddr2 as *const _ as usize), 
-                            PageFaultAccessType::WRITE
-                        ).ok_or(SysError::EINVAL)
-                    })?;
-                    FutexHashKey::Shared { paddr }
-                };
-                fm.wake(&key, val2)?
+                fm.wake(&key2, val2)?
             } else {
                 0
             };
@@ -304,7 +336,7 @@ pub async fn sys_futex(
         }
         _ => {
             log::warn!("unimplemented futexop {:?}", futex_op);
-            Err(SysError::EINVAL)
+            Err(SysError::ENOSYS)
         }
     }
 }
@@ -481,7 +513,11 @@ impl FutexManager {
         if let Some(waiters) = self.futexs.get_mut(key) {
             for i in 0..waiters.len() {
                 if waiters[i].tid == tid {
-                    return waiters.remove(i);
+                    let removed = waiters.remove(i);
+                    if waiters.is_empty() {
+                        self.futexs.remove(key);
+                    }
+                    return removed;
                 }
             }
         }
@@ -496,35 +532,40 @@ impl FutexManager {
                 log::debug!("[futex_wake] task {} has been woken at {:?}", waiter.tid, key);
                 waiter.wake();
             }
+            if waiters.is_empty() {
+                self.futexs.remove(key);
+            }
             Ok(n as isize)
         } else {
             log::debug!("can not find key {key:?}");
-            Err(SysError::EINVAL)
+            Ok(0)
         }
     }
 
     pub fn wake_bitset(&mut self, key: &FutexHashKey, n: u32, mask: u32) -> SysResult {
+        if mask == FutexWaiter::FUTEX_BITSET_MATCH_ANY {
+            return self.wake(key, n);
+        }
         if let Some(waiters) = self.futexs.get_mut(key) {
             let mut count = 0;
             let max_count = n as usize;
-
             let mut i = 0;
-            let len = waiters.len();
-            while i < len && count < max_count {
-                if (waiters[len - 1 - i].mask & mask) != 0 {
+            while i < waiters.len() && count < max_count {
+                if (waiters[i].mask & mask) != 0 {
                     let waiter = waiters.remove(i).unwrap();
-                    // log::info!("[futex_wake] {:?} has been woken", waiter);
                     waiter.wake();
                     count += 1;
                 } else {
                     i += 1;
                 }
             }
-            
+            if waiters.is_empty() {
+                self.futexs.remove(key);
+            }
             Ok(count as isize)
         } else {
             log::debug!("can not find key {key:?}");
-            Err(SysError::EINVAL)
+            Ok(0)
         }
     }
 
@@ -534,21 +575,26 @@ impl FutexManager {
         new: FutexHashKey,
         n_req: usize,
     ) -> SysResult {
-        let mut old_waiters = self.futexs.remove(&old).ok_or_else(|| {
-            log::info!("[futex] no waiters in key {:?}", old);
-            SysError::EINVAL
-        })?;
-        let n = core::cmp::min(n_req as usize, old_waiters.len());
-        if let Some(new_waiters) = self.futexs.get_mut(&new) {
-            for _ in 0..n {
-                new_waiters.push_back(old_waiters.pop_front().unwrap());
+        if old == new || n_req == 0 {
+            return Ok(0);
+        }
+        let Some(mut old_waiters) = self.futexs.remove(&old) else {
+            log::debug!("[futex] no waiters in key {:?}", old);
+            return Ok(0);
+        };
+        let n = core::cmp::min(n_req, old_waiters.len());
+        if n > 0 {
+            if let Some(new_waiters) = self.futexs.get_mut(&new) {
+                for _ in 0..n {
+                    new_waiters.push_back(old_waiters.pop_front().unwrap());
+                }
+            } else {
+                let mut new_waiters = VecDeque::with_capacity(n);
+                for _ in 0..n {
+                    new_waiters.push_back(old_waiters.pop_front().unwrap());
+                }
+                self.futexs.insert(new, new_waiters);
             }
-        } else {
-            let mut new_waiters = VecDeque::with_capacity(n);
-            for _ in 0..n {
-                new_waiters.push_back(old_waiters.pop_front().unwrap());
-            }
-            self.futexs.insert(new, new_waiters);
         }
 
         if !old_waiters.is_empty() {
@@ -613,15 +659,26 @@ pub const FUTEX_TID_MASK: u32 = 0x3fff_ffff;
 pub fn sys_get_robust_list(
     pid: i32, head_ptr: *mut *mut RobustListHead, len_ptr: *mut usize
 ) -> SysResult {
-    let task = if pid != 0 { 
+    if pid < 0 {
+        return Err(SysError::EINVAL);
+    }
+    let cur_task = current_task().cloned().unwrap();
+    let task = if pid != 0 {
         TASK_MANAGER.get_task(pid as usize).ok_or(SysError::ESRCH)?
     } else {
-        current_task().cloned().unwrap()
+        cur_task.clone()
     };
-    unsafe {
-        head_ptr.write(task.robust.exclusive_access().to_raw_ptr_unchecked());
-        len_ptr.write(size_of::<RobustListHead>());
-    }
+    let _sum = SumGuard::new();
+    let robust_val = unsafe { task.robust.exclusive_access().to_raw_ptr_unchecked() };
+    let mut vm = cur_task.get_vm_space().lock();
+    UserPtrRaw::new(head_ptr)
+        .ensure_write(&mut vm)
+        .ok_or(SysError::EFAULT)?
+        .write(robust_val);
+    UserPtrRaw::new(len_ptr)
+        .ensure_write(&mut vm)
+        .ok_or(SysError::EFAULT)?
+        .write(size_of::<RobustListHead>());
     Ok(0)
 }
 

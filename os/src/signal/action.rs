@@ -1,24 +1,39 @@
 //! signal action
 
-use hal::println;
-
 use super::*;
-
 
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
-/// signal action struct under riscv-linux arch
+/// Canonical internal signal action representation
 pub struct SigAction {
     /// sa_handler specifies the action to be associated with signum
     pub sa_handler: usize,
     /// sa_flags specifies a set of flags which modify the behavior of the signal.
-    pub sa_flags: u32,
-    /// The sa_restorer field is not intended for application use.
+    pub sa_flags: usize,
+    /// Optional signal trampoline address when SA_RESTORER is present.
     pub sa_restorer: usize,
     /// sa_mask specifies a mask of signals which should be blocked
     pub sa_mask: [SigSet; 1],
 }
 
+#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+/// 24-byte kernel sigaction ABI layout without `sa_restorer` (asm-generic / LoongArch64 / RISC-V64 glibc)
+pub struct KernelSigActionNoRestorer {
+    pub sa_handler: usize,
+    pub sa_flags: usize,
+    pub sa_mask: [SigSet; 1],
+}
+
+#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+/// 32-byte kernel sigaction ABI layout with `sa_restorer` (RISC-V64 musl `k_sigaction`)
+pub struct KernelSigActionWithRestorer {
+    pub sa_handler: usize,
+    pub sa_flags: usize,
+    pub sa_restorer: usize,
+    pub sa_mask: [SigSet; 1],
+}
 
 bitflags! {
     /// sa_flags:
@@ -52,7 +67,7 @@ bitflags! {
 }
 
 #[derive(Debug, Clone, Copy)]
-/// signal action warpper for kernel
+/// signal action wrapper for kernel
 pub struct KSigAction {
     /// inner sigaction
     pub sa: SigAction,
@@ -67,10 +82,10 @@ impl KSigAction {
             is_user: is_user_defined,
             sa: SigAction {
                 sa_handler,
-                sa_mask: [SigSet::from_bits(0).unwrap(); 1],
+                sa_mask: [SigSet::empty(); 1],
                 sa_flags: 0,
                 sa_restorer: 0,
-            }
+            },
         }
     }
 }

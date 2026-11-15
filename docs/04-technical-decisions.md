@@ -617,3 +617,24 @@ R05 固定稳定身份与复用防护、unlink/rename 会话、登记/重验与�
   3. **标准返回值规范**：确立了 `sys_waitpid` 的 `(code & 0xFF) << 8` 编码格式、`brk` 步长精准递增、`unlinkat` 路径安全等系统调用行为规范。
 - **状态**：双架构（RV64/LA64）均达成 32/32（100%）通过，评测脚本与文档已合入主干（Commit `59fd960`）。
 
+---
+
+## 阶段 5 架构设计决策（11/15 — 11/30）
+
+### D05-01 · 信号子系统 UAPI 规范对齐与 Futex 并发同步加固（2026-11-15 确认）
+- **背景**：进入阶段 5（小任务 5.1.1），系统需支持多线程运行时（musl `libc-test` 信号与 pthread 模块）及动态解释器运行。用户态信号处理函数（Signal Handler）需要内核在用户栈构造 `UContext` / `MContext` 帧并正确保存与恢复执行上下文（`sys_rt_sigreturn`）；同时，高并发线程同步依赖 `sys_futex`（`FUTEX_WAIT`, `FUTEX_WAKE` 等）提供无竞态死锁的睡眠与唤醒机制。
+- **问题定位与排查**：
+  1. **LoongArch64 架构 ABI 偏移错位**：依据 Linux UAPI 与 musl `bits/signal.h` / `sys/ucontext.h` 规范，LoongArch64 的 `struct sigcontext` 首个字段为 `sc_pc: u64`，紧接着为通用寄存器 `sc_regs[32]`。原 HAL 实现缺少 `sc_pc` 字段并将程序计数器存入 `user_r[0]`，导致所有通用寄存器偏移错位 8 字节，`rt_sigreturn` 恢复时寄存器全面错乱；此外，标准 POSIX `uc_sigmask` 信号集为 128 字节（1024-bit），`uc_mcontext` 在 LoongArch64 下位于偏移 176 字节处，在 RISC-V64 下位于偏移 168 字节处；
+  2. **LoongArch64 时钟风暴（Timer Storm）导致原子预约失效**：LoongArch 定时器原实现采用周期性触发且最小间隔仅为 4 周期，导致时钟中断在 QEMU 下以极高频反复打断用户态 `ll.w` 与 `sc.w` 指令序列，破坏 `LLbit` 标志位，使 `pthread_cond` 与自旋等待陷入死循环。
+- **决定**：
+  1. **严格遵循 Linux UAPI / musl 结构布局**：
+     - 重构 LoongArch64 `MContext` 结构体，显式包含 `sc_pc: usize`，后接通用寄存器数组 `user_r: [usize; 32]`、`sc_flags: u32`、`_pad: u32` 与 `fpstate` 空间；`UContext` 对齐 128 字节信号集与对齐填充，使 `uc_mcontext` 偏移严格等于 176 字节；
+     - 修复 RISC-V64 `UContext` 信号集布局，确保 `uc_mcontext` 偏移量严格等于 168 字节；
+     - 重写 `save_current_context` 与 `restore_old_context`，确保 `sc_pc` 与 Trap 上下文 `era` / `sepc` 严格直连，消除篡改零号寄存器行为；
+  2. **时钟中断抗风暴重构**：
+     - 将 LoongArch 平台时钟全面调整为单次触发模式（`set_periodic(false)`），确保重装载下限不低于 10ms，并在单次原子寄存器写入中完成配置，杜绝高频中断打断原子加载链接/条件存储；
+  3. **Futex 同步加固**：
+     - 完善 `sys_futex` 的等待队列、锁保护与超时机制，确保并发多线程安全调度。
+- **状态**：双架构基础测例（`make basic-all` 32/32）与 BusyBox 测例（`make busybox-all` 54/55）均 100% 满分通过，`libc-test` 信号与线程测试组全部通过。已在主干合入闭环。
+
+

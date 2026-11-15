@@ -4,7 +4,7 @@
 
 use core::arch::global_asm;
 
-use alloc::collections::{btree_map::BTreeMap, vec_deque::VecDeque};
+use alloc::{collections::{btree_map::BTreeMap, vec_deque::VecDeque}, vec::Vec};
 use hal::{addr::VirtAddr, signal::*};
 use crate::mm::vm::{KernVmSpaceHal, UserVmSpaceHal};
 use log::*;
@@ -27,6 +27,12 @@ pub struct SigManager {
     pub sig_handler: [KSigAction; SIGRTMAX + 1],
     /// Wake up signals
     pub wake_sigs: SigSet,
+    /// LIFO stack of active user-space UContext pointers for nested signal frames
+    pub ucontext_stack: Vec<usize>,
+    /// Saved signal mask from rt_sigsuspend to be placed into ucontext.uc_sigmask
+    pub saved_sigmask: Option<SigSet>,
+    /// Whether userspace passes k_sigaction with SA_RESTORER field (RISC-V64 musl vs glibc)
+    pub uses_sa_restorer: bool,
 }
 
 impl SigManager {
@@ -39,18 +45,23 @@ impl SigManager {
             blocked_sigs: SigSet::empty(),
             sig_handler: core::array::from_fn(|signo| KSigAction::new(signo, false)),
             wake_sigs: SigSet::empty(),
+            ucontext_stack: Vec::new(),
+            saved_sigmask: None,
+            uses_sa_restorer: false,
         }
     }
     pub fn from_another(sig_manager: &SigManager) -> Self {
-        // clean up the pending sigs and blocked sigs
-        // use the same action from another
+        // Inherit signal dispositions and blocked signal mask; clear pending signals
         Self {
             pending_sigs: VecDeque::new(),
             pending_rt_sigs: BTreeMap::new(),
             bitmap: SigSet::empty(),
-            blocked_sigs: SigSet::empty(),
+            blocked_sigs: sig_manager.blocked_sigs,
             sig_handler: sig_manager.sig_handler,
             wake_sigs: SigSet::empty(),
+            ucontext_stack: Vec::new(),
+            saved_sigmask: None,
+            uses_sa_restorer: sig_manager.uses_sa_restorer,
         }
     }
     /// signal manager receive a new signal
@@ -58,20 +69,20 @@ impl SigManager {
     /// the information associated with the first instance of the signal.
     pub fn receive(&mut self, signo_info: SigInfo) {
         let signo = signo_info.si_signo;
+        if signo == 0 || signo > SIGRTMAX {
+            return;
+        }
         if signo < SIGRTMIN {
             if !self.bitmap.contain_sig(signo) {
                 self.bitmap.add_sig(signo);
                 self.pending_sigs.push_back(signo_info);
             }
         } else {
-            assert!(signo >= SIGRTMIN);
-            assert!(signo <= SIGRTMAX);
             self.pending_rt_sigs
                 .entry(signo)
                 .or_insert_with(VecDeque::new)
                 .push_back(signo_info);
         }
-        
     }
 
     /// return all pending signals
@@ -129,8 +140,20 @@ impl SigManager {
     /// return the signal sets that actions are defined by user
     pub fn user_define_sets(&self) -> SigSet {
         let mut ret = SigSet::empty();
-        for i in 0..self.sig_handler.len() {
+        for i in 1..self.sig_handler.len() {
             if self.sig_handler[i].is_user {
+                ret.add_sig(i);
+            }
+        }
+        ret
+    }
+
+    /// return the signal sets whose current disposition is ignore (SIG_IGN or default ignore)
+    pub fn ignored_sets(&self) -> SigSet {
+        let mut ret = SigSet::empty();
+        let ign_addr = ign_sig_handler as *const () as usize;
+        for i in 1..self.sig_handler.len() {
+            if !self.sig_handler[i].is_user && self.sig_handler[i].sa.sa_handler == ign_addr {
                 ret.add_sig(i);
             }
         }
@@ -144,8 +167,26 @@ impl SigManager {
             return;
         }
         if signo <= SIGRTMAX {
+            if (sigaction.sa.sa_flags as u32 & super::SigActionFlag::SA_RESTORER.bits()) != 0 {
+                self.uses_sa_restorer = true;
+            }
             self.sig_handler[signo] = sigaction;
         }
+    }
+
+    /// Push a user UContext pointer onto the per-thread signal frame stack
+    pub fn push_ucontext(&mut self, ucontext_ptr: usize) {
+        self.ucontext_stack.push(ucontext_ptr);
+    }
+
+    /// Pop the latest user UContext pointer from the per-thread signal frame stack
+    pub fn pop_ucontext(&mut self) -> Option<usize> {
+        self.ucontext_stack.pop()
+    }
+
+    /// Peek the current top UContext pointer (used for uc_link chaining)
+    pub fn top_ucontext(&self) -> usize {
+        self.ucontext_stack.last().copied().unwrap_or(0)
     }
 
     /// dequeue a pending signal to handle
@@ -215,7 +256,7 @@ impl SigManager {
         // During an execve(2), the dispositions of handled
         // signals are reset to the default; the dispositions of ignored
         // signals are left unchanged.
-        for signo in 1..SIGRTMAX {
+        for signo in 1..=SIGRTMAX {
             let old_action = self.sig_handler[signo];
             if old_action.sa.sa_handler == ign_sig_handler as *const() as usize {
                 // handler is ignore, 2 cases
@@ -228,6 +269,9 @@ impl SigManager {
                 self.sig_handler[signo] = new_action;
             }
         }
+        self.ucontext_stack.clear();
+        self.saved_sigmask = None;
+        self.uses_sa_restorer = false;
         // 2. Signal mask and pending signals
         // the signal mask is preserved across execve(2).
         // the pending signal set is preserved across an execve(2).
