@@ -811,7 +811,7 @@ impl UserVmArea {
         for (&vpn, frame) in self.frames.iter() {
             let pte = page_table
                 .map(vpn, frame.range_ppn.start, self.map_perm, PageLevel::Small)
-                .expect(format!("vpn: {:#x} is mapped", vpn.0).as_str());
+                .expect("vpn is already mapped");
             if frame.get_owners() > 1 && !self.map_flags.contains(MapFlags::SHARED) {
                 pte.set_writable(false);
                 pte.set_dirty(false);
@@ -1052,7 +1052,7 @@ impl PageFaultProcessor {
             frame.range_ppn.get_slice_mut::<usize>().fill(0);
             let pte = page_table
                     .map(vpn, frame.range_ppn.start, perm, PageLevel::Small)
-                    .expect(format!("vpn: {:#x} is mapped", vpn.0).as_str());
+                    .expect("vpn is already mapped");
             pte.set_dirty(true);
             frames.insert(vpn, StrongArc::new(frame));
         } else { // zero page optimize
@@ -1060,7 +1060,7 @@ impl PageFaultProcessor {
             new_perm.remove(MapPerm::W);
             let pte = page_table
                     .map(vpn, ZERO_PAGE_ARC.range_ppn.start, new_perm, PageLevel::Small)
-                    .expect(format!("vpn: {:#x} is mapped", vpn.0).as_str());
+                    .expect("vpn is already mapped");
             frames.insert(vpn, ZERO_PAGE_ARC.clone());
         }
         unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0) };
@@ -1093,7 +1093,7 @@ impl PageFaultProcessor {
             data[..len].copy_from_slice(&page.get_slice()[..len]);
             let pte = page_table
                 .map(vpn, new_frame.range_ppn.start, perm, PageLevel::Small)
-                .expect(format!("vpn: {:#x} is mapped", vpn.0).as_str());
+                .expect("vpn is already mapped");
             if access_type.contains(PageFaultAccessType::WRITE) {
                 pte.set_dirty(true);
             }
@@ -1112,7 +1112,7 @@ impl PageFaultProcessor {
                 data.copy_from_slice(page.get_slice());
                 let pte = page_table
                     .map(vpn, new_frame.range_ppn.start, perm, PageLevel::Small)
-                    .expect(format!("vpn: {:#x} is mapped", vpn.0).as_str());
+                    .expect("vpn is already mapped");
                 pte.set_dirty(true);
                 frames.insert(vpn, StrongArc::new(new_frame));
             } else {
@@ -1127,7 +1127,7 @@ impl PageFaultProcessor {
                 new_perm.remove(MapPerm::W);
                 let pte = page_table
                     .map(vpn, page.ppn(), new_perm, PageLevel::Small)
-                    .expect(format!("vpn: {:#x} is mapped", vpn.0).as_str());
+                    .expect("vpn is already mapped");
                 frames.insert(vpn, page.frame());
             }
         }
@@ -1157,7 +1157,7 @@ impl PageFaultProcessor {
         // map a single page
         let pte = page_table
             .map(vpn, page.ppn(), perm, PageLevel::Small)
-            .expect(format!("vpn: {:#x} is mapped", vpn.0).as_str());
+            .expect("vpn is already mapped");
         if access_type.contains(PageFaultAccessType::WRITE) {
             pte.set_dirty(true);
             page.set_dirty();
@@ -1187,7 +1187,7 @@ impl PageFaultProcessor {
         // map a single page
         let pte = page_table
             .map(vpn, page.ppn(), perm, PageLevel::Small)
-            .expect(format!("vpn: {:#x} is mapped", vpn.0).as_str());
+            .expect("vpn is already mapped");
         if access_type.contains(PageFaultAccessType::WRITE) {
             pte.set_dirty(true);
             page.set_dirty();

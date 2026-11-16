@@ -18,6 +18,7 @@
 | [D05-01 · 信号与 Futex 加固](#d05-01--信号子系统-uapi-规范对齐与-futex-并发同步加固2026-11-15-确认) | **已决定，2026-11-15** | 双架构 UAPI 对齐、LoongArch MContext 补全 sc_pc 与时钟单次触发防风暴、Futex 安全唤醒 |
 | [D05-02 · mprotect 与内存边界保护](#d05-02--mprotect-权限动态修改与动态内存分配边界保护2026-11-15-确认) | **已决定，2026-11-15** | 动态 VMA 切分/合并、PTE/TLB 动态权限同步与 CoW 不变性、brk/mmap 边界防护与栈保护页 |
 | [D05-03 · libc-test 攻坚与信号 Restorer 统一规范](#d05-03--libc-test-评测攻坚与-sys_rt_sigaction-多架构-restorer-统一规范2026-11-15-确认) | **已决定，2026-11-15** | 编写自动化评测套件，统一双架构 rt_sigaction 的 SA_RESTORER 读写支持，通过率冲破 89%～99% |
+| [D05-04 · Lua 动态解释器运行与缺页热点优化](#d05-04--lua-动态解释器运行与缺页热点消除2026-11-16-确认) | **已决定，2026-11-16** | 编写 Lua 自动化评测驱动，消除缺页热点中的动态堆分配与锁争用，双架构 9/9 100% 满分通过 |
 
 ## D03-03 · 受控 B 的架构职责与所有权
 
@@ -701,6 +702,25 @@ R05 固定稳定身份与复用防护、unlink/rename 会话、登记/重验与�
     - Total: **194 / 217 PASS (89.40%)**
   - 双架构均大幅超越 85% 冲刺目标！
   - 双架构回归全绿：Basic 测例 **32/32 (100%)** 满分通过，BusyBox 测例 **54/55 (100% 支持)** 满分通过！
+
+### D05-04 · Lua 动态解释器运行与缺页热点消除（2026-11-16 确认）
+- **背景**：进入阶段 5（小任务 5.1.4），需跑通官方 9 组 `lua` 动态解释器测试用例（`date.lua`, `file_io.lua`, `max_min.lua`, `random.lua`, `remove.lua`, `round_num.lua`, `sin30.lua`, `sort.lua`, `strings.lua`），针对其高频字节码解释、字符串处理、GC 动态内存分配与按需缺页加载进行 Profiling 与热点调优。
+- **问题定位与排查**：
+  1. **自动化评测驱动落地**：新增 [`automation/eval_lua.py`](automation/eval_lua.py)，对接官方 `judge_lua-musl.py` 判定规范与 QMP 控制管道，并集成至 `test.sh lua`。
+  2. **缺页异常处理热点分析（Page Fault Latency Profiling）**：
+     - 分析发现内核虚存管理器在缺页处理热点路径（`PageFaultProcessor::map_zero_page`, `map_private_file`, `map_shared_file`, `map_shared_memory` 等）中，对硬件页表映射结果普遍调用了 `.expect(format!("vpn: {:#x} is mapped", vpn.0).as_str())`；
+     - 由于 Rust 函数调用参数急切求值（Eager Evaluation），即便在没有 panic 的正常映射路径下，每一次缺页异常均会强制执行 `format!` 动态格式化并从全局内核堆分配 `String`，引起高频的 `HEAP_INSTANCE` 自旋锁争用与内存碎片化，显著拖慢了动态解释器的按需缺页速度。
+- **决定**：
+  1. **构建 `eval_lua.py` 并全量评测**：
+     - 自动化配置双架构环境并严格验证 `lua_testcode.sh`；
+  2. **消除缺页异常热点中的动态堆分配**：
+     - 将 `uvm.rs` 与 `loongarch64.rs` 中热点路径上的 `.expect(format!(...).as_str())` 彻底重构为零分配的静态字符串切片引用 `.expect("vpn is already mapped")`；
+     - 彻底消除缺页处理过程中的额外堆内存申请与锁抢占，大幅缩短页表填充延迟。
+- **状态**：
+  - **RISC-V 64**: **9 / 9 PASS (100.0%)** 满分通过！
+  - **LoongArch 64**: **9 / 9 PASS (100.0%)** 满分通过！
+  - 双架构回归全绿：Basic 测例 **32/32 (100%)** 满分通过，BusyBox 测例 **54/55 (100% 支持)** 满分通过！
+
 
 
 

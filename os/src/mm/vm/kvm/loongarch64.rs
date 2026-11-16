@@ -157,7 +157,7 @@ impl KernVmArea {
                     PhysPageNum((sigreturn_trampoline as usize & !(Constant::KERNEL_ADDR_SPACE.start)) >> 12);
                 for (vpn, ppn) in self.range_vpn().zip(sigret_trampoline_ppn..sigret_trampoline_ppn+1) {
                     let pte = page_table.map(vpn, ppn, self.map_perm, PageLevel::Small)
-                        .expect(format!("vpn: {:#x} is mapped", vpn.0).as_str());
+                        .expect("vpn is already mapped");
                     pte.set_dirty(true);
                     pte.set_valid(true);
                 }
@@ -166,7 +166,7 @@ impl KernVmArea {
             KernVmAreaType::VirtMemory => {
                 for (&vpn, frame) in self.frames.iter() {
                     let pte = page_table.map(vpn, frame.range_ppn.start, self.map_perm, PageLevel::Small)
-                        .expect(format!("vpn: {:#x} is mapped", vpn.0).as_str());
+                        .expect("vpn is already mapped");
                     pte.set_dirty(true);
                     pte.set_valid(true);
                 }
