@@ -376,7 +376,7 @@ pub fn sys_pipe2(pipe: *mut i32, flags: u32) -> SysResult {
     let write_fd = task.with_mut_fd_table(|t| t.alloc_fd())?;
     task.with_mut_fd_table(|t| t.put_file(write_fd, FdInfo { file: write_file, flags: open_flags.into() }))?;
 
-    info!("read fd: {}, write fd: {}", read_fd, write_fd);
+    log::debug!("read fd: {}, write fd: {}", read_fd, write_fd);
     pipefd.to_mut()[0] = read_fd as i32;
     pipefd.to_mut()[1] = write_fd as i32;
     Ok(0)

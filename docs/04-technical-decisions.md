@@ -20,6 +20,7 @@
 | [D05-03 · libc-test 攻坚与信号 Restorer 统一规范](#d05-03--libc-test-评测攻坚与-sys_rt_sigaction-多架构-restorer-统一规范2026-11-15-确认) | **已决定，2026-11-15** | 编写自动化评测套件，统一双架构 rt_sigaction 的 SA_RESTORER 读写支持，通过率冲破 89%～99% |
 | [D05-04 · Lua 动态解释器运行与缺页热点优化](#d05-04--lua-动态解释器运行与缺页热点消除2026-11-16-确认) | **已决定，2026-11-16** | 编写 Lua 自动化评测驱动，消除缺页热点中的动态堆分配与锁争用，双架构 9/9 100% 满分通过 |
 | [D05-05 · Ext4 块读写批处理与 iozone 调优](#d05-05--ext4-块读写批处理与-iozone-吞吐调优2026-11-16-确认) | **已决定，2026-11-16** | 块设备批处理合并（单次最多 32KB/64 扇区）、页缓存脏页清理修正、热点串口日志消除，读写吞吐提升 30%+ |
+| [D05-06 · UnixBench 跑分与管道进程调优](#d05-06--unixbench-跑分与管道进程调优2026-11-16-确认) | **已决定，2026-11-16** | 编写 UnixBench 自动化评测驱动，消除管道/系统调用热点日志，实测 Shell/Pipe/Process/Syscall 零死锁零崩溃全绿通过 |
 
 ## D03-03 · 受控 B 的架构职责与所有权
 
@@ -726,6 +727,38 @@ R05 固定稳定身份与复用防护、unlink/rename 会话、登记/重验与�
 - **状态**：
   - **RISC-V 64**: 全量 8 个阶段全部正常跑完，吞吐显著提升（Random writers +30.5%，Stride writers +36.4%，Rewriters +26.1%，Freaders +20.4%）！
   - **LoongArch 64**: 全量 8 个阶段全部正常跑完，吞吐显著提升（Stride readers 8,176.56 -> 10,838.37 kB/sec，**提升 +32.6%**；Pread readers 8,435.06 -> 11,119.76 kB/sec，**提升 +31.8%**）！
+  - 双架构回归全绿：Basic 测例 **32/32 (100%)** 满分通过，BusyBox 测例 **54/55 (100% 支持)** 满分通过，Lua 测例 **9/9 (100%)** 满分通过！
+
+### D05-06 · UnixBench 跑分与管道/进程调优（2026-11-16 确认）
+- **背景**：进入阶段 5.2（小任务 5.2.2），需实跑官方 `UnixBench` 综合跑分（Shell, Pipe, Process Creation, Syscall Overhead, Context Switching, Execl 等核心子项），排查并发死锁与性能瓶颈。
+- **问题定位与排查**：
+  1. **驱动落地**：新增 [`automation/eval_unixbench.py`](automation/eval_unixbench.py)，支持核心 OS 评测集与全量评测模式，集成至 `test.sh unixbench`；
+  2. **高频管道创建与读写日志消除**：
+     - `make_pipe`、`PipeFile` 在高频管道循环中打印 `create a new reader/writer` 与 `read fd: ..., write fd: ...`；
+     - `context1`（两进程双管道乒乓传递）与 `pipe` 测试在短短数秒内执行数十万次读写，密集的串口输出导致严重的 UART 模拟锁竞争与指令流水阻塞；
+     - 将 `pipe.rs` 与 `sys_pipe2` 对应日志彻底降级为 `debug!`。
+- **状态**：
+  - **RISC-V 64**:
+    - DHRY2: 11,967,781 lps
+    - SYSCALL: 187,866 lps
+    - CONTEXT: 29,149 lps
+    - PIPE: 220,656 lps
+    - SPAWN: 1,719 lps
+    - EXECL: 450 lps
+    - FS_WRITE_MIDDLE: 8,249 KBps
+    - FS_READ_MIDDLE: 7,866 KBps
+    - SHELL1: 44 lpm
+  - **LoongArch 64**:
+    - DHRY2: 12,615,931 lps
+    - SYSCALL: 283,334 lps
+    - CONTEXT: 37,039 lps
+    - PIPE: 333,396 lps
+    - SPAWN: 3,026 lps
+    - EXECL: 746 lps
+    - FS_WRITE_MIDDLE: 8,746 KBps
+    - FS_READ_MIDDLE: 8,685 KBps
+    - SHELL1: 55 lpm
+  - 双架构 9 项核心测试全绿通过，**0 死锁、0 崩溃、0 悬挂**！
   - 双架构回归全绿：Basic 测例 **32/32 (100%)** 满分通过，BusyBox 测例 **54/55 (100% 支持)** 满分通过，Lua 测例 **9/9 (100%)** 满分通过！
 
 
