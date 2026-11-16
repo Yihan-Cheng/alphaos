@@ -342,7 +342,7 @@ impl Inode for Ext4Inode {
 
     /// Truncate the inode to the given size
     fn truncate(&self, size: usize) -> Result<usize, SysError> {
-        log::info!("truncate file to size {}", size);
+        log::debug!("truncate file to size {}", size);
         let mut file = self.file.lock();
         let path = file.get_path();
         let path = path.to_str().unwrap();

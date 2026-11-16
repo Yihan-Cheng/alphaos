@@ -110,7 +110,7 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
 
 /// syscall: close
 pub fn sys_close(fd: usize) -> SysResult {
-    log::info!("[sys_close]: close on fd: {}", fd);
+    log::debug!("[sys_close]: close on fd: {}", fd);
     let task = current_task().unwrap();
     task.with_mut_fd_table(|table| table.remove(fd))?;
     Ok(0)
@@ -252,7 +252,7 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, _mode: u32) -> 
     let fd = task.with_mut_fd_table(|table| table.alloc_fd())?;
     let fd_info = FdInfo { file, flags: open_flags.into() };
     task.with_mut_fd_table(|t|t.put_file(fd, fd_info))?;
-    log::info!("return fd {fd}");
+    log::debug!("return fd {fd}");
     return Ok(fd as isize)
 }
 
@@ -1686,7 +1686,7 @@ pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: 
             }
 
             let fpath = rel_path_to_abs(&parent_dentry.path(), &rel_path).unwrap();
-            info!("ffpath: {}", fpath);
+            log::debug!("ffpath: {}", fpath);
             global_find_dentry(&fpath)?
         }
     } else {

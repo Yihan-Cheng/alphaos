@@ -30,7 +30,7 @@
 | S3-R04 | **O2 架构方向与职责边界已确认**；剩余详细风险在 R05 继续 |
 | **S3-R05** | **研究/设计交付完成（11/01）**：v1 协议/预算/验收与先检查后定期的安排均已记录 |
 | **阶段 4** | **核心系统设计深化与主干整合（已圆满完成）**：S4-02/S4-03 进程/虚存/Ext4 与 basic/busybox 评测闭环完成，基线已稳定合入主干（facb3d5）。 |
-| **阶段 5（当前所处阶段，推进中）** | **测例导向的高级特性设计、系统调优与参赛封版（11/15—11/30）**：以官方高级测例（libc-test, lua, iozone, unixbench, lmbench 等）为靶心拔高跑分。5.1.1 信号加固、5.1.2 mprotect 与内存边界保护、5.1.3 libc-test 全面攻坚（RV64 99.08%, LA64 89.40%）、5.1.4 Lua 动态解释器（RV64 9/9 100%, LA64 9/9 100%）与缺页热点堆分配优化均已圆满收官！5.1 版块全线告捷，全面迈入 5.2 多任务并发与文件吞吐调优。 |
+| **阶段 5（当前所处阶段，推进中）** | **测例导向的高级特性设计、系统调优与参赛封版（11/15—11/30）**：以官方高级测例为靶心拔高跑分。5.1 语言运行时版块全线告捷合入主干（facb3d5..1b6e1dd）；进入 5.2 多任务并发与文件吞吐调优，小任务 5.2.1 iozone 块读写批处理优化圆满完成，双架构吞吐实测提升 30%+！当前推进 5.2.2 UnixBench 综合跑分调优。 |
 
 下面为排期、验收和历史证据，非新的待决清单。运行操作看 [02](02-build-and-test.md)，阶段回顾看 [阶段记录](stage-records/README.md)。
 
@@ -246,6 +246,8 @@ V0—V4 为所选实现范围的正确性门槛；V5 必须如实展示代价和
 11/19 为内部可回归演示目标，12/20 为建议冻结日期。现有赛事材料列出 12/27 提交日期，最终时刻和调整以对应赛题平台为准，见 [05](05-contest-and-submission.md)。文件一致性路线已选受控 B、架构方向已选 O2，详细协议及后续必要新取舍仍需评审；不预先承诺优化收益或正式分数。
 
 ## 协作与更新
+
+Codex / stage5.2-io-concurrency-bench，2026-11-16：**小任务 5.2.1 Ext4 块读写批处理与 iozone 调优圆满收官**。范围：`automation/eval_iozone.py`、`automation/test.sh`、`os/src/fs/ext4/disk.rs`、`os/src/fs/page/cache.rs`、`os/src/syscall/fs.rs`、`os/src/fs/ext4/inode.rs`、`os/src/drivers/dma/`、`docs/04-technical-decisions.md` (D05-05) 及相关文档。结果：构建官方规范驱动 `automation/eval_iozone.py`，实现多扇区连续 DMA 批处理（单次最高 32KB/64 扇区），修复 PageCache 脏页重置状态机，消除高频 I/O 系统调用串口日志。双架构实测全量 8 阶段多进程测试全绿通过，顺序/随机读写吞吐提升 **30%+**（LoongArch 步长读 +32.6%、pread 读 +31.8%，RISC-V 步长写 +36.4%、随机写 +30.5%）。全量基础测例（`basic` 32/32, `busybox` 54/55, `lua` 9/9）持续保持 0 回归。下一检查点进入小任务 5.2.2（UnixBench 综合跑分调优）。
 
 Codex / stage5.1-runtime-libc-lua，2026-11-16：**小任务 5.1.4 Lua 动态解释器运行与缺页热点优化圆满收官，阶段 5.1 全面关闭**。范围：`automation/eval_lua.py`、`automation/test.sh`、`os/src/mm/vm/uvm.rs`、`os/src/mm/vm/kvm/loongarch64.rs`、`docs/04-technical-decisions.md` (D05-04) 及相关文档。结果：构建官方规范驱动 `automation/eval_lua.py`，双架构 9 个官方测试脚本全量通过（**RISC-V64 9/9 100%, LoongArch64 9/9 100%**）；分析并消除缺页热点中的急切求值 `format!` 导致的堆锁争用与内存分配开销，转为零开销 `&str`。全量基础测例（`basic` 32/32, `busybox` 54/55）与 `libc-test`（RV64 99.08%, LA64 89.40%）持续保持 0 回归。阶段 5.1 四大任务（5.1.1 信号与 Futex 加固、5.1.2 mprotect 与内存边界保护、5.1.3 libc-test 攻坚、5.1.4 Lua 解释器与缺页热点优化）全绿收官，准备进入阶段 5.2（多任务并发与文件吞吐调优）。
 

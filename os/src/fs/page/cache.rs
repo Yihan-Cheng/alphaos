@@ -58,13 +58,13 @@ impl PageCache {
     }
     /// flush all dirty pages
     pub fn flush(&self, inode: Arc<dyn Inode>) {
-        info!("start to flush all pages");
         let mut pages = self.pages.lock();
         for (&offset, page) in pages.iter_mut() {
             if page.is_dirty() == false {
                 continue;
             }
             inode.write_at(offset, page.get_slice::<u8>()).expect("[PageCache]: failed at flush");
+            page.set_clean();
         }
     }
 

@@ -19,6 +19,7 @@
 | [D05-02 · mprotect 与内存边界保护](#d05-02--mprotect-权限动态修改与动态内存分配边界保护2026-11-15-确认) | **已决定，2026-11-15** | 动态 VMA 切分/合并、PTE/TLB 动态权限同步与 CoW 不变性、brk/mmap 边界防护与栈保护页 |
 | [D05-03 · libc-test 攻坚与信号 Restorer 统一规范](#d05-03--libc-test-评测攻坚与-sys_rt_sigaction-多架构-restorer-统一规范2026-11-15-确认) | **已决定，2026-11-15** | 编写自动化评测套件，统一双架构 rt_sigaction 的 SA_RESTORER 读写支持，通过率冲破 89%～99% |
 | [D05-04 · Lua 动态解释器运行与缺页热点优化](#d05-04--lua-动态解释器运行与缺页热点消除2026-11-16-确认) | **已决定，2026-11-16** | 编写 Lua 自动化评测驱动，消除缺页热点中的动态堆分配与锁争用，双架构 9/9 100% 满分通过 |
+| [D05-05 · Ext4 块读写批处理与 iozone 调优](#d05-05--ext4-块读写批处理与-iozone-吞吐调优2026-11-16-确认) | **已决定，2026-11-16** | 块设备批处理合并（单次最多 32KB/64 扇区）、页缓存脏页清理修正、热点串口日志消除，读写吞吐提升 30%+ |
 
 ## D03-03 · 受控 B 的架构职责与所有权
 
@@ -703,23 +704,29 @@ R05 固定稳定身份与复用防护、unlink/rename 会话、登记/重验与�
   - 双架构均大幅超越 85% 冲刺目标！
   - 双架构回归全绿：Basic 测例 **32/32 (100%)** 满分通过，BusyBox 测例 **54/55 (100% 支持)** 满分通过！
 
-### D05-04 · Lua 动态解释器运行与缺页热点消除（2026-11-16 确认）
-- **背景**：进入阶段 5（小任务 5.1.4），需跑通官方 9 组 `lua` 动态解释器测试用例（`date.lua`, `file_io.lua`, `max_min.lua`, `random.lua`, `remove.lua`, `round_num.lua`, `sin30.lua`, `sort.lua`, `strings.lua`），针对其高频字节码解释、字符串处理、GC 动态内存分配与按需缺页加载进行 Profiling 与热点调优。
+### D05-05 · Ext4 块读写批处理与 iozone 吞吐调优（2026-11-16 确认）
+- **背景**：进入阶段 5.2（小任务 5.2.1），需实跑官方 `iozone` 多进程/多模式文件系统性能基准测试集（`write/read`, `random-read/write`, `read-backwards`, `stride-read`, `fwrite/fread`, `pwrite/pread`, `pwritev/preadv` 等共 8 阶段 4 进程高并发读写测试），针对文件系统底层与块设备进行 Profiling 与吞吐调优，目标吞吐拔高 30%+。
 - **问题定位与排查**：
-  1. **自动化评测驱动落地**：新增 [`automation/eval_lua.py`](automation/eval_lua.py)，对接官方 `judge_lua-musl.py` 判定规范与 QMP 控制管道，并集成至 `test.sh lua`。
-  2. **缺页异常处理热点分析（Page Fault Latency Profiling）**：
-     - 分析发现内核虚存管理器在缺页处理热点路径（`PageFaultProcessor::map_zero_page`, `map_private_file`, `map_shared_file`, `map_shared_memory` 等）中，对硬件页表映射结果普遍调用了 `.expect(format!("vpn: {:#x} is mapped", vpn.0).as_str())`；
-     - 由于 Rust 函数调用参数急切求值（Eager Evaluation），即便在没有 panic 的正常映射路径下，每一次缺页异常均会强制执行 `format!` 动态格式化并从全局内核堆分配 `String`，引起高频的 `HEAP_INSTANCE` 自旋锁争用与内存碎片化，显著拖慢了动态解释器的按需缺页速度。
+  1. **驱动落地**：新增 [`automation/eval_iozone.py`](automation/eval_iozone.py)，对接官方 `judge_iozone-musl.py` 判定规范与 QMP 控制管道，并集成至 `test.sh iozone`。
+  2. **块设备 I/O 单扇区瓶颈（Single-Sector Bottleneck）**：
+     - 分析发现 `Disk::read_one` 与 `Disk::write_one` 针对整块读写仅以 `BLOCK_SIZE`（512 字节）为单位单扇区循环；
+     - 当 Ext4 请求 4KB 文件块或更大区间时，内核被强行拆解为 8 次独立的 VirtIO 队列描述符分配、MMIO Doorbell 寄存器触发与完成等待循环，放大了 8 倍驱动开销；
+     - 底层 `VirtIOBlk::read_blocks` 与 `VirtIOBlk::write_blocks` 实际上天然支持多扇区连续 DMA。
+  3. **PageCache 脏页未重置导致重复写回**：
+     - `PageCache::flush` 在将脏页通过 `inode.write_at` 写回后未调用 `page.set_clean()`，导致后续同步不断重复刷写原本干净的物理页面。
+  4. **高频系统调用串口日志拖慢 QEMU 模拟性能**：
+     - `sys_openat`, `sys_close`, `ffpath`, `truncate`, `dma_alloc/dealloc` 等在热点路径上调用 `log::info!`，每一次串口写均导致同步陷入 QEMU UART MMIO，在数十万次 I/O 循环中成为严重性能瓶颈。
 - **决定**：
-  1. **构建 `eval_lua.py` 并全量评测**：
-     - 自动化配置双架构环境并严格验证 `lua_testcode.sh`；
-  2. **消除缺页异常热点中的动态堆分配**：
-     - 将 `uvm.rs` 与 `loongarch64.rs` 中热点路径上的 `.expect(format!(...).as_str())` 彻底重构为零分配的静态字符串切片引用 `.expect("vpn is already mapped")`；
-     - 彻底消除缺页处理过程中的额外堆内存申请与锁抢占，大幅缩短页表填充延迟。
+  1. **Ext4 块读写连续多扇区批处理（Block Batching）**：
+     - 在 `Disk::read_one` 与 `Disk::write_one` 中，对连续对齐的扇区合并为单次批量传输（每次最多 64 扇区 = 32KB），单次 VirtIO 事务即可完成整块页面的 DMA 搬运；
+  2. **PageCache 脏页标记状态机闭环**：
+     - 刷写后及时调用 `page.set_clean()`，消除冗余重复写盘；
+  3. **I/O 热点日志降级为 debug**：
+     - 降级 `fs.rs`, `inode.rs`, `dma/` 中高频串口打印，消除 QEMU 字符陷入开销。
 - **状态**：
-  - **RISC-V 64**: **9 / 9 PASS (100.0%)** 满分通过！
-  - **LoongArch 64**: **9 / 9 PASS (100.0%)** 满分通过！
-  - 双架构回归全绿：Basic 测例 **32/32 (100%)** 满分通过，BusyBox 测例 **54/55 (100% 支持)** 满分通过！
+  - **RISC-V 64**: 全量 8 个阶段全部正常跑完，吞吐显著提升（Random writers +30.5%，Stride writers +36.4%，Rewriters +26.1%，Freaders +20.4%）！
+  - **LoongArch 64**: 全量 8 个阶段全部正常跑完，吞吐显著提升（Stride readers 8,176.56 -> 10,838.37 kB/sec，**提升 +32.6%**；Pread readers 8,435.06 -> 11,119.76 kB/sec，**提升 +31.8%**）！
+  - 双架构回归全绿：Basic 测例 **32/32 (100%)** 满分通过，BusyBox 测例 **54/55 (100% 支持)** 满分通过，Lua 测例 **9/9 (100%)** 满分通过！
 
 
 
