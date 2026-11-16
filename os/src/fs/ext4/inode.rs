@@ -93,7 +93,7 @@ impl Ext4Inode {
         let file = self.file.lock();
         let path = file.get_path();
         let fpath = String::from(path.to_str().unwrap().trim_end_matches('/')) + "/" + p;
-        info!("dealt with full path: {}", fpath.as_str());
+        log::debug!("dealt with full path: {}", fpath.as_str());
         fpath
     }
 }
@@ -359,18 +359,18 @@ impl Inode for Ext4Inode {
         let mut file = self.file.lock();
         let parent_path = file.get_path().to_str().expect("cpath failed").to_string();
         let fpath = rel_path_to_abs(&parent_path, name).unwrap();
-        info!("create {:?} on Ext4fs: {}", ty, fpath);
+        log::debug!("create {:?} on Ext4fs: {}", ty, fpath);
         //let fpath = self.path_deal_with(&fpath);
         let fpath = fpath.as_str();
         if fpath.is_empty() {
-            info!("given path is empty");
+            log::debug!("given path is empty");
             return Err(SysError::EINVAL);
         }
 
         let types = ty;
 
         let result = if file.check_inode_exist(fpath, types.clone()) {
-            info!("inode already exists");
+            log::debug!("inode already exists");
             return Err(SysError::EEXIST)
         } else {
             if types == InodeTypes::EXT4_DE_DIR {
@@ -388,7 +388,7 @@ impl Inode for Ext4Inode {
                 return Err(SysError::from_i32(e));
             }
             Ok(_) => {
-                info!("create inode success");
+                log::debug!("create inode success");
                 Ok(Arc::new(Ext4Inode::new(
                     self.inode_inner().super_block.clone().unwrap(),
                     fpath, types)))
@@ -564,7 +564,7 @@ impl Inode for Ext4Inode {
         let parent_path = String::from(file.get_path().to_str().unwrap());
         let fpath = rel_path_to_abs(&parent_path, name).unwrap();
 
-        log::info!("[Ext4Inode] remove {}", fpath);
+        log::debug!("[Ext4Inode] remove {}", fpath);
         //let fpath = self.path_deal_with(&fpath);
         let fpath = fpath.as_str();
 
@@ -590,7 +590,7 @@ impl Inode for Ext4Inode {
         let ty = file.get_type();
         let old_mode = InodeMode::from_inode_type(ty).get_type();
         log::debug!("old mode: {:x}", old_mode.bits());
-        log::info!("[Ext4] rename {} -> {}", old_path, target);
+        log::debug!("[Ext4] rename {} -> {}", old_path, target);
         if let Some(new) = new_inode {
             let new_mode = new.inode_type();
             if new_mode != old_mode {
@@ -626,7 +626,7 @@ impl Inode for Ext4Inode {
 impl Drop for Ext4Inode {
     fn drop(&mut self) {
         // let mut file = self.file.lock();
-        info!("Drop struct Inode");
+        log::debug!("Drop struct Inode");
 
         // flush the dirty page in page cache
         let cache = self.cache.clone();

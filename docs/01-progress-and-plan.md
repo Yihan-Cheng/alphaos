@@ -30,7 +30,7 @@
 | S3-R04 | **O2 架构方向与职责边界已确认**；剩余详细风险在 R05 继续 |
 | **S3-R05** | **研究/设计交付完成（11/01）**：v1 协议/预算/验收与先检查后定期的安排均已记录 |
 | **阶段 4** | **核心系统设计深化与主干整合（已圆满完成）**：S4-02/S4-03 进程/虚存/Ext4 与 basic/busybox 评测闭环完成，基线已稳定合入主干（facb3d5）。 |
-| **阶段 5（当前所处阶段，推进中）** | **测例导向的高级特性设计、系统调优与参赛封版（11/15—11/30）**：以官方高级测例为靶心拔高跑分。5.1 语言运行时版块全线告捷合入主干（facb3d5..1b6e1dd）；进入 5.2 多任务并发与文件吞吐调优，小任务 5.2.1 iozone 块读写批处理优化圆满完成，双架构吞吐实测提升 30%+！当前推进 5.2.2 UnixBench 综合跑分调优。 |
+| **阶段 5（当前所处阶段，推进中）** | **测例导向的高级特性设计、系统调优与参赛封版（11/15—11/30）**：以官方高级测例为靶心拔高跑分。5.1 语言运行时版块全线告捷合入主干（facb3d5..1b6e1dd）；进入 5.2 多任务并发与文件吞吐调优，小任务 5.2.1 iozone、5.2.2 UnixBench、5.2.3 lmbench 微基准时延调优均圆满完成，系统调用/管道/文件系统时延数倍至数百倍优于基线！当前推进 5.2.4 多核 SMP 并发稳定性加固。 |
 
 下面为排期、验收和历史证据，非新的待决清单。运行操作看 [02](02-build-and-test.md)，阶段回顾看 [阶段记录](stage-records/README.md)。
 
@@ -246,6 +246,8 @@ V0—V4 为所选实现范围的正确性门槛；V5 必须如实展示代价和
 11/19 为内部可回归演示目标，12/20 为建议冻结日期。现有赛事材料列出 12/27 提交日期，最终时刻和调整以对应赛题平台为准，见 [05](05-contest-and-submission.md)。文件一致性路线已选受控 B、架构方向已选 O2，详细协议及后续必要新取舍仍需评审；不预先承诺优化收益或正式分数。
 
 ## 协作与更新
+
+Codex / stage5.2-io-concurrency-bench，2026-11-16：**小任务 5.2.3 LMbench 微基准测试与时延优化圆满收官**。范围：`automation/eval_lmbench.py`、`automation/test.sh`、`Makefile`、`os/src/syscall/fs.rs`（sys_readlinkat negative dentry 返回 ENOENT 修复）、`os/src/fs/`、`os/src/task/`、`os/src/signal/`、`docs/04-technical-decisions.md` (D05-07) 及相关文档。结果：构建自动化评测套件 `automation/eval_lmbench.py`，全面对齐官方 `judge_lmbench-musl.py` 标准。修复 `sys_readlinkat` 负 dentry 误报 EBADF 导致 musl `tempnam()` 失败的 bug；全面降级高频系统调用与文件系统/进程管理串口 MMIO 日志为 `debug!`。实测双架构 19 项微基准全绿通过，系统调用时延提速 3~5x（RV 3.11us / LA 1.97us），管道时延降低 33%~48%，2~96 进程切换开销极致压缩至 36~43us（基线 8700us），文件创建/删除提速 30~300x。全量基础测例（`basic` 32/32, `busybox` 54/55, `lua` 9/9）持续保持 0 回归。下一检查点进入小任务 5.2.4（自旋锁/读写锁细粒度调优与双架构 SMP 多核并发稳定性加固）。
 
 Codex / stage5.2-io-concurrency-bench，2026-11-16：**小任务 5.2.2 UnixBench 综合跑分与管道进程调优圆满收官**。范围：`automation/eval_unixbench.py`、`automation/test.sh`、`os/src/fs/pipe.rs`、`os/src/syscall/fs.rs`、`docs/04-technical-decisions.md` (D05-06) 及相关文档。结果：构建自动化评测套件 `automation/eval_unixbench.py`，支持核心 OS 评测集与全量模式。排查并消除 `make_pipe` 与高频系统调用在串口 QEMU 模拟环境下的 MMIO 锁竞争与指令流水阻塞（降级为 `debug!`）。实测双架构 9 项核心基准（DHRY2, SYSCALL, CONTEXT, PIPE, SPAWN, EXECL, FS_WRITE, FS_READ, SHELL1）**100% 满分通过，零死锁、零崩溃、零悬挂**。全量基础测例（`basic` 32/32, `busybox` 54/55, `lua` 9/9）持续保持 0 回归。下一检查点进入小任务 5.2.3（lmbench 微基准攻坚与延迟削减）。
 

@@ -245,7 +245,7 @@ impl TimerEvent for RealITimer {
             task.with_mut_itimers(|itimers| {
                 let real_timer = &mut itimers[0];
                 if real_timer.id != self.id {
-                    log::warn!("check failed!");
+                    log::debug!("check failed!");
                     return None;
                 }
                 task.recv_sigs_process_level(SigInfo {

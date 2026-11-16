@@ -235,7 +235,7 @@ pub fn sys_getresgid(rgid_ptr: usize, egid_ptr: usize, sgid_ptr: usize) -> SysRe
 /// exit the current process with the given exit code
 pub fn sys_exit(exit_code: i32) -> SysResult {
     let task = current_task().unwrap().clone();
-    info!("[sys_exit] task {} exited with exit code {}", task.tid(), exit_code);
+    log::debug!("[sys_exit] task {} exited with exit code {}", task.tid(), exit_code);
     task.do_exit((exit_code as usize & 0xFF) << 8);
     Ok(0)
 }
@@ -245,7 +245,7 @@ pub fn sys_exit(exit_code: i32) -> SysResult {
 /// set_tid_address() always succeeds.
 pub fn sys_set_tid_address(tid_ptr: usize) -> SysResult {
     let task = current_task().unwrap().clone();
-    info!("set task {} tid address: {tid_ptr:#x}", task.tid());
+    log::debug!("set task {} tid address: {tid_ptr:#x}", task.tid());
     task.tid_address().clear_child_tid = Some(tid_ptr);
     Ok(task.tid() as isize)
 }
@@ -452,7 +452,7 @@ pub async fn sys_execve(pathname: usize, argv: usize, envp: usize) -> SysResult 
         at_helper(task, AtFlags::AT_FDCWD.bits() as _, pathname as *const u8, AtFlags::empty())?
     };
     // open file
-    log::info!("[sys_execve]: try to open file at path {}", dentry.path());
+    log::debug!("[sys_execve]: try to open file at path {}", dentry.path());
     if dentry.state() != DentryState::NEGATIVE {
         let task = current_task().unwrap();
         let app = dentry.open(OpenFlags::empty()).ok_or(SysError::EACCES)?;

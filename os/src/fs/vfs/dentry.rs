@@ -157,7 +157,7 @@ impl dyn Dentry {
         if path.is_empty() {
             return Ok(Some(current))
         }
-        log::info!("path {}", path);
+        log::debug!("path {}", path);
         let normalize_path = {
             let mut compoents = Vec::new();
             for compoent in path.split("/") {
@@ -174,7 +174,7 @@ impl dyn Dentry {
 
             compoents.join("/")
         };
-        log::info!("normalize path: {}", normalize_path);
+        log::debug!("normalize path: {}", normalize_path);
 
         // dcache lock must be release before calling other dentry trait
         {
@@ -258,7 +258,7 @@ impl dyn Dentry {
 
         for _ in 0..MAX_LINK_DEPTH {
             if current.state() == DentryState::NEGATIVE {
-                log::warn!("reach a neg path {}, return", current.path());
+                log::debug!("reach a neg path {}, return", current.path());
                 return Ok(current)
             }
 
@@ -267,7 +267,7 @@ impl dyn Dentry {
             if mode.contains(InodeMode::LINK) {
                 // follow to the next
                 let path =  current.inode().unwrap().readlink()?;
-                log::info!("path: {}", path);
+                log::debug!("path: {}", path);
                 // let mut no_follow_flags = flags;
                 // no_follow_flags.remove(AtFlags::AT_SYMLINK_FOLLOW);
                 // no_follow_flags |= AtFlags::AT_SYMLINK_NOFOLLOW;
