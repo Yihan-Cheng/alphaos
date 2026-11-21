@@ -35,7 +35,7 @@ pub fn sys_kill(pid: isize, signo: i32) -> SysResult {
         return Err(SysError::EINVAL);
     }
     let cur_task = current_task().unwrap().clone();
-    log::info!("[sys_kill]: task {} sending signo: {} to pid: {}", cur_task.tid(), signo, pid);
+    log::debug!("[sys_kill]: task {} sending signo: {} to pid: {}", cur_task.tid(), signo, pid);
     let pgid = cur_task.pgid();
     match pid {
         0 => {
@@ -478,7 +478,7 @@ pub async fn sys_rt_sigsuspend(mask_ptr: usize, sigsetsize: usize) -> SysResult 
 
 /// tkill() sends the signal sig to a thread with tid
 pub fn sys_tkill(tid: isize, sig: i32) -> SysResult {
-    info!("[sys_tkill] {} {}", tid, sig);
+    log::debug!("[sys_tkill] {} {}", tid, sig);
     if sig < 0 || sig as usize > SIGRTMAX || tid <= 0 {
         return Err(SysError::EINVAL);
     }
@@ -496,7 +496,7 @@ pub fn sys_tkill(tid: isize, sig: i32) -> SysResult {
 
 /// sends the signal sig to the thread with the thread ID tid in the thread group tgid
 pub fn sys_tgkill(tgid: isize, tid: isize, signo: i32) -> SysResult {
-    info!("[sys_tgkill] {} {} {}", tgid, tid, signo);
+    log::debug!("[sys_tgkill] {} {} {}", tgid, tid, signo);
     if signo < 0 || signo as usize > SIGRTMAX || tid <= 0 || tgid <= 0 {
         return Err(SysError::EINVAL);
     }

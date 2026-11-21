@@ -73,25 +73,23 @@ pub fn spawn<F>(future: UserTaskFuture<F>) -> (Runnable, Task<F::Output>)
                 TASK_QUEUE.push_preempt(runnable);
             }
             #[cfg(feature = "smp")]
-            if info.woken_while_running{
-                unsafe{
-                    if cpu_mask_id == 4 {
-                        PROCESSORS[crate::processor::schedule::select_run_queue_index()]
-                        .unwrap_with_mut_task_queue(|task_queue|task_queue.push_back(runnable))
-                    } else {
-                        PROCESSORS[cpu_mask_id]
-                        .unwrap_with_mut_task_queue(|task_queue|task_queue.push_back(runnable))
-                    }
-                    
+            {
+                let target_cpu = if cpu_mask_id < hal::board::MAX_PROCESSORS
+                    && (crate::processor::processor::online_processor_mask() & (1 << cpu_mask_id)) != 0
+                {
+                    cpu_mask_id
+                } else {
+                    crate::processor::schedule::select_run_queue_index()
                 };
-            }else {
-                unsafe{
-                    if cpu_mask_id == 4 {
-                        PROCESSORS[crate::processor::schedule::select_run_queue_index()]
-                        .unwrap_with_mut_task_queue(|task_queue|task_queue.push_front(runnable))
-                    } else {
-                        PROCESSORS[cpu_mask_id]
-                        .unwrap_with_mut_task_queue(|task_queue|task_queue.push_front(runnable))
+                if info.woken_while_running {
+                    unsafe {
+                        PROCESSORS[target_cpu]
+                            .unwrap_with_mut_task_queue(|task_queue| task_queue.push_back(runnable));
+                    }
+                } else {
+                    unsafe {
+                        PROCESSORS[target_cpu]
+                            .unwrap_with_mut_task_queue(|task_queue| task_queue.push_front(runnable));
                     }
                 }
             }
@@ -193,10 +191,19 @@ pub fn run_until_idle() -> usize {
 }
 
 pub fn run_until_shutdown() {
+    use hal::instruction::{Instruction, InstructionHal};
     loop {
-        let _tasks = run_until_idle();
+        let tasks = run_until_idle();
         if os_is_shutting_down() {
             break;
+        }
+        if tasks == 0 {
+            // Ensure global interrupts are enabled while idle so external IRQs
+            // (e.g., UART RX routed to hart 0 on LoongArch64) and timer IRQs can fire.
+            unsafe {
+                Instruction::enable_interrupt();
+            }
+            core::hint::spin_loop();
         }
     }
 }

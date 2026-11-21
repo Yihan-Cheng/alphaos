@@ -49,14 +49,14 @@ impl PipeFile {
     fn new(pipe: Arc<SpinNoIrqLock<Pipe>>, is_reader: bool) -> Arc<Self> {
         let buffer = pipe.lock().ring_buffer.clone();
         if is_reader {
-            info!("create a new reader");
+            log::debug!("create a new reader");
             Arc::new(Self {
                 pipe: pipe.clone(),
                 buffer: buffer,
                 operate: true,
             })
         } else {
-            info!("create a new writer");
+            log::debug!("create a new writer");
             Arc::new(Self {
                 pipe: pipe.clone(),
                 buffer: buffer,

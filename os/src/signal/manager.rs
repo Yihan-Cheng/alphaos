@@ -206,7 +206,7 @@ impl SigManager {
                 continue;
             }
             self.bitmap.remove_sig(sig.si_signo);
-            log::info!("[SigManager] dequeue standard signal {:?}", sig);
+            log::debug!("[SigManager] dequeue standard signal {:?}", sig);
             return Some(sig);
         }
         assert!(cnt == len);
@@ -218,7 +218,7 @@ impl SigManager {
                 continue;
             }
             if let Some(sig) = queue.pop_front() {
-                log::info!("[SigManager] dequeue real-time signal {:?}, current queue len {}", sig, queue.len());
+                log::debug!("[SigManager] dequeue real-time signal {:?}, current queue len {}", sig, queue.len());
                 return Some(sig);
             }
         }

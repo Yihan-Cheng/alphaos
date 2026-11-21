@@ -94,6 +94,12 @@ impl CharDevice for Serial {
                 buf[len] = uart.getc();
                 len += 1;
             }
+            // Drain any remaining hardware FIFO bytes into the software ring buffer
+            // so edge-triggered IRQ lines (e.g. LoongArch LS7A) always de-assert cleanly.
+            while !inner.read_buf.is_full() && uart.poll_in() {
+                let byte = uart.getc();
+                inner.read_buf.enqueue(byte);
+            }
             len
         })
     }

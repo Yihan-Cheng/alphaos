@@ -47,22 +47,21 @@ impl Disk {
         self.offset = pos as usize % BLOCK_SIZE;
     }
 
-    /// Read within one block, returns the number of bytes read.
+    /// Read within one or more blocks, returns the number of bytes read.
     pub fn read_one(&mut self, buf: &mut [u8]) -> Result<usize, i32> {
-        // info!("block id: {}", self.block_id);
         let read_size = if self.offset == 0 && buf.len() >= BLOCK_SIZE {
-            // whole block
-            self.dev.read_block(self.block_id, &mut buf[0..BLOCK_SIZE]);
-            self.block_id += 1;
-            BLOCK_SIZE
+            // batch whole blocks (up to 64 blocks = 32KB per VirtIO request)
+            let max_blocks = 64;
+            let blocks = (buf.len() / BLOCK_SIZE).min(max_blocks);
+            let bytes = blocks * BLOCK_SIZE;
+            self.dev.read_block(self.block_id, &mut buf[0..bytes]);
+            self.block_id += blocks;
+            bytes
         } else {
             // partial block
             let mut data = [0u8; BLOCK_SIZE];
             let start = self.offset;
             let count = buf.len().min(BLOCK_SIZE - self.offset);
-            if start > BLOCK_SIZE {
-                info!("block size: {} start {}", BLOCK_SIZE, start);
-            }
 
             self.dev.read_block(self.block_id, &mut data);
             buf[..count].copy_from_slice(&data[start..start + count]);
@@ -77,13 +76,16 @@ impl Disk {
         Ok(read_size)
     }
 
-    /// Write within one block, returns the number of bytes written.
+    /// Write within one or more blocks, returns the number of bytes written.
     pub fn write_one(&mut self, buf: &[u8]) -> Result<usize, i32> {
         let write_size = if self.offset == 0 && buf.len() >= BLOCK_SIZE {
-            // whole block
-            self.dev.write_block(self.block_id, &buf[0..BLOCK_SIZE]);
-            self.block_id += 1;
-            BLOCK_SIZE
+            // batch whole blocks (up to 64 blocks = 32KB per VirtIO request)
+            let max_blocks = 64;
+            let blocks = (buf.len() / BLOCK_SIZE).min(max_blocks);
+            let bytes = blocks * BLOCK_SIZE;
+            self.dev.write_block(self.block_id, &buf[0..bytes]);
+            self.block_id += blocks;
+            bytes
         } else {
             // partial block
             let mut data = [0u8; BLOCK_SIZE];

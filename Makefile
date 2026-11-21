@@ -27,6 +27,11 @@ busybox:
 busybox-all:
 	./automation/test.sh busybox riscv64
 	./automation/test.sh busybox loongarch64
+lmbench:
+	./automation/test.sh lmbench $(or $(ARCH),riscv64)
+lmbench-all:
+	./automation/test.sh lmbench riscv64
+	./automation/test.sh lmbench loongarch64
 official:
 	./automation/test.sh official
 prepare-tests:

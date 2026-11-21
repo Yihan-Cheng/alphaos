@@ -708,7 +708,7 @@ impl TaskControlBlock {
         let head = self.robust.clone().ensure_read(&mut self.get_vm_space().lock()).ok_or(())?;
         self.robust.exclusive_access().reset(null_mut());
         
-        info!("[exit_robust_list] task: {} robust list head: {:#x}", self.tid(), head.to_ref() as *const _ as usize);
+        log::debug!("[exit_robust_list] task: {} robust list head: {:#x}", self.tid(), head.to_ref() as *const _ as usize);
         let (mut entry, mut pi) = fetch_robust_entry(
             UserPtrRaw::new(&head.to_ref().list.next as *const _), &mut self.get_vm_space().lock()
         ).ok_or(())?;
@@ -778,7 +778,7 @@ impl TaskControlBlock {
         if self.tid() == INITPROC_PID {
             panic!("initproc exited");
         }
-        log::info!("[do_exit] task {} exiting", self.tid());
+        log::debug!("[do_exit] task {} exiting", self.tid());
         self.exit_code.store(code, Ordering::Release);
         let mut tg = self.thread_group.lock();
         tg.sub_alive(1);
@@ -808,7 +808,7 @@ impl TaskControlBlock {
                 initproc.children.lock().extend(children.clone()); 
                 children.clear();
             });
-            log::warn!("do exit: clear fd table");
+            log::debug!("do exit: clear fd table");
             self.with_mut_fd_table(|table|table.fd_table.clear());
             self.notify_parent();
         }

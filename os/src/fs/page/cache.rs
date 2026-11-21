@@ -5,10 +5,8 @@
 
 use core::{cmp, sync::atomic::{AtomicUsize, Ordering}};
 
-use crate::{fs::vfs::Inode, sync::mutex::SpinNoIrqLock};
+use crate::{fs::vfs::Inode, sync::mutex::SpinRwLock};
 use alloc::{collections::btree_map::BTreeMap, sync::Arc, vec::Vec};
-// use hashbrown::HashMap;
-use log::info;
 
 use super::page::{Page, PAGE_SIZE};
 
@@ -18,7 +16,7 @@ pub struct PageCache {
     /// TODO: now use BTreeMap to flush data from low off to high off
     /// to avoid the 'Seek Beyond file size' problem
     /// should fs support this?
-    pages: SpinNoIrqLock<BTreeMap<usize, Arc<Page>>>,
+    pages: SpinRwLock<BTreeMap<usize, Arc<Page>>>,
     /// the postion of EOF
     /// save it to prevent endless read
     /// notice that it may need to update when 
@@ -30,23 +28,23 @@ impl PageCache {
     /// create a new Page Cache
     pub fn new() -> Self {
         Self {
-            pages: SpinNoIrqLock::new(BTreeMap::new()),
+            pages: SpinRwLock::new(BTreeMap::new()),
             end: AtomicUsize::new(0usize),
         }
     }
     /// get the cache inner
-    pub fn get_pages(&self) -> &SpinNoIrqLock<BTreeMap<usize, Arc<Page>>> {
+    pub fn get_pages(&self) -> &SpinRwLock<BTreeMap<usize, Arc<Page>>> {
         &self.pages
     }
     /// get the page at file offset
     pub fn get_page(&self, offset: usize) -> Option<Arc<Page>> {
         assert!(offset % PAGE_SIZE == 0);
-        self.pages.lock().get(&offset).cloned()
+        self.pages.rlock().get(&offset).cloned()
     }
     /// insert the page at file offset
     pub fn insert_page(&self, offset: usize, page: Arc<Page>) {
         assert!(offset % PAGE_SIZE == 0);
-        self.pages.lock().insert(offset, page);
+        self.pages.wlock().insert(offset, page);
     }
     pub fn update_end(&self, offset: usize) {
         let end = self.end.load(Ordering::Acquire);
@@ -56,15 +54,21 @@ impl PageCache {
     pub fn end(&self) -> usize {
         self.end.load(Ordering::Acquire)
     }
-    /// flush all dirty pages
+    /// flush all dirty pages without holding the page cache lock across disk I/O
     pub fn flush(&self, inode: Arc<dyn Inode>) {
-        info!("start to flush all pages");
-        let mut pages = self.pages.lock();
-        for (&offset, page) in pages.iter_mut() {
-            if page.is_dirty() == false {
-                continue;
+        let dirty_pages: Vec<(usize, Arc<Page>)> = {
+            let pages = self.pages.rlock();
+            pages.iter()
+                .filter(|(_, page)| page.is_dirty())
+                .map(|(&offset, page)| (offset, page.clone()))
+                .collect()
+        };
+        for (offset, page) in dirty_pages {
+            if let Err(e) = inode.write_at(offset, page.get_slice::<u8>()) {
+                log::warn!("[PageCache]: failed at flush offset {:#x}: {}", offset, e);
+            } else {
+                page.set_clean();
             }
-            inode.write_at(offset, page.get_slice::<u8>()).expect("[PageCache]: failed at flush");
         }
     }
 
@@ -73,7 +77,7 @@ impl PageCache {
     pub fn truncate(&self, tsize: usize) {
         if self.end() > tsize {
             let mut remove_page_idxs = Vec::new();
-            let mut pages =  self.pages.lock();
+            let mut pages = self.pages.wlock();
             for (&offset, _) in pages.iter() {
                 if offset >= tsize {
                     remove_page_idxs.push(offset);

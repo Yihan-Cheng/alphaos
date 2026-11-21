@@ -18,7 +18,7 @@ use crate::fs::page::page::{Page, PAGE_SIZE};
 use crate::fs::vfs::inode::InodeMode;
 use crate::fs::vfs::{InodeInner, Inode};
 use crate::fs::{Kstat, StatxTimestamp, SuperBlock, Xstat, XstatMask};
-use crate::sync::mutex::SpinNoIrqLock;
+use crate::sync::mutex::SpinLock;
 use crate::sync::UPSafeCell;
 use crate::utils::rel_path_to_abs;
 use crate::syscall::{SysError, SysResult};
@@ -37,7 +37,7 @@ use crate::config::BLOCK_SIZE;
 /// The inode of the Ext4 filesystem
 pub struct Ext4Inode {
     inner: InodeInner,
-    file: SpinNoIrqLock<Ext4File>,
+    file: SpinLock<Ext4File>,
     cache: Arc<PageCache>,
 }
 
@@ -64,7 +64,7 @@ impl Ext4Inode {
 
         Self {
             inner: InodeInner::new(Some(super_block.clone()), mode, size as usize),
-            file: SpinNoIrqLock::new(file),
+            file: SpinLock::new(file),
             cache: Arc::new(PageCache::new()),
         }
     }
@@ -93,7 +93,7 @@ impl Ext4Inode {
         let file = self.file.lock();
         let path = file.get_path();
         let fpath = String::from(path.to_str().unwrap().trim_end_matches('/')) + "/" + p;
-        info!("dealt with full path: {}", fpath.as_str());
+        log::debug!("dealt with full path: {}", fpath.as_str());
         fpath
     }
 }
@@ -106,18 +106,21 @@ impl Inode for Ext4Inode {
 
     fn sync(&self) -> Result<(), SysError> {
         let cache = self.cache.clone();
-        {
-            let pages = cache.get_pages().lock();
-            for (&offset, page) in pages.iter() {
-                if !page.is_dirty() { continue; }
-                let count = cmp::min(cache.end().saturating_sub(offset), PAGE_SIZE);
-                if count == 0 { continue; }
-                let written = self.write_at(offset, &page.get_slice::<u8>()[..count])
-                    .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
-                if written != count { return Err(SysError::EIO); }
-                // Keep dirty conservatively: no page generation protocol exists yet.
-                // A concurrent writer must never be hidden by clearing this bit.
-            }
+        let dirty_pages: Vec<(usize, Arc<Page>)> = {
+            let pages = cache.get_pages().rlock();
+            pages.iter()
+                .filter(|(_, page)| page.is_dirty())
+                .map(|(&offset, page)| (offset, page.clone()))
+                .collect()
+        };
+        for (offset, page) in dirty_pages {
+            let count = cmp::min(cache.end().saturating_sub(offset), PAGE_SIZE);
+            if count == 0 { continue; }
+            let written = self.write_at(offset, &page.get_slice::<u8>()[..count])
+                .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
+            if written != count { return Err(SysError::EIO); }
+            // Keep dirty conservatively: no page generation protocol exists yet.
+            // A concurrent writer must never be hidden by clearing this bit.
         }
         self.file.lock().file_cache_flush()
             .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
@@ -342,7 +345,7 @@ impl Inode for Ext4Inode {
 
     /// Truncate the inode to the given size
     fn truncate(&self, size: usize) -> Result<usize, SysError> {
-        log::info!("truncate file to size {}", size);
+        log::debug!("truncate file to size {}", size);
         let mut file = self.file.lock();
         let path = file.get_path();
         let path = path.to_str().unwrap();
@@ -359,18 +362,18 @@ impl Inode for Ext4Inode {
         let mut file = self.file.lock();
         let parent_path = file.get_path().to_str().expect("cpath failed").to_string();
         let fpath = rel_path_to_abs(&parent_path, name).unwrap();
-        info!("create {:?} on Ext4fs: {}", ty, fpath);
+        log::debug!("create {:?} on Ext4fs: {}", ty, fpath);
         //let fpath = self.path_deal_with(&fpath);
         let fpath = fpath.as_str();
         if fpath.is_empty() {
-            info!("given path is empty");
+            log::debug!("given path is empty");
             return Err(SysError::EINVAL);
         }
 
         let types = ty;
 
         let result = if file.check_inode_exist(fpath, types.clone()) {
-            info!("inode already exists");
+            log::debug!("inode already exists");
             return Err(SysError::EEXIST)
         } else {
             if types == InodeTypes::EXT4_DE_DIR {
@@ -388,7 +391,7 @@ impl Inode for Ext4Inode {
                 return Err(SysError::from_i32(e));
             }
             Ok(_) => {
-                info!("create inode success");
+                log::debug!("create inode success");
                 Ok(Arc::new(Ext4Inode::new(
                     self.inode_inner().super_block.clone().unwrap(),
                     fpath, types)))
@@ -564,7 +567,7 @@ impl Inode for Ext4Inode {
         let parent_path = String::from(file.get_path().to_str().unwrap());
         let fpath = rel_path_to_abs(&parent_path, name).unwrap();
 
-        log::info!("[Ext4Inode] remove {}", fpath);
+        log::debug!("[Ext4Inode] remove {}", fpath);
         //let fpath = self.path_deal_with(&fpath);
         let fpath = fpath.as_str();
 
@@ -590,7 +593,7 @@ impl Inode for Ext4Inode {
         let ty = file.get_type();
         let old_mode = InodeMode::from_inode_type(ty).get_type();
         log::debug!("old mode: {:x}", old_mode.bits());
-        log::info!("[Ext4] rename {} -> {}", old_path, target);
+        log::debug!("[Ext4] rename {} -> {}", old_path, target);
         if let Some(new) = new_inode {
             let new_mode = new.inode_type();
             if new_mode != old_mode {
@@ -616,8 +619,8 @@ impl Inode for Ext4Inode {
 
     fn clean_cached(&self) {
         let cache = self.cache.clone();
-        let mut pages = cache.get_pages().lock();
-        for (_, page) in pages.iter_mut() {
+        let pages = cache.get_pages().rlock();
+        for (_, page) in pages.iter() {
             page.set_clean();
         }
     }
@@ -625,23 +628,26 @@ impl Inode for Ext4Inode {
 
 impl Drop for Ext4Inode {
     fn drop(&mut self) {
-        // let mut file = self.file.lock();
-        info!("Drop struct Inode");
+        log::debug!("Drop struct Inode");
 
-        // flush the dirty page in page cache
+        // flush the dirty page in page cache without holding the cache lock across I/O
         let cache = self.cache.clone();
-        let mut pages = cache.get_pages().lock();
-        for (&offset, page) in pages.iter_mut() {
-            if page.is_dirty() == false {
+        let dirty_pages: Vec<(usize, Arc<Page>)> = {
+            let pages = cache.get_pages().rlock();
+            pages.iter()
+                .filter(|(_, page)| page.is_dirty())
+                .map(|(&offset, page)| (offset, page.clone()))
+                .collect()
+        };
+        for (offset, page) in dirty_pages {
+            let buf_flush_size = cmp::min(cache.end().saturating_sub(offset), PAGE_SIZE);
+            if buf_flush_size == 0 {
                 continue;
             }
-            // info!("flush dirty page at offset {:#x}", offset);
-            let buf_flush_size = cmp::min(cache.end() - offset, PAGE_SIZE);
-            self.write_at(offset, &page.get_slice::<u8>()[..buf_flush_size]).expect("[PageCache]: failed at flush");
+            if let Err(e) = self.write_at(offset, &page.get_slice::<u8>()[..buf_flush_size]) {
+                log::warn!("[Ext4Inode::drop] failed to flush dirty page at offset {:#x}: {}", offset, e);
+            }
         }
-
-        // file.file_close().expect("failed to close fd");
-        // let _ = file; // todo
     }
 }
 

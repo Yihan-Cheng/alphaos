@@ -44,7 +44,7 @@ impl TaskControlBlock {
     /// receive function at TCB level
     /// as we may need to wake up a task when wake up signal come
     pub fn recv_sigs(&self, sig: SigInfo) {
-        log::info!("[TCB]: tid {} recv signo {:?}", self.gettid(), sig);
+        log::debug!("[TCB]: tid {} recv signo {:?}", self.gettid(), sig);
         self.with_mut_sig_manager(|manager| {
             manager.receive(sig);
             if manager.wake_sigs.contain_sig(sig.si_signo) && self.is_interruptable() {
@@ -60,7 +60,7 @@ impl TaskControlBlock {
     /// Unix has two types of signal: Process level and Thread level
     /// in Process-level, all threads in the same process share the same signal mask
     pub fn recv_sigs_process_level(&self, sig_info: SigInfo) {
-        log::info!("[TCB::recv_sigs_process_level]: tid {} recv signo {} at process level",self.tid(),sig_info.si_signo);
+        log::debug!("[TCB::recv_sigs_process_level]: tid {} recv signo {} at process level",self.tid(),sig_info.si_signo);
         self.with_mut_thread_group(|tg| {
             let mut signal_delivered = false;
             for thread in tg.iter() {

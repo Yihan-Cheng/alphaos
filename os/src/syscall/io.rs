@@ -430,7 +430,7 @@ pub async fn sys_pselect6(
             res += 1;
         }
     }
-    log::info!("select finish");
+    log::debug!("select finish");
     Ok(res)
 }
 

@@ -10,7 +10,7 @@ use super::VirtioHal;
 
 unsafe impl virtio_drivers::Hal for VirtioHal {
     fn dma_alloc(pages: usize, _direction: BufferDirection) -> (virtio_drivers::PhysAddr, NonNull<u8>) {
-        info!("dma_alloc");
+        log::debug!("dma_alloc");
         let frame = frames_alloc_clean(pages).unwrap();
         let ppn_base = frame.range_ppn.start;
         core::mem::forget(frame);
@@ -19,7 +19,7 @@ unsafe impl virtio_drivers::Hal for VirtioHal {
     }
 
     unsafe fn dma_dealloc(paddr: virtio_drivers::PhysAddr, _vaddr: NonNull<u8>, pages: usize) -> i32 {
-        info!("dma_dealloc");
+        log::debug!("dma_dealloc");
         let pa = PhysAddr::from(paddr);
         let ppn_base: PhysPageNum = pa.floor();
         frames_dealloc(ppn_base..ppn_base+pages);

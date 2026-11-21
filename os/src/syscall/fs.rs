@@ -110,7 +110,7 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
 
 /// syscall: close
 pub fn sys_close(fd: usize) -> SysResult {
-    log::info!("[sys_close]: close on fd: {}", fd);
+    log::debug!("[sys_close]: close on fd: {}", fd);
     let task = current_task().unwrap();
     task.with_mut_fd_table(|table| table.remove(fd))?;
     Ok(0)
@@ -252,7 +252,7 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, _mode: u32) -> 
     let fd = task.with_mut_fd_table(|table| table.alloc_fd())?;
     let fd_info = FdInfo { file, flags: open_flags.into() };
     task.with_mut_fd_table(|t|t.put_file(fd, fd_info))?;
-    log::info!("return fd {fd}");
+    log::debug!("return fd {fd}");
     return Ok(fd as isize)
 }
 
@@ -291,10 +291,9 @@ pub fn sys_fstatat(dirfd: isize, pathname: *const u8, stat_buf: usize, flags: i3
     let _sum_guard= SumGuard::new();
     let at_flags = AtFlags::from_bits_truncate(flags);
     let o_flags = OpenFlags::from_bits_truncate(flags);
-    log::debug!("fstatat dirfd {}, at_flags {:?}, oflags {:?}", dirfd, at_flags, o_flags);
     let task = current_task().unwrap().clone();
     let dentry = at_helper(task.clone(), dirfd, pathname, at_flags)?;
-    log::info!("fstatat dirfd {}, path {}, at_flags {:?}, oflags {:?}", dirfd, dentry.path(), at_flags, o_flags);
+    log::debug!("fstatat dirfd {}, path {}, at_flags {:?}, oflags {:?}", dirfd, dentry.path(), at_flags, o_flags);
     let inode = dentry.inode().ok_or(SysError::ENOENT)?;
     // debug_assert!(dentry.is_negative() == false);
     inode.clone().access()?;
@@ -317,7 +316,7 @@ pub fn sys_chdir(path: *const u8) -> SysResult {
             UserPtrRaw::new(path), 
             &mut task.get_vm_space().lock()
         )?;
-    info!("try to switch to path {}", path);
+    log::debug!("try to switch to path {}", path);
     let old_dentry = task.cwd();
     let new_dentry = if path.starts_with("/") {
         global_find_dentry(&path)?
@@ -348,7 +347,7 @@ pub fn sys_fchdir(fd: usize) -> SysResult {
     if !inode.inode_type().is_dir() {
         return Err(SysError::ENOTDIR);
     }
-    log::info!("[fchdir]: task {} change cwd to {}", task.tid(), dentry.path());
+    log::debug!("[fchdir]: task {} change cwd to {}", task.tid(), dentry.path());
     task.set_cwd(dentry);
     Ok(0)
 }
@@ -376,7 +375,7 @@ pub fn sys_pipe2(pipe: *mut i32, flags: u32) -> SysResult {
     let write_fd = task.with_mut_fd_table(|t| t.alloc_fd())?;
     task.with_mut_fd_table(|t| t.put_file(write_fd, FdInfo { file: write_file, flags: open_flags.into() }))?;
 
-    info!("read fd: {}, write fd: {}", read_fd, write_fd);
+    log::debug!("read fd: {}, write fd: {}", read_fd, write_fd);
     pipefd.to_mut()[0] = read_fd as i32;
     pipefd.to_mut()[1] = write_fd as i32;
     Ok(0)
@@ -577,7 +576,7 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     if path == "." {
         return Err(SysError::EINVAL)
     }
-    log::info!("[sys_unlinkat]: task {} unlink {}", task.tid(), path);
+    log::debug!("[sys_unlinkat]: task {} unlink {}", task.tid(), path);
     let dentry = at_helper(task.clone(), dirfd, pathname, AtFlags::AT_SYMLINK_NOFOLLOW)?;
     if dentry.parent().is_none() {
         warn!("cannot unlink root!");
@@ -748,9 +747,9 @@ pub fn sys_fchown(fd: isize, uid: i32, gid: i32) -> SysResult {
 pub fn sys_readlinkat(dirfd: isize, pathname: *const u8, buf: usize, len: usize) -> SysResult {
     let task = current_task().unwrap().clone();
     let dentry = at_helper(task.clone(), dirfd, pathname, AtFlags::AT_SYMLINK_NOFOLLOW)?;
-    info!("[sys_readlinkat]: reading link {}", dentry.path());
+    log::debug!("[sys_readlinkat]: reading link {}", dentry.path());
     if dentry.state() == DentryState::NEGATIVE {
-        return Err(SysError::EBADF);
+        return Err(SysError::ENOENT);
     }
     let inode = dentry.inode().ok_or(SysError::ENOENT)?;
     if inode.inode_inner().mode() != InodeMode::LINK {
@@ -783,7 +782,7 @@ pub fn sys_utimensat(dirfd: isize, pathname: *const u8, times: usize, flags: i32
     const UTIME_OMIT: usize = 0x3ffffffe;
     let task = current_task().unwrap().clone();
     let at_flags = AtFlags::from_bits_truncate(flags);
-    log::info!("[sys_utimensat]: dirfd {}, pathname ptr {:#x}, flags {:?}", dirfd, pathname as usize, at_flags);
+    log::debug!("[sys_utimensat]: dirfd {}, pathname ptr {:#x}, flags {:?}", dirfd, pathname as usize, at_flags);
     if dirfd as i32 != AtFlags::AT_FDCWD.bits() && pathname.is_null() && at_flags.contains(AtFlags::AT_SYMLINK_NOFOLLOW) {
         return Err(SysError::EINVAL)
     }
@@ -796,7 +795,7 @@ pub fn sys_utimensat(dirfd: isize, pathname: *const u8, times: usize, flags: i32
         file.inode().unwrap()
     } else {
         let dentry = at_helper(task.clone(), dirfd, pathname, at_flags)?;
-        log::info!("[sys_utimensat]: path: {}", dentry.path());
+        log::debug!("[sys_utimensat]: path: {}", dentry.path());
         if dentry.is_negative() {
             return Err(SysError::ENOENT);
         }
@@ -816,7 +815,7 @@ pub fn sys_utimensat(dirfd: isize, pathname: *const u8, times: usize, flags: i32
             .ensure_write(&mut task.get_vm_space().lock())
             .ok_or(SysError::EFAULT)?;
         let times = times_ptr.to_mut();
-        log::info!("[sys_utimensat] times {:?}", times);
+        log::debug!("[sys_utimensat] times {:?}", times);
         match times[0].tv_nsec {
             UTIME_NOW => inner.set_atime(current_time),
             UTIME_OMIT => {}
@@ -922,7 +921,7 @@ pub enum FcntlOp {
 pub fn sys_fnctl(fd: usize, op: isize, arg: usize) -> SysResult {
     let op = FcntlOp::from_repr(op).unwrap_or_default();
     let task = current_task().unwrap().clone();
-    log::info!("[fcntl] op {:?}", op);
+    log::debug!("[fcntl] op {:?}", op);
     match op {
         FcntlOp::F_DUPFD => {
             // Duplicate the file descriptor fd using the lowest-numbered
@@ -958,7 +957,7 @@ pub fn sys_fnctl(fd: usize, op: isize, arg: usize) -> SysResult {
             let flags = OpenFlags::from_bits_truncate(arg as _);
             let mask = OpenFlags::O_APPEND | OpenFlags::O_ASYNC | 
                 OpenFlags::O_DIRECT | OpenFlags::O_NOATIME | OpenFlags::O_NONBLOCK;
-            log::info!("set flags {:?}, {:#x} ,raw flags {:#x}", flags, flags.bits(), arg);
+            log::debug!("set flags {:?}, {:#x} ,raw flags {:#x}", flags, flags.bits(), arg);
             let file = task.with_fd_table(|table| table.get_file(fd))?;
             let old_flags = file.flags();
             file.set_flags(old_flags.masked_set_flags(flags, mask));
@@ -1434,10 +1433,10 @@ pub fn sys_linkat(old_dirfd: isize, old_pathname: *const u8, new_dirfd: isize, n
     let at_flags = AtFlags::from_bits_truncate(flags);
     let old_dentry = at_helper(task.clone(), old_dirfd, old_pathname, at_flags)?;
     let new_dentry = at_helper(task.clone(), new_dirfd, new_pathname, at_flags)?;
-    log::info!("[sys_linkat]: try to create hard link between {} {}", old_dentry.path(), new_dentry.path());
+    log::debug!("[sys_linkat]: try to create hard link between {} {}", old_dentry.path(), new_dentry.path());
     let old_inode = old_dentry.inode().ok_or(SysError::ENOENT)?;
-    log::info!("[sys_linkat]: old inode size {}", old_inode.inode_inner().size());
-    log::info!("[sys_linkat]: old inode getattr size {}", old_inode.getattr().st_size);
+    log::debug!("[sys_linkat]: old inode size {}", old_inode.inode_inner().size());
+    log::debug!("[sys_linkat]: old inode getattr size {}", old_inode.getattr().st_size);
     old_inode.link(&new_dentry.path())?;
     new_dentry.set_inode(old_inode);
     new_dentry.set_state(DentryState::USED);
@@ -1461,11 +1460,11 @@ pub fn sys_faccessat(dirfd: isize, pathname: *const u8, _mode: usize, flags: i32
             UserPtrRaw::new(pathname), 
             &mut task.get_vm_space().lock()
     )?;
-    log::warn!("[faccessat] path {:?}",path);
+    log::debug!("[faccessat] path {:?}",path);
     let task = current_task().unwrap().clone();
     let dentry = at_helper(task, dirfd, pathname, at_flags)?;
     if dentry.is_negative() {
-        log::warn!("[faccessat] dentry is negative");
+        log::debug!("[faccessat] dentry is negative");
         return Err(SysError::ENOENT);
     }
     Ok(0)
@@ -1490,7 +1489,7 @@ pub fn sys_faccessat2(dirfd: isize, pathname: *const u8, mode: i32, flags: i32) 
     )?;
 
     let at_flags = AtFlags::from_bits_truncate(flags);
-    log::info!("path {} at_flags: {:?}", path, at_flags);
+    log::debug!("path {} at_flags: {:?}", path, at_flags);
     let task = current_task().unwrap().clone();
     let dentry = at_helper(task, dirfd, pathname, at_flags)?;
     if dentry.is_negative() {
@@ -1514,7 +1513,7 @@ pub fn sys_renameat2(old_dirfd: isize, old_path: *const u8, new_dirfd: isize, ne
 
     let old_path = user_path_to_string(UserPtrRaw::new(old_path), &mut task.vm_space.lock())?;
     let new_path = user_path_to_string(UserPtrRaw::new(new_path), &mut task.vm_space.lock())?;
-    info!(" rename {} -> {}, using flags {:?}", old_path, new_path, flags);
+    log::debug!(" rename {} -> {}, using flags {:?}", old_path, new_path, flags);
 
     if flags.contains(RenameFlags::RENAME_EXCHANGE)
             && (flags.contains(RenameFlags::RENAME_NOREPLACE)
@@ -1539,13 +1538,13 @@ pub fn sys_renameat2(old_dirfd: isize, old_path: *const u8, new_dirfd: isize, ne
 
     let old_inode = old_dentry.inode().ok_or(SysError::ENOENT)?;
     let new_inode = new_dentry.inode();
-    log::info!("old inode size {}", old_inode.getattr().st_size);
+    log::debug!("old inode size {}", old_inode.getattr().st_size);
     old_inode.rename(&new_dentry.path(), new_inode)?;
     new_dentry.set_inode(old_inode.clone());
     let parent = new_dentry.parent().unwrap();
     parent.add_child(new_dentry.clone());
 
-    log::info!("old dentry {}, old inode size {}; new dentry {}, new inode size {}", old_dentry.path(), old_inode.getattr().st_size, new_dentry.path(), new_dentry.inode().unwrap().getattr().st_size);
+    log::debug!("old dentry {}, old inode size {}; new dentry {}, new inode size {}", old_dentry.path(), old_inode.getattr().st_size, new_dentry.path(), new_dentry.inode().unwrap().getattr().st_size);
 
     // warning: due to lwext4 unsupport for RENAME_EXCHANGE
     if flags.contains(RenameFlags::RENAME_EXCHANGE) {
@@ -1669,7 +1668,7 @@ pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: 
             // which the link resides.
             let mut cnt = 0usize;
             while rel_path.starts_with("../") {
-                info!("before resolve parent {}, rel_path {}", parent_dentry.path(), rel_path);
+                log::debug!("before resolve parent {}, rel_path {}", parent_dentry.path(), rel_path);
                 if cnt > 0 {
                     if let Some(p) = parent_dentry.parent() {
                         parent_dentry = p;
@@ -1682,11 +1681,11 @@ pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: 
                     warn!("should not have so many ../, may occur some error");
                     return Err(SysError::ELOOP);
                 }
-                info!("finish resolve parent {}, rel_path {}", parent_dentry.path(), rel_path);
+                log::debug!("finish resolve parent {}, rel_path {}", parent_dentry.path(), rel_path);
             }
 
             let fpath = rel_path_to_abs(&parent_dentry.path(), &rel_path).unwrap();
-            info!("ffpath: {}", fpath);
+            log::debug!("ffpath: {}", fpath);
             global_find_dentry(&fpath)?
         }
     } else {

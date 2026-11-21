@@ -143,6 +143,9 @@ impl IrqCtrlHal for IrqCtrl {
 
     fn claim_irq(&self, _: usize) -> Option<usize> {
         let val = extioi_claim();
+        if val == 0 {
+            return None;
+        }
         let no = 63 - val.leading_zeros();
         Some(no as usize)
     }
