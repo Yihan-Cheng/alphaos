@@ -1,7 +1,5 @@
 use core::{cell::UnsafeCell, marker::PhantomData, ops::{Deref, DerefMut}, sync::atomic::{AtomicUsize, Ordering}};
 
-use hal::println;
-
 use crate::sync::mutex::MutexSupport;
 
 pub struct ReadMutexGuard<'a, T: ?Sized, S: MutexSupport> {
@@ -26,7 +24,7 @@ pub struct SpinRwMutex<T: ?Sized, S: MutexSupport> {
 }
 
 impl<T, S: MutexSupport> SpinRwMutex<T, S> {
-    pub fn new(user_data: T) -> Self {
+    pub const fn new(user_data: T) -> Self {
         Self { 
             status: AtomicUsize::new(0), 
             _marker: PhantomData, 
@@ -67,17 +65,19 @@ impl<T: ?Sized, S: MutexSupport> SpinRwMutex<T, S> {
     /// i.e. cannot be sent between thread.
     #[inline(always)]
     pub fn rlock(&self) -> ReadMutexGuard<T, S> {
-        println!("get rlock");
         loop {
             self.wait_unlock_read();
             let oldval = self.status.load(Ordering::Acquire);
+            if oldval & WRITER_MASK != 0 {
+                continue;
+            }
             if oldval & READER_MASK == READER_MASK {
-                log::warn!("[SpinRwMutex] to many readers");
+                log::warn!("[SpinRwMutex] too many readers");
                 continue;
             }
             let support_guard = S::before_lock();
-            if self.status.compare_exchange(
-                oldval, oldval+1, 
+            if self.status.compare_exchange_weak(
+                oldval, oldval + 1,
                 Ordering::AcqRel, Ordering::Relaxed
             ).is_ok() {
                 return ReadMutexGuard {
@@ -92,13 +92,11 @@ impl<T: ?Sized, S: MutexSupport> SpinRwMutex<T, S> {
     /// i.e. cannot be sent between thread.
     #[inline(always)]
     pub fn wlock(&self) -> WriteMutexGuard<T, S> {
-        println!("get wlock");
         loop {
             self.wait_unlock_write();
-            let oldval = self.status.load(Ordering::Acquire);
             let support_guard = S::before_lock();
             if self.status.compare_exchange(
-                oldval, oldval | WRITER_MASK, 
+                0, WRITER_MASK,
                 Ordering::AcqRel, Ordering::Relaxed
             ).is_ok() {
                 return WriteMutexGuard {

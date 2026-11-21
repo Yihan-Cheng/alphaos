@@ -708,7 +708,7 @@ impl TaskControlBlock {
         let head = self.robust.clone().ensure_read(&mut self.get_vm_space().lock()).ok_or(())?;
         self.robust.exclusive_access().reset(null_mut());
         
-        info!("[exit_robust_list] task: {} robust list head: {:#x}", self.tid(), head.to_ref() as *const _ as usize);
+        log::debug!("[exit_robust_list] task: {} robust list head: {:#x}", self.tid(), head.to_ref() as *const _ as usize);
         let (mut entry, mut pi) = fetch_robust_entry(
             UserPtrRaw::new(&head.to_ref().list.next as *const _), &mut self.get_vm_space().lock()
         ).ok_or(())?;

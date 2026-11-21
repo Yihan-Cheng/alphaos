@@ -427,7 +427,7 @@ bitflags! {
     }
 }
 // global variable save last none 0 set kerntimex
-pub static mut TIMEX: KernTimex = KernTimex {
+pub static TIMEX: crate::sync::mutex::SpinLock<KernTimex> = crate::sync::mutex::SpinLock::new(KernTimex {
     kt_modes: 0,
     _pad0: 0,
     kt_offset: 0,
@@ -452,7 +452,7 @@ pub static mut TIMEX: KernTimex = KernTimex {
     kt_stbcnt: 0,
     kt_tai: 0,
     _pad_last: [0; 11],
-};
+});
 
 
 /// kernel time adjustment
@@ -522,15 +522,13 @@ pub fn sys_adjtimex(timex: usize) -> SysResult {
         .ensure_write(&mut task.get_vm_space().lock())
         .ok_or(SysError::EFAULT)?;
     if modes == 0 {
-        unsafe { w_timex.write(TIMEX) };
+        w_timex.write(*TIMEX.lock());
         return Ok(0);
     }
 
     let status = do_adjtimex(&mut r_timex)?;
     w_timex.to_mut().kt_tick = 10000;
-    unsafe {
-        TIMEX.clone_from(w_timex.to_mut());
-    }
+    TIMEX.lock().clone_from(w_timex.to_mut());
     Ok(status)
 }
 

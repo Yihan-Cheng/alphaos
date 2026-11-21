@@ -22,6 +22,7 @@
 | [D05-05 · Ext4 块读写批处理与 iozone 调优](#d05-05--ext4-块读写批处理与-iozone-吞吐调优2026-11-16-确认) | **已决定，2026-11-16** | 块设备批处理合并（单次最多 32KB/64 扇区）、页缓存脏页清理修正、热点串口日志消除，读写吞吐提升 30%+ |
 | [D05-06 · UnixBench 跑分与管道进程调优](#d05-06--unixbench-跑分与管道进程调优2026-11-16-确认) | **已决定，2026-11-16** | 编写 UnixBench 自动化评测驱动，消除管道/系统调用热点日志，实测 Shell/Pipe/Process/Syscall 零死锁零崩溃全绿通过 |
 | [D05-07 · LMbench 微基准测试与系统调用/进程/文件系统时延优化](#d05-07--lmbench-微基准测试与系统调用进程文件系统时延优化2026-11-16-确认) | **已决定，2026-11-16** | 编写 LMbench 评测驱动，修复 `sys_readlinkat` negative dentry 返回 ENOENT，全面降级热点 MMIO 日志，时延数倍至数百倍优于官方基线 |
+| [D05-08 · 锁分级重构、读写锁多核竞态修复与双架构 SMP 真多核打通](#d05-08--锁分级重构读写锁多核竞态修复与双架构-smp-真多核打通2026-11-21-确认) | **已决定，2026-11-21** | 查明 QEMU 8.2.2 `gen_ll` 上游 Bug；修复 `SpinRwMutex` 读写锁竞态；`PageCache`/`Ext4Inode`/`TIMEX` 去关中断大锁化；补齐 SMP 空闲核开中断与 UART FIFO 排空，双架构 `-smp 2` 全绿通过 |
 
 ## D03-03 · 受控 B 的架构职责与所有权
 
@@ -761,7 +762,6 @@ R05 固定稳定身份与复用防护、unlink/rename 会话、登记/重验与�
     - `busybox-all`: **54/55 (100% 支持率)** PASS
     - `eval_lua`: **9/9 (100%)** PASS
 
-
 ### D05-06 · UnixBench 跑分与管道/进程调优（2026-11-16 确认）
 - **背景**：进入阶段 5.2（小任务 5.2.2），需实跑官方 `UnixBench` 综合跑分（Shell, Pipe, Process Creation, Syscall Overhead, Context Switching, Execl 等核心子项），排查并发死锁与性能瓶颈。
 - **问题定位与排查**：
@@ -824,6 +824,34 @@ R05 固定稳定身份与复用防护、unlink/rename 会话、登记/重验与�
     - `basic-all`: **32/32 (100%)** PASS
     - `busybox-all`: **54/55 (100% 支持率)** PASS
     - `eval_lua`: **9/9 (100%)** PASS
+
+### D05-08 · 锁分级重构、读写锁多核竞态修复与双架构 SMP 真多核打通（2026-11-21 确认）
+- **背景**：推进阶段 5.2 收官任务（小任务 5.2.4），在全面架构审计的基础上，针对 LoongArch64 多线程超时、关中断大锁泛滥、基线读写锁竞态以及真 SMP 多核（`-smp 2`）稳定性展开深度重构与实测。
+- **核心发现与修复**：
+  1. **LoongArch64 `libc-test` 多线程超时铁证归因**：
+     - 反汇编磁盘镜像 `entry-static.exe` 定位到卡死指令 `0x1200354ac: ll.w $t0, $t0, 0`（`rd == rj && imm == 0`）；
+     - 确认宿主机 QEMU 8.2.2 存在上游 LoongArch TCG 翻译器 Bug（`trans_atomic.c.inc` `gen_ll` 覆盖 `lladdr` 导致 `sc.w` 100% 失败），官方比赛环境 QEMU 10.0.2 已修复，非 AlphaOS 内核缺陷。
+  2. **修复基线 `SpinRwMutex` 两处致命多核竞态 + 调试刷屏**：
+     - 在 [`os/src/sync/mutex/spin_rw_mutex.rs`](os/src/sync/mutex/spin_rw_mutex.rs) 中，`rlock()` 原先未在 CAS 前二次校验 `WRITER_MASK`，`wlock()` 原先允许在非 0 状态下 `compare_exchange(oldval, oldval | WRITER_MASK)` 破坏互斥，且每次加锁均打印 `get rlock`/`get wlock`；
+     - 全面修复为严格的原子互斥逻辑（`wlock` 严格 `compare_exchange(0, WRITER_MASK)`），移除遗留 `println!`，并将 `new` 升级为 `const fn`。
+  3. **锁分级与去关中断大锁化 + UB 清理**：
+     - [`os/src/syscall/time.rs`](os/src/syscall/time.rs)：将 `static mut TIMEX` 替换为 `SpinLock<KernTimex>`，彻底消除 Rust 2024 `static_mut_refs` UB 警告与多核数据竞争；
+     - [`os/src/fs/page/cache.rs`](os/src/fs/page/cache.rs)：将 `PageCache::pages` 从关中断 `SpinNoIrqLock` 升级为共享读/独占写且不关中断的 `SpinRwLock`，并将 `flush` 改为读锁快照后无锁写盘与安全错误日志；
+     - [`os/src/fs/ext4/inode.rs`](os/src/fs/ext4/inode.rs)：将 `Ext4Inode::file` 从 `SpinNoIrqLock` 改为不关中断的 `SpinLock`，释放长磁盘 I/O 期间的时钟与外设中断响应能力，`sync`/`drop` 同样采用无锁写盘与 `saturating_sub` 防下溢保护。
+  4. **双架构真 SMP 多核（`-smp 2`）关键阻塞根治**：
+     - [`os/src/executor/mod.rs`](os/src/executor/mod.rs)：移除硬编码 `if cpu_mask_id == 4`，改为基于 `online_processor_mask()` 动态派发；在 `run_until_shutdown()` 空闲路径显式调用 `Instruction::enable_interrupt()`，解决 LoongArch64 空闲核 0 屏蔽外设中断导致 UART RX 永久卡死的根本问题；
+     - [`os/src/drivers/serial/mod.rs`](os/src/drivers/serial/mod.rs)：在 `Serial::read()` 中增加硬件 FIFO 彻底排空逻辑，杜绝 LoongArch LS7A 边沿中断丢失；
+     - [`hal/src/component/irq/loongarch64/mod.rs`](hal/src/component/irq/loongarch64/mod.rs)：修复 `claim_irq` 在 `val == 0` 伪中断下的 `63 - 64` 整数下溢 panic；
+     - [`os/src/task/task.rs`](os/src/task/task.rs) 与 [`os/src/syscall/futex.rs`](os/src/syscall/futex.rs)：降级 `robust_list` 高频日志防止多核并发写串口打断用户态 stdout；
+     - 为 `eval_basic.py`、`eval_busybox.py`、`eval_lua.py` 扩展 `--cpus` 参数支持多核自动化验收。
+- **实测成果**：
+  - **双架构真双核（`ALPHAOS_SMP=1`, QEMU `-smp 2`）全绿满分通过**：
+    - `smoke`：RV64 PASS、LA64 PASS
+    - `basic`：RV64 **32/32 (100%)**、LA64 **32/32 (100%)**
+    - `busybox`：RV64 **54/55 (100% 支持率)**、LA64 **54/55 (100% 支持率)**
+    - `lua`：RV64 **9/9 (100%)**、LA64 **9/9 (100%)**
+  - **默认单核构建全量回归门禁 0 回归全绿通过**。
+
 
 
 

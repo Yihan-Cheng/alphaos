@@ -18,7 +18,7 @@ use crate::fs::page::page::{Page, PAGE_SIZE};
 use crate::fs::vfs::inode::InodeMode;
 use crate::fs::vfs::{InodeInner, Inode};
 use crate::fs::{Kstat, StatxTimestamp, SuperBlock, Xstat, XstatMask};
-use crate::sync::mutex::SpinNoIrqLock;
+use crate::sync::mutex::SpinLock;
 use crate::sync::UPSafeCell;
 use crate::utils::rel_path_to_abs;
 use crate::syscall::{SysError, SysResult};
@@ -37,7 +37,7 @@ use crate::config::BLOCK_SIZE;
 /// The inode of the Ext4 filesystem
 pub struct Ext4Inode {
     inner: InodeInner,
-    file: SpinNoIrqLock<Ext4File>,
+    file: SpinLock<Ext4File>,
     cache: Arc<PageCache>,
 }
 
@@ -64,7 +64,7 @@ impl Ext4Inode {
 
         Self {
             inner: InodeInner::new(Some(super_block.clone()), mode, size as usize),
-            file: SpinNoIrqLock::new(file),
+            file: SpinLock::new(file),
             cache: Arc::new(PageCache::new()),
         }
     }
@@ -106,18 +106,21 @@ impl Inode for Ext4Inode {
 
     fn sync(&self) -> Result<(), SysError> {
         let cache = self.cache.clone();
-        {
-            let pages = cache.get_pages().lock();
-            for (&offset, page) in pages.iter() {
-                if !page.is_dirty() { continue; }
-                let count = cmp::min(cache.end().saturating_sub(offset), PAGE_SIZE);
-                if count == 0 { continue; }
-                let written = self.write_at(offset, &page.get_slice::<u8>()[..count])
-                    .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
-                if written != count { return Err(SysError::EIO); }
-                // Keep dirty conservatively: no page generation protocol exists yet.
-                // A concurrent writer must never be hidden by clearing this bit.
-            }
+        let dirty_pages: Vec<(usize, Arc<Page>)> = {
+            let pages = cache.get_pages().rlock();
+            pages.iter()
+                .filter(|(_, page)| page.is_dirty())
+                .map(|(&offset, page)| (offset, page.clone()))
+                .collect()
+        };
+        for (offset, page) in dirty_pages {
+            let count = cmp::min(cache.end().saturating_sub(offset), PAGE_SIZE);
+            if count == 0 { continue; }
+            let written = self.write_at(offset, &page.get_slice::<u8>()[..count])
+                .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
+            if written != count { return Err(SysError::EIO); }
+            // Keep dirty conservatively: no page generation protocol exists yet.
+            // A concurrent writer must never be hidden by clearing this bit.
         }
         self.file.lock().file_cache_flush()
             .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
@@ -616,8 +619,8 @@ impl Inode for Ext4Inode {
 
     fn clean_cached(&self) {
         let cache = self.cache.clone();
-        let mut pages = cache.get_pages().lock();
-        for (_, page) in pages.iter_mut() {
+        let pages = cache.get_pages().rlock();
+        for (_, page) in pages.iter() {
             page.set_clean();
         }
     }
@@ -625,23 +628,26 @@ impl Inode for Ext4Inode {
 
 impl Drop for Ext4Inode {
     fn drop(&mut self) {
-        // let mut file = self.file.lock();
         log::debug!("Drop struct Inode");
 
-        // flush the dirty page in page cache
+        // flush the dirty page in page cache without holding the cache lock across I/O
         let cache = self.cache.clone();
-        let mut pages = cache.get_pages().lock();
-        for (&offset, page) in pages.iter_mut() {
-            if page.is_dirty() == false {
+        let dirty_pages: Vec<(usize, Arc<Page>)> = {
+            let pages = cache.get_pages().rlock();
+            pages.iter()
+                .filter(|(_, page)| page.is_dirty())
+                .map(|(&offset, page)| (offset, page.clone()))
+                .collect()
+        };
+        for (offset, page) in dirty_pages {
+            let buf_flush_size = cmp::min(cache.end().saturating_sub(offset), PAGE_SIZE);
+            if buf_flush_size == 0 {
                 continue;
             }
-            // info!("flush dirty page at offset {:#x}", offset);
-            let buf_flush_size = cmp::min(cache.end() - offset, PAGE_SIZE);
-            self.write_at(offset, &page.get_slice::<u8>()[..buf_flush_size]).expect("[PageCache]: failed at flush");
+            if let Err(e) = self.write_at(offset, &page.get_slice::<u8>()[..buf_flush_size]) {
+                log::warn!("[Ext4Inode::drop] failed to flush dirty page at offset {:#x}: {}", offset, e);
+            }
         }
-
-        // file.file_close().expect("failed to close fd");
-        // let _ = file; // todo
     }
 }
 

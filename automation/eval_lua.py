@@ -18,6 +18,7 @@ import time
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--arch', choices=['riscv64', 'loongarch64'], default='riscv64')
+parser.add_argument('--cpus', type=int, default=1)
 parser.add_argument('--boot-timeout', type=float, default=30)
 parser.add_argument('--test-timeout', type=float, default=60)
 args = parser.parse_args()
@@ -84,6 +85,8 @@ try:
     plan = subprocess.run([sys.executable, str(root / 'automation/runtime.py'), 'plan', '--arch', arch],
                           capture_output=True, text=True, check=True)
     command = shlex.split(plan.stdout.splitlines()[0])
+    if '-smp' in command:
+        command[command.index('-smp') + 1] = str(args.cpus)
     command += ['-qmp', f'unix:{control_dir.name}/control.sock,server=on,wait=off']
     result['command'] = command
 
