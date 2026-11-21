@@ -144,7 +144,7 @@ pub fn sys_socket(domain: usize, types: i32, protocol: usize) -> SysResult {
     if domain <= 0 || domain > 255 {
         return Err(SysError::EAFNOSUPPORT);
     }
-    log::info!("[sys_socket] domain: {:?}, types: {:?}, protocol: {:?}", domain, types, protocol);
+    log::debug!("[sys_socket] domain: {:?}, types: {:?}, protocol: {:?}", domain, types, protocol);
     let domain = SaFamily::try_from(domain as u16)?;
     // let s_type = SocketType::try_from(types as i32)?;
     // if s_type == SocketType::RAW && domain!= SaFamily::Packet {
@@ -176,12 +176,12 @@ pub fn sys_socket(domain: usize, types: i32, protocol: usize) -> SysResult {
     task.with_mut_fd_table(|t| {
         t.put_file(fd, fd_info).or_else(|e|Err(e))
     })?;
-    log::info!("[sys_socket]socket types:{:?}, fd: {}", types,fd);
+    log::debug!("[sys_socket]socket types:{:?}, fd: {}", types,fd);
     Ok(fd as isize)
 }
 /// “assigning a name to a socket”
 pub fn sys_bind(fd: usize, addr: usize, addr_len: usize) -> SysResult {
-    log::info!("[sys_bind] fd: {}, addr: {:#?}, addr_len: {}", fd, addr, addr_len);
+    log::debug!("[sys_bind] fd: {}, addr: {:#?}, addr_len: {}", fd, addr, addr_len);
     if (fd as isize) < 0 {
         return Err(SysError::EBADF);
     }
@@ -190,14 +190,14 @@ pub fn sys_bind(fd: usize, addr: usize, addr_len: usize) -> SysResult {
     }
     let task = current_task().unwrap();
     let local_addr = sockaddr_reader(addr, addr_len, task)?;
-    log::info!("[sys_bind] local_addr's port is: {}",unsafe {
+    log::debug!("[sys_bind] local_addr's port is: {}",unsafe {
         local_addr.ipv4
     });
     let socket_file = task.with_fd_table(|table| {
         table.get_file(fd)})?
         .downcast_arc::<socket::Socket>()
         .map_err(|_| SysError::ENOTSOCK)?;
-    log::info!("[sys_bind] socket_file_type {:#?}, fd_type {:#?}", socket_file.sk_type, fd);
+    log::debug!("[sys_bind] socket_file_type {:#?}, fd_type {:#?}", socket_file.sk_type, fd);
     let addr_family = SaFamily::try_from(unsafe { local_addr.family })?;
     if socket_file.domain != addr_family && socket_file.domain != SaFamily::Rds {
         return Err(SysError::EAFNOSUPPORT);
@@ -243,7 +243,7 @@ pub async fn sys_connect(fd: usize, addr: usize, addr_len: usize) -> SysResult {
     }
     let task = current_task().unwrap().clone();
     let remote_addr = sockaddr_reader(addr, addr_len, &task)?;
-    log::info!("[sys_connect] remote_addr is: {}",
+    log::debug!("[sys_connect] remote_addr is: {}",
         unsafe {
             remote_addr.ipv4
     });
@@ -251,7 +251,7 @@ pub async fn sys_connect(fd: usize, addr: usize, addr_len: usize) -> SysResult {
         table.get_file(fd)})?
         .downcast_arc::<socket::Socket>()
         .map_err(|_| SysError::ENOTSOCK)?;
-    log::info!("[sys_connect] socket_file_type {:#?}", socket_file.sk_type);
+    log::debug!("[sys_connect] socket_file_type {:#?}", socket_file.sk_type);
     socket_file.sk.connect(remote_addr.into_endpoint()?).await?;
     // yield_now().await;
     Ok(0)
@@ -292,7 +292,7 @@ pub async fn sys_accept(fd: usize, addr: usize, addr_len: usize) -> SysResult {
         let res: Result<isize, SysError> = task.with_mut_fd_table(|table|{
             let new_socket = socket_file.accept_alg()?;
             let new_fd = table.alloc_fd()?;
-            log::warn!("[accept_alg] new_fd: {}", new_fd);
+            log::debug!("[accept_alg] new_fd: {}", new_fd);
             let inner_flags = socket_file.file_inner.flags.lock().clone();
             let fd_info = FdInfo {
                 file: Arc::new(new_socket),
@@ -309,7 +309,7 @@ pub async fn sys_accept(fd: usize, addr: usize, addr_len: usize) -> SysResult {
     task.set_wake_up_sigs(!old_mask);
     let accept_sk = socket_file.sk.accept().await?;
     task.set_running();
-    log::info!("get accept correct");
+    log::debug!("get accept correct");
     let peer_addr_endpoint = accept_sk.peer_addr().unwrap();
     let peer_addr = SockAddr::from_endpoint(peer_addr_endpoint);
     // log::info!("Accept a connection from {:?}", peer_addr);
@@ -341,13 +341,10 @@ pub async fn sys_sendto(
     if (fd as isize) < 0 {
         return Err(SysError::EBADF);
     }
-    if (buf as i32) < 0 || (buf == 0 && len != 0) {
+    if (buf as isize) < 0 || (buf == 0 && len != 0) {
         return Err(SysError::EFAULT);
     }
-    if len > 64 * 128 {
-        return Err(SysError::EMSGSIZE);
-    }
-    log::info!("addr is {}, addr_len is {}", addr, addr_len);
+    log::debug!("addr is {}, addr_len is {}", addr, addr_len);
     let task = current_task().unwrap().clone();
     // let buf_slice = unsafe {
     //     core::slice::from_raw_parts_mut(buf as *mut u8, len)
@@ -363,6 +360,9 @@ pub async fn sys_sendto(
     task.set_interruptable();
     let bytes=  match socket_file.sk_type {
         SocketType::DGRAM => {
+            if len > 65507 {
+                return Err(SysError::EMSGSIZE);
+            }
             let remote_addr = if addr != 0 {  Some(sockaddr_reader(addr, addr_len, &task)?
             .into_endpoint()?)}else {
                 None
@@ -403,7 +403,7 @@ pub async fn sys_recvfrom(
     if (sockfd as isize) < 0 {
         return Err(SysError::EBADF);
     }
-    log::info!("sys_recvfrom sockfd: {}, buf: {:#x}, len: {}, flags: {:#x}, addr: {:#x}, addrlen: {}", sockfd, buf, len, _flags, addr, addrlen);
+    log::debug!("sys_recvfrom sockfd: {}, buf: {:#x}, len: {}, flags: {:#x}, addr: {:#x}, addrlen: {}", sockfd, buf, len, _flags, addr, addrlen);
     let task = current_task().unwrap().clone();
     let socket_file = task.with_fd_table(|table| {
         table.get_file(sockfd)})?
@@ -448,7 +448,7 @@ pub fn sys_getsockname(fd: usize, addr: usize, addr_len: usize) -> SysResult {
     if addr == 0 {
         return Err(SysError::EFAULT);
     }
-    log::info!("sys_getsockname fd: {}, addr: {:#x}, addr_len: {}", fd, addr, addr_len);
+    log::debug!("sys_getsockname fd: {}, addr: {:#x}, addr_len: {}", fd, addr, addr_len);
     let task = current_task().unwrap();
     let socket_file = task.with_fd_table(|table| {
         table.get_file(fd)})?
@@ -472,7 +472,7 @@ pub fn sys_getpeername(fd: usize, addr: usize, addr_len: usize) -> SysResult {
         .downcast_arc::<socket::Socket>()
         .map_err(|_| SysError::ENOTSOCK)?;
     let peer_addr = socket_file.sk.peer_addr()?;
-    log::info!("Get peer address of socket: {:?}", peer_addr);
+    log::debug!("Get peer address of socket: {:?}", peer_addr);
     // write to pointer
     sockaddr_writer(task,addr, addr_len, peer_addr)?;
     Ok(0)
@@ -646,7 +646,7 @@ impl TryFrom<usize> for SocketOption {
             33 => Ok(Self::RCVBUFFORCE), 
             50 => Ok(Self::SO_ATTACH_BPF),
             opt => {
-                log::warn!("[SocketOpt] unsupported option: {opt}");
+                log::debug!("[SocketOpt] unsupported option: {opt}");
                 Err(Self::Error::EINVAL)
             }
         }
@@ -869,7 +869,7 @@ impl TryFrom<usize> for TcpSocketOption {
             11 => Ok(TcpSocketOption::INFO),
             13 => Ok(TcpSocketOption::CONGESTION),
             opt => {
-                log::warn!("[TcpSocketOpt] unsupported option: {opt}");
+                log::debug!("[TcpSocketOpt] unsupported option: {opt}");
                 Err(Self::Error::EINVAL)
             }
         }
@@ -995,7 +995,7 @@ impl TryFrom<usize> for Ipv6Option {
             66 => Ok(Ipv6Option::RECV_TRAFFIC_CLASS),
             67 => Ok(Ipv6Option::TRAFFIC_CLASS),
             _ => {
-                log::warn!("[Ipv6Option] unsupported option: {value}");
+                log::debug!("[Ipv6Option] unsupported option: {value}");
                 Err(Self::Error::EINVAL)
             }
         }
@@ -1024,7 +1024,7 @@ impl TryFrom<usize> for AlgOption {
             3 => Ok(AlgOption::AlgSetAeadAuthsize),
             4 => Ok(AlgOption::AlgSetOP),
             _ => {
-                log::warn!("[AlgOption] unsupported option: {value}");
+                log::debug!("[AlgOption] unsupported option: {value}");
                 Err(Self::Error::EINVAL)
             }
         }
@@ -1036,7 +1036,7 @@ impl AlgOption {
         match self {
             AlgOption::AlgSetKey => {
                 // socket.alg_instance.lock().set_alg_key(opt);
-                log::info!("[AlgOption] key is set: {:x?}", opt);
+                log::debug!("[AlgOption] key is set: {:x?}", opt);
                 match socket.set_raw_key(opt) {
                     Ok(_) => Ok(0),
                     Err(e) => Err(e)
@@ -1071,7 +1071,7 @@ impl TryFrom<usize> for SolPacketOption {
             15 => Ok(SolPacketOption::VnetHdr),
             18 => Ok(SolPacketOption::FanOut),
             _ => {  
-                log::warn!("[SolPacketOption] unsupported option: {value}");
+                log::debug!("[SolPacketOption] unsupported option: {value}");
                 Err(Self::Error::EINVAL)
             }
         }
@@ -1103,7 +1103,7 @@ impl SolPacketOption {
                 if opt.len() < expect {
                     return Err(SysError::EINVAL);
                 }
-                log::info!("set rx ring: {:x?}", opt);
+                log::debug!("set rx ring: {:x?}", opt);
                 let req: &TpacketReq3 = unsafe {
                     &*(opt.as_ptr() as *const TpacketReq3)
                 };
@@ -1269,7 +1269,7 @@ pub fn sys_shutdown(fd: usize, how: usize) -> SysResult {
         .downcast_arc::<socket::Socket>()
         .map_err(|_| SysError::ENOTSOCK)?;
     socket_file.sk.shutdown(how as u8)?;
-    log::info!("shutdown: fd: {}, how: {}", fd, how);
+    log::debug!("shutdown: fd: {}, how: {}", fd, how);
     Ok(0)
 }
 /// create a pair of connected sockets
@@ -1344,7 +1344,7 @@ pub fn sys_socketpair(domain: usize, types: usize, protocol: usize, sv: usize) -
     task.with_mut_fd_table(|table| -> SockResult <()> {
         // put first file
         let fd1 = table.alloc_fd()?;
-        log::warn!("fd1: {}", fd1);
+        log::debug!("fd1: {}", fd1);
         let fdinfo1 = FdInfo{
             file:raw1,
             flags: FdFlags::from(flags),
@@ -1353,7 +1353,7 @@ pub fn sys_socketpair(domain: usize, types: usize, protocol: usize, sv: usize) -
         
         // put second file
         let fd2 = table.alloc_fd()?;
-        log::warn!("fd2: {}", fd2);
+        log::debug!("fd2: {}", fd2);
         let fdinfo2 = FdInfo{
             file:raw2,
             flags:FdFlags::from(flags)
@@ -1408,7 +1408,7 @@ pub async fn sys_sendmsg(
     }
     let task = current_task().unwrap();
     if flags != 0 {
-        log::warn!("unsupported flags: {}", flags);
+        log::debug!("unsupported flags: {}", flags);
     }
     let socket_file = task.with_fd_table(|table| {
         table.get_file(fd)})?
@@ -1501,12 +1501,12 @@ pub async fn sys_recvmsg(
     msg: usize,
     flags: usize,
 ) -> SysResult {
-    log::warn!("[sys_recvmsg] into sys_recvmsg");
+    log::debug!("[sys_recvmsg] into sys_recvmsg");
     if (fd as isize) < 0 {
         return Err(SysError::EBADF);
     }
     if flags != 0 {
-        log::warn!("unsupported flags: {}", flags);
+        log::debug!("unsupported flags: {}", flags);
     }
     let flags = MsgFlags::from_bits(flags as u32).ok_or(SysError::EINVAL)?;
     if flags.contains(MsgFlags::MSG_OOB) {
@@ -1527,7 +1527,7 @@ pub async fn sys_recvmsg(
         .to_ref();
     
     if inner_msg.msg_controllen != 0 {
-        log::warn!("unsupported control data");
+        log::debug!("unsupported control data");
     }
     if (inner_msg.msg_namelen as i32) < 0 || (inner_msg.msg_controllen as i32) < 0 {
         return Err(SysError::EINVAL);
@@ -1609,7 +1609,7 @@ pub fn sockaddr_reader(addr: usize, addr_len: usize, task: &Arc<TaskControlBlock
     let family = unsafe {
         SaFamily::try_from(addr.family)?
     };
-    log::info!("[sockaddr_reader] family: {:?}, addr_len: {}", family, addr_len);
+    log::debug!("[sockaddr_reader] family: {:?}, addr_len: {}", family, addr_len);
     match family {
         SaFamily::AfInet => {
             if addr_len < size_of::<SockAddrIn4>() {
@@ -1625,7 +1625,7 @@ pub fn sockaddr_reader(addr: usize, addr_len: usize, task: &Arc<TaskControlBlock
         },
         SaFamily::AfUnix => {
             if addr_len < size_of::<SockAddrUn>() {
-                log::info!("in this, size of SockAddrUn: {}",size_of::<SockAddrUn>());
+                log::debug!("in this, size of SockAddrUn: {}",size_of::<SockAddrUn>());
                 return Err(SysError::EINVAL);
             }
            Ok(addr)
@@ -1688,7 +1688,7 @@ pub async fn sys_sethostname(hostname_ptr: usize, len: usize) -> SysResult {
         .ensure_read(&mut task.get_vm_space().lock())
         .ok_or(SysError::EFAULT)?;
     let hostname = String::from_utf8(hostname_buf.to_ref().to_vec()).map_err(|_| SysError::EINVAL)?;
-    log::info!("[sys_hostname] hostname will be set {}", hostname);
+    log::debug!("[sys_hostname] hostname will be set {}", hostname);
     UTS.lock().set_nodename(&hostname);
     Ok(0)
 }

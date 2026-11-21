@@ -219,11 +219,11 @@ impl TcpSocket {
                 socket.connect(ETH0.get().unwrap().iface.lock().context(),addr,robust_endpoint)
                 .or_else(|e| match e {
                     ConnectError::InvalidState => {
-                        log::warn!("[TcpSocket::connect] failed: InvalidState");
+                        log::debug!("[TcpSocket::connect] failed: InvalidState");
                         Err(SysError::EBADF)
                     }
                     ConnectError::Unaddressable => {
-                        log::warn!("[TcpSocket::connect] failed: Unaddressable");
+                        log::debug!("[TcpSocket::connect] failed: Unaddressable");
                         Err(SysError::EADDRNOTAVAIL)
                     }
                 })?;
@@ -235,7 +235,7 @@ impl TcpSocket {
             // log::info!("[TCP CONNCECT], local_endpoint_port: {}, remote_endpoint_port:{}", self.local_endpoint().port,self.remote_endpoint().port);
             Ok(())
         }).unwrap_or_else(|_|{
-            log::warn!("[TcpSocket::connect] failed to connect for alreay connected socket");
+            log::debug!("[TcpSocket::connect] failed to connect for alreay connected socket");
             Err(SysError::EEXIST)
         })?;
         
@@ -246,12 +246,12 @@ impl TcpSocket {
             self.block_on_future(|| async {
                 let connection_info = self.poll_connect().await;
                 if !connection_info {
-                    log::warn!("[TcpSocket::connect] try agian");
+                    log::debug!("[TcpSocket::connect] try agian");
                     Err(SysError::EAGAIN)
                 }else if self.state() == SocketState::Connected {
                     Ok(())
                 }else {
-                    log::warn!("[TcpSocket::connect] connection refused");
+                    log::debug!("[TcpSocket::connect] connection refused");
                     Err(SysError::ECONNREFUSED)
                 }
             }).await
@@ -287,7 +287,7 @@ impl TcpSocket {
             Ok(())
         })
         .unwrap_or_else(|_|{
-            info!("[TcpSocket::bind] failed to bind");
+            log::debug!("[TcpSocket::bind] failed to bind");
             Err(SysError::EINVAL)
         })
     }
@@ -332,7 +332,7 @@ impl TcpSocket {
     pub async fn send(&self, data: &[u8], _remote_addr: Option<IpEndpoint>) -> SockResult<usize> {
         let shutdown = self.get_shutdown();
         if shutdown & SEND_SHUTDOWN != 0 {
-            log::warn!("[TcpSocket::send] shutdown&SEND_SHUTDOWN != 0, return 0");
+            log::debug!("[TcpSocket::send] shutdown&SEND_SHUTDOWN != 0, return 0");
             return Ok(0);
         }
         if self.state() == SocketState::Connecting {
@@ -348,13 +348,13 @@ impl TcpSocket {
                         return Err(SysError::ECONNRESET);
                     }else if socket.can_send() {
                         let len = socket.send_slice(data).map_err(|_| {
-                            log::warn!("send error beacuse of EBADF");
+                            log::debug!("send error beacuse of EBADF");
                             SysError::EBADF
                         })?;
                         Ok(len)
                     }else {
                          // tx buffer is full
-                        log::info!("[TcpSocket::send] handle{handle} send buffer is full, register waker and suspend");
+                        log::debug!("[TcpSocket::send] handle{handle} send buffer is full, register waker and suspend");
                         socket.register_send_waker(&waker);
                         Err(SysError::EAGAIN)
                     }
@@ -383,7 +383,7 @@ impl TcpSocket {
             None => {}
         }
         if shutdown & RCV_SHUTDOWN != 0 {
-            info!("[tcp socket] shutdown&RCV_SHUTDOWN != 0, return 0");
+            log::debug!("[tcp socket] shutdown&RCV_SHUTDOWN != 0, return 0");
             let peer_addr = self.peer_addr()?;
             return Ok((0, peer_addr));
         }
@@ -401,14 +401,14 @@ impl TcpSocket {
                 SOCKET_SET.with_socket_mut::<tcp::Socket,_,_>(handle, |socket|{
                     if !socket.is_active() {
                         // not open 
-                        log::warn!("[TcpSocket::recv] socket recv() failed because handle is not active");
+                        log::debug!("[TcpSocket::recv] socket recv() failed because handle is not active");
                         return Err(SysError::ECONNREFUSED);
                     }else if !socket.may_recv() {
                         return Ok((0,peer_addr));
                     }else if socket.recv_queue() > 0 {
                         //data available
                         let len = socket.recv_slice(data).map_err(|_|{
-                            log::warn!("socket recv failed becasue of bad state");
+                            log::debug!("socket recv failed becasue of bad state");
                             SysError::EBADF
                         })?;
                         return Ok((len, peer_addr))
@@ -536,7 +536,7 @@ impl TcpSocket {
                             return Ok(res);
                         }
                         Err(SysError::EAGAIN) => {
-                            log::warn!("[block_on_future] ret state:EAGAIN!");
+                            log::debug!("[block_on_future] ret state:EAGAIN!");
                             suspend_now().await;
                             let task = current_task().unwrap();
                             let has_signal_flag = task.with_sig_manager(|sig_manager| {
@@ -544,7 +544,7 @@ impl TcpSocket {
                                 sig_manager.check_pending_flag(!block_sig)
                             });
                             if has_signal_flag {
-                                log::warn!("[block_on] has signal flag, return EINTR");
+                                log::debug!("[block_on] has signal flag, return EINTR");
                                 return Err(SysError::EINTR);
                             }
                         }
@@ -578,7 +578,7 @@ impl TcpSocket {
                             sig_manager.check_pending_flag(!block_sig)
                         });
                         if has_signal_flag {
-                            log::warn!("[block_on] has signal flag, return EINTR");
+                            log::debug!("[block_on] has signal flag, return EINTR");
                             return Err(SysError::EINTR);
                         }
                     }
@@ -597,7 +597,7 @@ impl TcpSocket {
             match socket.state() {
                 State::SynSent => {
                     // this means the request is sent, but not yet received by the remote endpoint
-                    info!("[TcpSocket::poll_concect]:the request is sent, but not yet received by the remote endpoint ");
+                    log::debug!("[TcpSocket::poll_concect]:the request is sent, but not yet received by the remote endpoint ");
                     socket.register_recv_waker(&waker);
                     false
                 }
@@ -608,7 +608,7 @@ impl TcpSocket {
                     true
                 }
                 _ => {
-                    log::warn!("wrong state, back to zero state");
+                    log::debug!("wrong state, back to zero state");
                     self.local_endpoint.exclusive_access().replace(ZERO_IPV4_ENDPOINT);
                     self.remote_endpoint.exclusive_access().replace(ZERO_IPV4_ENDPOINT);
                     self.set_state(SocketState::Closed as u8);
@@ -651,7 +651,7 @@ impl TcpSocket {
         };
         if let Some(handle) = handle {
             SOCKET_SET.with_socket_mut::<tcp::Socket,_,_>(handle, |socket| {
-                log::warn!(
+                log::debug!(
                     "[TcpSocket::poll_closed] handle {handle} state {}",
                     socket.state()
                 );
@@ -664,7 +664,7 @@ impl TcpSocket {
     /// accept method for listener socket, only for tcp socket
     pub async fn accecpt(&self) -> SockResult<TcpSocket> {
         if self.state() != SocketState::Listening {
-            log::warn!("socket accept state is not listening");
+            log::debug!("socket accept state is not listening");
             return Err(SysError::EINVAL);
         }
         let local_port = self.local_endpoint().unwrap().port;
@@ -679,7 +679,7 @@ impl TcpSocket {
 
 impl Drop for TcpSocket {
     fn drop (&mut self) {
-        log::info!("[TcpSocket::drop]");
+        log::debug!("[TcpSocket::drop]");
         self.shutdown(SHUTRDWR).ok();
         if let Some(handle) = unsafe{self.handle.get().read()} {
             SOCKET_SET.remove(handle);

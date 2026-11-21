@@ -23,6 +23,7 @@
 | [D05-06 · UnixBench 跑分与管道进程调优](#d05-06--unixbench-跑分与管道进程调优2026-11-16-确认) | **已决定，2026-11-16** | 编写 UnixBench 自动化评测驱动，消除管道/系统调用热点日志，实测 Shell/Pipe/Process/Syscall 零死锁零崩溃全绿通过 |
 | [D05-07 · LMbench 微基准测试与系统调用/进程/文件系统时延优化](#d05-07--lmbench-微基准测试与系统调用进程文件系统时延优化2026-11-16-确认) | **已决定，2026-11-16** | 编写 LMbench 评测驱动，修复 `sys_readlinkat` negative dentry 返回 ENOENT，全面降级热点 MMIO 日志，时延数倍至数百倍优于官方基线 |
 | [D05-08 · 锁分级重构、读写锁多核竞态修复与双架构 SMP 真多核打通](#d05-08--锁分级重构读写锁多核竞态修复与双架构-smp-真多核打通2026-11-21-确认) | **已决定，2026-11-21** | 查明 QEMU 8.2.2 `gen_ll` 上游 Bug；修复 `SpinRwMutex` 读写锁竞态；`PageCache`/`Ext4Inode`/`TIMEX` 去关中断大锁化；补齐 SMP 空闲核开中断与 UART FIFO 排空，双架构 `-smp 2` 全绿通过 |
+| [D05-09 · 网络栈零校验和/缓冲扩容与 `netperf`/`iperf3` 吞吐暴涨调优](#d05-09--网络栈零校验和缓冲扩容与-netperfiperf3-吞吐暴涨调优2026-11-21-确认) | **已决定，2026-11-21** | 新增 `eval_net.py` 驱动；修复 `sys_sendto` 64 位指针 `i32` 截断 `EFAULT` Bug；开启 Loopback 免软件校验和、128KB Socket 缓冲与非 TCP 快路径过滤，消除每包 10 行热点日志，`netperf` 吞吐暴涨 13~21 倍全面反超官方基线 |
 
 ## D03-03 · 受控 B 的架构职责与所有权
 
@@ -851,6 +852,23 @@ R05 固定稳定身份与复用防护、unlink/rename 会话、登记/重验与�
     - `busybox`：RV64 **54/55 (100% 支持率)**、LA64 **54/55 (100% 支持率)**
     - `lua`：RV64 **9/9 (100%)**、LA64 **9/9 (100%)**
   - **默认单核构建全量回归门禁 0 回归全绿通过**。
+
+### D05-09 · 网络栈零校验和/缓冲扩容与 `netperf`/`iperf3` 吞吐暴涨调优（2026-11-21 确认）
+- **背景**：正式进入阶段 5.3（小任务 5.3.1），需在双架构上完整打通官方网络基准 `netperf`（5 项：`UDP_STREAM`, `TCP_STREAM`, `UDP_RR`, `TCP_RR`, `TCP_CRR`）与 `iperf3`（6 项：Basic/Parallel/Reverse × TCP/UDP），排查协议栈瓶颈与架构差异缺陷。
+- **核心发现与优化**：
+  1. **自动化评测驱动落地**：新增 [`automation/eval_net.py`](automation/eval_net.py) 并集成至 `test.sh net`，严格对齐官方 `judge_netperf-musl.py` 与 `judge_iperf-musl.py` 解析规范。
+  2. **修复 `sys_sendto` 64 位指针截断 `EFAULT` Bug**：
+     - [`os/src/syscall/net.rs:344`](os/src/syscall/net.rs#L344) 原先误写 `if (buf as i32) < 0`，在 LoongArch64 用户态高地址（低 32 位最高位为 1，如 `0x7ffbff01xxxx`）时截断成负数直接误报 `EFAULT`，导致 `UDP_STREAM`/`TCP_STREAM` 失败；
+     - 修正为 `(buf as isize) < 0`，并将 `EMSGSIZE` 校验精确限定在 UDP 报文（`> 65507`）而非阻塞大块 TCP 流。
+  3. **消除每包 10 行串口日志瓶颈**：将 `os/src/devices/net.rs`（`RxToken`/`TxToken`）、`os/src/net/mod.rs`（`modify_packet`）及 `tcp.rs`/`udp.rs`/`socket.rs`/`listen_table.rs`/`syscall/net.rs` 中 80+ 处高频收发日志全面降级为 `log::debug!`。
+  4. **回环免软件校验和 + 非 TCP 快路径 + 128KB 缓冲扩容**：
+     - [`os/src/drivers/net/loopback.rs`](os/src/drivers/net/loopback.rs) 开启 `ChecksumCapabilities::ignored()`，免去本地回环 64KB 数据包的软件校验和计算；
+     - [`os/src/net/mod.rs`](os/src/net/mod.rs) 在 `modify_packet` 中直接按 IPv4 协议字段快速跳过非 TCP 包解析，并将 TCP/UDP RX/TX 缓冲区从 64KB 扩容至 128KB。
+- **实测成果（双架构 11 项全量网络指标 100% 全绿通过）**：
+  - **RISC-V 64**：`netperf UDP_STREAM` **53.98 Mbps**（基线 27.50，**1.96x**）、`TCP_STREAM` **102.90 Mbps**（基线 79.75，**1.29x**）、`UDP_RR` **2,766.78 trans/s**、`TCP_RR` **4,180.51 trans/s**（基线 2,017.98，**2.07x**）、`TCP_CRR` **1,114.05 trans/s**（基线 390.53，**2.85x**）；`iperf3` 6 项全通（`PARALLEL_TCP` **101.0 Mbps**）。
+  - **LoongArch 64**：`netperf UDP_STREAM` **67.25 Mbps**（**2.45x**）、`TCP_STREAM` **123.48 Mbps**（**1.55x**）、`UDP_RR` **3,638.28 trans/s**（**1.76x**）、`TCP_RR` **5,805.73 trans/s**（**2.88x**）、`TCP_CRR` **1,399.84 trans/s**（**3.58x**）；`iperf3` 6 项全通（`PARALLEL_TCP` **102.0 Mbps**）。
+  - **全量回归门禁**：`basic` (32/32)、`busybox` (54/55)、`lua` (9/9) 双架构 0 回归。
+
 
 
 

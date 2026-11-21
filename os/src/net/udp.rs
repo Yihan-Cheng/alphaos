@@ -71,7 +71,7 @@ impl UdpSocket {
         }
         SOCKET_SET.with_socket_mut::<smoltcp::socket::udp::Socket,_,_>(self.handle, |socket|{
             socket.bind(local_endpoint).map_err(|e| {
-                log::warn!("socket bind error: {}", e);
+                log::debug!("socket bind error: {}", e);
                 match e {
                     BindError::InvalidState => SysError::EEXIST,
                     BindError::Unaddressable => SysError::EINVAL,
@@ -79,7 +79,7 @@ impl UdpSocket {
             })
         })?;
         *local_addr = Some(local_endpoint);
-        log::info!(
+        log::debug!(
             "[Udpsocket::bind] handle {} bound on {local_endpoint}",
             self.handle
         );
@@ -161,11 +161,11 @@ impl UdpSocket {
     pub async fn send_to(&self, data: &[u8], remote_endpoint: IpEndpoint) -> SockResult<usize> {
         // log::info!("in send to");
         if remote_endpoint.port == 0 || remote_endpoint.addr.is_unspecified() {
-            log::warn!("socket send_to() failed: invalid remote address");
+            log::debug!("socket send_to() failed: invalid remote address");
             return Err(SysError::EINVAL);
         }
         if self.local_endpoint.read().is_none() {
-            log::warn!(
+            log::debug!(
                 "[send_impl] UDP socket {}: not bound. Use 127.0.0.1",
                 self.handle
             );
@@ -179,18 +179,18 @@ impl UdpSocket {
                     .send_slice(data, remote_endpoint)
                     .map_err(|e|match e {
                          SendError::BufferFull => {
-                            log::warn!("socket send() failed, {e:?}");
+                            log::debug!("socket send() failed, {e:?}");
                              socket.register_send_waker(&waker);
                              SysError::EAGAIN
                          }
                          SendError::Unaddressable => {
-                             log::warn!("socket send() failed, {e:?}");
+                             log::debug!("socket send() failed, {e:?}");
                              SysError::ECONNREFUSED
                          }
                      })?;
                     Ok(data.len())
                 }else {
-                    log::info!(
+                    log::debug!(
                         "[UdpSocket::send_to] handle{} can't send now, tx buffer is full",
                         self.handle
                     );
@@ -206,7 +206,7 @@ impl UdpSocket {
 
     pub async fn recv(&self, data: &mut [u8]) -> SockResult<(usize, IpEndpoint)> {
         if self.local_endpoint.read().is_none() {
-            log::warn!("socket send failed: not bound");
+            log::debug!("socket send failed: not bound");
             return Err(SysError::ENOTCONN);
         }
         let waker = get_waker().await;
@@ -218,15 +218,15 @@ impl UdpSocket {
                             Ok((len, meta.endpoint))
                         },
                         Err(e) => {
-                            log::warn!("[UdpSocket::recv] socket {} recv_slice error: {}",self.handle, e);
+                            log::debug!("[UdpSocket::recv] socket {} recv_slice error: {}",self.handle, e);
                             return Err(SysError::EAGAIN);
                         }
                     }
                 }else if !socket.is_open() {
-                    log::warn!("UdpSocket {}: recv() failed, not connected", self.handle);
+                    log::debug!("UdpSocket {}: recv() failed, not connected", self.handle);
                     return Err(SysError::ENOTCONN);
                 }else {
-                    log::info!("[recv_impl] {} no more data, register waker and suspend now", self.handle);
+                    log::debug!("[recv_impl] {} no more data, register waker and suspend now", self.handle);
                     socket.register_recv_waker(&waker);
                     return Err(SysError::EAGAIN);
                 } 
@@ -256,11 +256,11 @@ impl UdpSocket {
             let readable = socket.can_recv();
             let writable = socket.can_send();
             if !readable {
-                log::info!("[UdpSocket::poll] handle{} can't recv now, rx buffer is empty", self.handle);
+                log::debug!("[UdpSocket::poll] handle{} can't recv now, rx buffer is empty", self.handle);
                 socket.register_recv_waker(&waker);
             }
             if !writable {
-                log::info!("[UdpSocket::poll] handle{} can't send now, tx buffer is full", self.handle);
+                log::debug!("[UdpSocket::poll] handle{} can't send now, tx buffer is full", self.handle);
                 socket.register_send_waker(&waker);
             }
             PollState {
@@ -293,7 +293,7 @@ impl UdpSocket {
             }
             tries += 1;
         }
-        log::warn!("no avaliable ports!");
+        log::debug!("no avaliable ports!");
         Err(SysError::EADDRINUSE)
     }
 
@@ -311,7 +311,7 @@ impl UdpSocket {
                 match ret {
                     Ok(r) => return Ok(r),
                     Err(SysError::EAGAIN) => {
-                        log::info!("[UdpSocket::block_on] handle, EAGAIN, suspend now");
+                        log::debug!("[UdpSocket::block_on] handle, EAGAIN, suspend now");
                         suspend_now().await;
                         let task = current_task().unwrap();
                         let has_signal_flag = task.with_sig_manager(|sig_manager| {
@@ -319,7 +319,7 @@ impl UdpSocket {
                             sig_manager.check_pending_flag(!block_sig)
                         });
                         if has_signal_flag {
-                            log::warn!("[block_on] has signal flag, return EINTR");
+                            log::debug!("[block_on] has signal flag, return EINTR");
                             return Err(SysError::EINTR);
                         }
                     }
@@ -332,7 +332,7 @@ impl UdpSocket {
 
 impl Drop for UdpSocket {
     fn drop(&mut self) {
-        log::info!("[UdpSocket::drop] handle {} dropped", self.handle);
+        log::debug!("[UdpSocket::drop] handle {} dropped", self.handle);
         self.shutdown().ok();
         SOCKET_SET.remove(self.handle);
         if let Ok(addr) = self.local_addr() {
