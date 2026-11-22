@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use core::cell::SyncUnsafeCell;
 
 #[cfg(target_arch="loongarch64")]

@@ -508,7 +508,7 @@ pub fn sys_getdents64(fd: usize, buf: usize, len: usize) -> SysResult {
     //     dents.insert(0, parent);
     // }
     
-    for (idx, child) in dents.iter().skip(file.pos()).enumerate() {
+    for (_idx, child) in dents.iter().skip(file.pos()).enumerate() {
         // assert!(child.state() != DentryState::NEGATIVE);
         // let name = if idx == 0 {
         //     ".".to_string()

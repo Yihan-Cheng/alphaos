@@ -254,14 +254,14 @@ impl MMCBlock {
         // Allocate a page for descriptor table
         let frame = FrameAllocator.alloc_tracker(1).expect("[MMC] failed to get page");
         let descriptor_page_paddr = frame.range_ppn.start.start_addr();
-        unsafe { &mut *self.frames.lock() }.push(frame);
+        self.frames.lock().push(frame);
         let descriptor_page_vaddr = descriptor_page_paddr.0 | Constant::KERNEL_ADDR_SPACE.start;
         const DESCRIPTOR_CNT: usize = 2;
         let mut buffer_page_paddr: [usize; DESCRIPTOR_CNT] = [0; DESCRIPTOR_CNT];
         for i in 0..DESCRIPTOR_CNT {
             let frame = FrameAllocator.alloc_tracker(1).expect("[MMC] failed to get page");
             buffer_page_paddr[i] = frame.range_ppn.start.start_addr().0;
-            unsafe { &mut *self.frames.lock() }.push(frame);
+            self.frames.lock().push(frame);
         }
         let _descriptor_table = unsafe {
             core::slice::from_raw_parts_mut(
@@ -291,7 +291,7 @@ impl MMCBlock {
     fn read_fifo<T>(&self) -> T {
         let base = self.virt_base_addr() as *mut T;
         let result = unsafe { base.byte_add(*self.fifo_offset.lock()).read_volatile() };
-        unsafe { *self.fifo_offset.lock() += size_of::<T>() };
+        *self.fifo_offset.lock() += size_of::<T>();
         result
     }
     /// Write data to FIFO
