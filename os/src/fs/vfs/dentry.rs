@@ -251,7 +251,7 @@ impl dyn Dentry {
 
     /// follow the link and jump until reach the first NOT link Inode or reach the max depth
     /// need to translate runtime
-    pub fn follow(self: Arc<Self>, task: Arc<TaskControlBlock>, dirfd: isize, flags: AtFlags) -> Result<Arc<dyn Dentry>, SysError> {
+    pub fn follow(self: Arc<Self>, _task: Arc<TaskControlBlock>, _dirfd: isize, _flags: AtFlags) -> Result<Arc<dyn Dentry>, SysError> {
         const MAX_LINK_DEPTH: usize = 40;
         let mut current = self.clone();
         // log::info!("before follow, path {}", self.path());

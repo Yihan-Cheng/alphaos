@@ -642,8 +642,7 @@ pub fn sys_brk(addr: VirtAddr) -> SysResult {
 /// syscall: get_ppid
 pub fn sys_getppid() -> SysResult {
     let task = current_task().unwrap().clone();
-    if let Some(parent) = task.parent() {
-        let parent = parent.upgrade().unwrap();
+    if let Some(parent) = task.parent().and_then(|p| p.upgrade()) {
         return Ok(parent.pid() as isize);
     } else {
         return Ok(INITPROC.pid() as isize);
@@ -667,10 +666,10 @@ pub fn sys_getpgid(pid: usize) -> SysResult {
 }
 /// set the process group id of the specified process
 pub fn sys_setpgid(pid: usize, pgid: usize) -> SysResult {
-    let task =  if pid == 0{
+    let task = if pid == 0 {
         current_task().unwrap().clone()
-    }else {
-        TASK_MANAGER.get_task(pid).unwrap()
+    } else {
+        TASK_MANAGER.get_task(pid).ok_or(SysError::ESRCH)?
     };
 
     if pgid == 0 {

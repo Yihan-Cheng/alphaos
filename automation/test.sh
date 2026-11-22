@@ -17,6 +17,8 @@ case "$suite" in
   unixbench) ./automation/build.sh "${2:-riscv64}"; python3 automation/eval_unixbench.py --arch "${2:-riscv64}" "${@:3}" ;;
   lmbench) ./automation/build.sh "${2:-riscv64}"; python3 automation/eval_lmbench.py --arch "${2:-riscv64}" "${@:3}" ;;
   net) ./automation/build.sh "${2:-riscv64}"; python3 automation/eval_net.py --arch "${2:-riscv64}" "${@:3}" ;;
+  rt) ./automation/build.sh "${2:-riscv64}"; python3 automation/eval_rt.py --arch "${2:-riscv64}" "${@:3}" ;;
+  ltp) ./automation/build.sh "${2:-riscv64}"; python3 automation/eval_ltp.py --arch "${2:-riscv64}" "${@:3}" ;;
   official) python3 automation/official.py ;;
-  *) echo "usage: $0 [all|unit|build|smoke|basic|busybox|libctest|lua|iozone|unixbench|lmbench|net|official]" >&2; exit 2 ;;
+  *) echo "usage: $0 [all|unit|build|smoke|basic|busybox|libctest|lua|iozone|unixbench|lmbench|net|rt|ltp|official]" >&2; exit 2 ;;
 esac

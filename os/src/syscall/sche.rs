@@ -1,16 +1,9 @@
-use alloc::sync::Arc;
+use alloc::task;
 
-use super::{SysError, SysResult};
-use core::sync::atomic::Ordering;
+use super::{SysError,SysResult};
+use core::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 
-use crate::{
-    mm::UserPtrRaw,
-    task::{
-        current_task,
-        manager::{PROCESS_GROUP_MANAGER, TASK_MANAGER},
-        task::{CpuMask, SchedulingState, TaskControlBlock},
-    },
-};
+use crate::{mm::UserPtrRaw, syscall::process, task::{current_task, manager::{PROCESS_GROUP_MANAGER, TASK_MANAGER}, task::CpuMask}};
 
 /// syscall: 
 /// sets the CPU affinity mask of the thread whose ID is pid to the value specified by mask.
@@ -43,26 +36,10 @@ pub fn sys_sched_setaffinity(pid: usize, cpusetsize: usize, mask_ptr: usize) -> 
         .ensure_read(&mut cur_task.get_vm_space().lock())
         .ok_or(SysError::EFAULT)?;
     let mask = *mask_ptr.to_ref();
-    let task_cpu_mask = match mask {
-        CpuMask::CPU_ALL => {
-            15
-        }
-        CpuMask::CPU0 => {
-            1
-        }
-        CpuMask::CPU1 => {
-            2
-        }
-        CpuMask::CPU2 => {
-            4
-        }
-        CpuMask::CPU3 => {
-            8
-        }
-        _ => {
-            panic!("Invalid cpu mask")
-        }
-    };
+    let task_cpu_mask = mask.bits() & CpuMask::CPU_ALL.bits();
+    if task_cpu_mask == 0 {
+        return Err(SysError::EINVAL);
+    }
     task.set_cpu_allowed(task_cpu_mask);
     Ok(0)
 }
@@ -100,90 +77,66 @@ pub fn sys_sched_getaffinity(pid: usize, cpusetusize: usize, mask_ptr: usize) ->
         log::warn!("get task {pid} not leader");
         return Err(SysError::ESRCH);
     }
-    let cpu_mask = match task.cpu_allowed() {
-        15 => {
-            CpuMask::CPU_ALL
-        }
-        1 => {
-            CpuMask::CPU0
-        }
-        2 => {
-            CpuMask::CPU1
-        }
-        4 => {
-            CpuMask::CPU2
-        }
-        8 => {
-            CpuMask::CPU3
-        }
-        _ => {
-            panic!("Invalid cpu mask")
-        }
-    };
-    log::info!("cpu mask {:?}", cpu_mask);
+    let cpu_mask = CpuMask::from_bits_truncate(task.cpu_allowed());
+    log::debug!("cpu mask {:?}", cpu_mask);
     *mask = cpu_mask;
     Ok(size_of::<CpuMask>() as isize)
 }
-const SCHED_OTHER: i32 = 0;
-const SCHED_FIFO: i32 = 1;
-const SCHED_RR: i32 = 2;
-
-fn scheduling_target(caller: &Arc<TaskControlBlock>, tid: i32) -> Result<Arc<TaskControlBlock>, SysError> {
-    match tid {
-        ..0 => Err(SysError::EINVAL),
-        0 => Ok(caller.clone()),
-        _ => TASK_MANAGER.get_task(tid as usize).ok_or(SysError::ESRCH),
-    }
-}
-
-/// Change the target thread's policy and static priority as one operation.
-pub fn sys_sched_setscheduler(tid: i32, policy: i32, param: usize) -> SysResult {
-    let caller = current_task().unwrap();
-    let target = scheduling_target(caller, tid)?;
-    let priority = *UserPtrRaw::new(param as *const i32)
-        .ensure_read(&mut caller.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?
-        .to_ref();
-
-    if !scheduling_priorities(policy)?.contains(&priority) {
-        return Err(SysError::EINVAL);
-    }
-    let uid = caller.euid();
-    if uid != 0 && (policy != SCHED_OTHER || (uid != target.ruid() && uid != target.euid())) {
-        return Err(SysError::EPERM);
-    }
-    *target.scheduling.lock() = SchedulingState { policy, priority };
+///
+/// Set scheduling policy and parameters for a task (supports SCHED_OTHER/FIFO/RR)
+pub fn sys_sched_setscheduler(pid: usize, policy: i32, param_ptr: usize) -> SysResult {
+    let cur = current_task().unwrap();
+    let target = if pid == 0 {
+        cur.clone()
+    } else {
+        TASK_MANAGER.get_task(pid).ok_or(SysError::ESRCH)?
+    };
+    let sched_priority = if param_ptr != 0 {
+        let p = UserPtrRaw::new(param_ptr as *const i32)
+            .ensure_read(&mut cur.get_vm_space().lock())
+            .ok_or(SysError::EFAULT)?;
+        *p.to_ref()
+    } else {
+        0
+    };
+    let base_policy = policy & 0xff;
+    target.set_sched_policy(base_policy);
+    target.set_rt_priority(sched_priority);
+    log::debug!(
+        "[sys_sched_setscheduler] pid={} policy={} rt_prio={}",
+        target.tid(),
+        base_policy,
+        sched_priority
+    );
     Ok(0)
 }
 
-pub fn sys_sched_getscheduler(tid: i32) -> SysResult {
-    let target = scheduling_target(current_task().unwrap(), tid)?;
-    let policy = target.scheduling.lock().policy;
-    Ok(policy as isize)
+/// Get scheduling policy for a task
+pub fn sys_sched_getscheduler(pid: usize) -> SysResult {
+    let cur = current_task().unwrap();
+    let target = if pid == 0 {
+        cur.clone()
+    } else {
+        TASK_MANAGER.get_task(pid).ok_or(SysError::ESRCH)?
+    };
+    Ok(target.sched_policy() as isize)
 }
 
-pub fn sys_sched_getparam(tid: i32, param: usize) -> SysResult {
-    let caller = current_task().unwrap();
-    let target = scheduling_target(caller, tid)?;
-    let priority = target.scheduling.lock().priority;
-    UserPtrRaw::new(param as *mut i32)
-        .ensure_write(&mut caller.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?
-        .write(priority);
-    Ok(0)
-}
-
-fn scheduling_priorities(policy: i32) -> Result<core::ops::RangeInclusive<i32>, SysError> {
-    match policy {
-        SCHED_OTHER => Ok(0..=0),
-        SCHED_FIFO | SCHED_RR => Ok(1..=99),
-        _ => Err(SysError::EINVAL),
+/// Get scheduling parameters for a task
+pub fn sys_sched_getparam(pid: usize, param_ptr: usize) -> SysResult {
+    let cur = current_task().unwrap();
+    let target = if pid == 0 {
+        cur.clone()
+    } else {
+        TASK_MANAGER.get_task(pid).ok_or(SysError::ESRCH)?
+    };
+    if param_ptr != 0 {
+        let p = UserPtrRaw::new(param_ptr as *mut i32)
+            .ensure_write(&mut cur.get_vm_space().lock())
+            .ok_or(SysError::EFAULT)?;
+        p.write(target.rt_priority());
     }
-}
-
-pub fn sys_sched_priority_bound(policy: i32, maximum: bool) -> SysResult {
-    let priorities = scheduling_priorities(policy)?;
-    Ok(*if maximum { priorities.end() } else { priorities.start() } as isize)
+    Ok(0)
 }
 
 const PRIO_PROCESS: usize = 0;

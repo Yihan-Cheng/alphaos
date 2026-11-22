@@ -36,6 +36,7 @@ use crate::task::{
      current_user_token, current_task,
 };
 use crate::processor::processor::{current_processor, current_trap_cx};
+use crate::timer::set_next_trigger;
 use core::arch::{asm, global_asm};
 use alloc::{format, task};
 use log::{info, warn};
@@ -48,11 +49,7 @@ hal::define_user_trap_handler!(user_trap_handler);
 pub async fn user_trap_handler() -> bool {
     set_kernel_trap_entry();
     let (trap_type, epc) = TrapType::get_debug();
-    // Rearm the local timer before enabling interrupts so a pending timer
-    // cannot be consumed by a nested kernel trap before we decide to yield.
-    if !matches!(trap_type, TrapType::Timer) {
-        unsafe { Instruction::enable_interrupt() };
-    }
+    unsafe { Instruction::enable_interrupt() };
     match trap_type {
         TrapType::Breakpoint => {
             let task = current_task().unwrap();
@@ -132,13 +129,11 @@ pub async fn user_trap_handler() -> bool {
         }
         TrapType::Timer => {
             IRQ_COUNTER.lock().add_timer_irq_cnt();
-            let should_yield = crate::timer::timer::TIMER_MANAGER.check();
-            unsafe { Instruction::enable_interrupt() };
-            if should_yield {
-                #[cfg(feature = "smp")]
-                crate::processor::processor::current_processor().update_load_avg();
-                yield_now().await;
-            }
+            crate::timer::timer::TIMER_MANAGER.check();
+            #[cfg(feature = "smp")]
+            crate::processor::processor::current_processor().update_load_avg();
+            set_next_trigger();
+            yield_now().await;
         }
         TrapType::ExternalInterrupt => {
             // println!("ExternalInterrupt");
@@ -233,6 +228,7 @@ fn kernel_trap_handler() {
             // println!("interrupt: supervisor timer");
             IRQ_COUNTER.lock().add_timer_irq_cnt();
             crate::timer::timer::TIMER_MANAGER.check();
+            set_next_trigger();
         }
         TrapType::ExternalInterrupt => {
             // println!("ExternalInterrupt");

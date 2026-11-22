@@ -1,6 +1,6 @@
 use core::{alloc::Layout, ops::{Deref, DerefMut}, ptr::{self, NonNull}, sync::atomic::{AtomicUsize, Ordering}};
 
-use alloc::{alloc::{handle_alloc_error, Allocator, Global}, rc};
+use alloc::alloc::{handle_alloc_error, Allocator, Global};
 
 struct StrongArcPayload<T> {
     data: T,

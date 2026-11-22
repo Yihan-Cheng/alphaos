@@ -1,4 +1,4 @@
-use crate::{println, trap::{TrapContext, TrapContextHal}};
+use crate::println;
 
 pub fn backtrace() {
     unsafe extern "C" {

@@ -1,6 +1,6 @@
 // Declare the _main_for_arch exists.
 
-use core::{arch::global_asm, sync::atomic::AtomicUsize};
+use core::sync::atomic::AtomicUsize;
 
 use super::constant::{Constant, ConstantsHal};
 unsafe extern "Rust" {

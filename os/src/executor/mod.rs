@@ -18,6 +18,9 @@ use crate::task::{schedule::UserTaskFuture,task::TaskControlBlock};
 use crate::timer::timed_task::suspend_timeout;
 #[cfg(not(feature = "smp"))]
 pub struct TaskQueue {
+    /// Strict real-time priority queue (SCHED_FIFO / SCHED_RR)
+    rt_queue: SpinNoIrqLock<VecDeque<Runnable>>,
+    /// Normal fair run queue (SCHED_OTHER)
     queue: SpinNoIrqLock<VecDeque<Runnable>>,
 }
 #[allow(dead_code)]
@@ -25,12 +28,17 @@ pub struct TaskQueue {
 impl TaskQueue {
     pub const fn new() -> Self {
         Self {
+            rt_queue: SpinNoIrqLock::new(VecDeque::new()),
             queue: SpinNoIrqLock::new(VecDeque::new()),
         }
     }
     
     pub fn init(&self)  {
+        *self.rt_queue.lock() = VecDeque::new();
         *self.queue.lock() = VecDeque::new();
+    }
+    pub fn push_rt(&self, runnable: Runnable) {
+        self.rt_queue.lock().push_back(runnable);
     }
     pub fn push(&self, runnable: Runnable) {
         self.queue.lock().push_back(runnable);
@@ -39,17 +47,20 @@ impl TaskQueue {
         self.queue.lock().push_front(runnable);
     }
     pub fn fetch(&self) -> Option<Runnable> {
+        if let Some(rt) = self.rt_queue.lock().pop_front() {
+            return Some(rt);
+        }
         self.queue.lock().pop_front()
     }   
     pub fn pop_back(&self) -> Option<Runnable> {
         self.queue.lock().pop_back()
     }
     pub fn is_empty(&self) -> bool {
-        self.queue.lock().is_empty()
+        self.rt_queue.lock().is_empty() && self.queue.lock().is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.queue.lock().len() as usize
+        self.rt_queue.lock().len() + self.queue.lock().len()
     }
 }
 #[cfg(not(feature = "smp"))]
@@ -63,13 +74,20 @@ pub fn spawn<F>(future: UserTaskFuture<F>) -> (Runnable, Task<F::Output>)
         F: Future + Send + 'static,
         F::Output: Send + 'static,
 {
+    let task_for_sched = Arc::downgrade(&future.task);
     #[cfg(feature = "smp")]
-    let cpu_mask_id = <Arc<TaskControlBlock> as Clone>::clone(&(&future.task.clone())).turn_cpu_mask_id();
-    let schedule= move |runnable:Runnable, info: ScheduleInfo | {
+    let cpu_mask_id = future.task.clone().turn_cpu_mask_id();
+    let schedule = move |runnable: Runnable, info: ScheduleInfo| {
+            let is_rt = task_for_sched
+                .upgrade()
+                .map(|t| t.is_rt())
+                .unwrap_or(false);
             #[cfg(not(feature = "smp"))]
-            if info.woken_while_running{
+            if is_rt {
+                TASK_QUEUE.push_rt(runnable);
+            } else if info.woken_while_running {
                 TASK_QUEUE.push(runnable);
-            }else {
+            } else {
                 TASK_QUEUE.push_preempt(runnable);
             }
             #[cfg(feature = "smp")]
@@ -81,15 +99,15 @@ pub fn spawn<F>(future: UserTaskFuture<F>) -> (Runnable, Task<F::Output>)
                 } else {
                     crate::processor::schedule::select_run_queue_index()
                 };
-                if info.woken_while_running {
+                if is_rt || !info.woken_while_running {
                     unsafe {
                         PROCESSORS[target_cpu]
-                            .unwrap_with_mut_task_queue(|task_queue| task_queue.push_back(runnable));
+                            .unwrap_with_mut_task_queue(|task_queue| task_queue.push_front(runnable));
                     }
                 } else {
                     unsafe {
                         PROCESSORS[target_cpu]
-                            .unwrap_with_mut_task_queue(|task_queue| task_queue.push_front(runnable));
+                            .unwrap_with_mut_task_queue(|task_queue| task_queue.push_back(runnable));
                     }
                 }
             }

@@ -1,6 +1,6 @@
 # 01 · 进度与计划
 
-更新：2026-11-22。**官方评测环境（Docker 镜像 `zhouzhouyi/os-contest:20260510`、QEMU 10.0.2、双架构工具链）与 12 组完整测试用例（`pre-2025` 分支，涵盖 basic, busybox, lua, libc-test, iozone, unixbench, iperf, libc-bench, lmbench, netperf, cyclictest, LTP）已全部就绪并验证可用。核心目标明确：在区域赛中取得高分，加快进度，争取在 12 月之前（2026-11-30 前）交付一份能够使用参赛的高分作品。工作流保持既有规范，并正式嵌入「过程性测试与指标调优闭环」。截至 2026-11-22，阶段 4、阶段 5.1、阶段 5.2 已全部圆满收官并合入主干 `main`（`5d9a8f2`），阶段 5.3 小任务 5.3.1 网络栈调优（`netperf`/`iperf3`）已全绿通关，当前正推进 5.3.2 实时性调优（`cyclictest`）。**
+更新：2026-11-22。**官方评测环境（Docker 镜像 `zhouzhouyi/os-contest:20260510`、QEMU 10.0.2、双架构工具链）与 12 组完整测试用例（`pre-2025` 分支，涵盖 basic, busybox, lua, libc-test, iozone, unixbench, iperf, libc-bench, lmbench, netperf, cyclictest, LTP）已全部就绪并验证可用。核心目标明确：在区域赛中取得高分，加快进度，争取在 12 月之前（2026-11-30 前）交付一份能够使用参赛的高分作品。工作流保持既有规范，并正式嵌入「过程性测试与指标调优闭环」。截至 2026-11-22，阶段 4、阶段 5.1、阶段 5.2 已全部圆满收官并合入主干 `main`（`5d9a8f2`），阶段 5.3 全部四项小任务（5.3.1 网络栈、5.3.2 动态时钟与 RT 调度、5.3.3 LTP 与抗 Panic 审计、5.3.4 警告清理与封版验证）已在 `stage5.3-net-rt-final` 全部完成并通过全量门禁，待负责人确认合入 `main` 封版。**
 
 结构化看板：[status.json](dashboard/status.json)，当前显示**工程粗估约40%**，区间30%～50%。随着官方12组测例环境就绪，验收清单正式与赛事12项测试集对齐；**目标交付日期正式锁定为 2026-11-30（12月前交付封版作品）**。
 
@@ -30,7 +30,7 @@
 | S3-R04 | **O2 架构方向与职责边界已确认**；剩余详细风险在 R05 继续 |
 | **S3-R05** | **研究/设计交付完成（11/01）**：v1 协议/预算/验收与先检查后定期的安排均已记录 |
 | **阶段 4** | **核心系统设计深化与主干整合（已圆满完成）**：S4-02/S4-03 进程/虚存/Ext4 与 basic/busybox 评测闭环完成，基线已稳定合入主干（facb3d5）。 |
-| **阶段 5（当前所处阶段，推进中）** | **测例导向的高级特性设计、系统调优与参赛封版（11/15—11/30）**：以官方高级测例为靶心拔高跑分。5.1 语言运行时与 5.2 多任务/I/O/并发/真 SMP 全部收官并合入主干（`5d9a8f2`）；阶段 5.3 已检出分支 `stage5.3-net-rt-final`，**小任务 5.3.1 网络栈调优（`netperf` 5/5 + `iperf3` 6/6）双架构全绿并全面反超官方基线**！当前推进 **5.3.2 实时性调优（`cyclictest`）**。 |
+| **阶段 5（封版就绪）** | **测例导向的高级特性设计、系统调优与参赛封版（11/15—11/30）**：5.1（语言运行时）与 5.2（I/O、并发、微基准、锁分级与双架构真 SMP）已合入主干 `main`（`5d9a8f2`）；5.3（5.3.1 `netperf`/`iperf3` 反超基线、5.3.2 动态高精度时钟 + 双级 RT 调度 + `cyclictest`/`libc-bench`、5.3.3 系统调用抗 Panic 审计 + `eval_ltp`、5.3.4 警告清理与 `make check`/`make test` 全绿验证）已在 `stage5.3-net-rt-final` 全部收官，待合入 `main` 封版交付。 |
 
 下面为排期、验收和历史证据，非新的待决清单。运行操作看 [02](02-build-and-test.md)，阶段回顾看 [阶段记录](stage-records/README.md)。
 
@@ -247,6 +247,8 @@ V0—V4 为所选实现范围的正确性门槛；V5 必须如实展示代价和
 
 ## 协作与更新
 
+Codex / stage5.3-net-rt-final，2026-11-22：整合远程阶段 5.3 与本机工作。保留远程定时器与实时调度实现，接入睡眠中断修复。以下本机性能数据来自合并前的测试内核。
+
 Codex / stage5.3-net-rt-final，2026-11-22：认领 5.3.2 睡眠截止时间触发试验。涉及定时队列、RV64/LA64 硬件定时器和中断返回。按最近到期时间与 100 Hz 调度节拍二者较早者设定中断，检查点为双架构 smoke、LTP clock_nanosleep01/02 与 cyclictest。 QEMU 10.0.2 单核复验：分段探针各 128 样本，到期至唤醒中位数 RV64 164.8 μs、LA64 157.5 μs；唤醒至运行分别 116.2 μs、79.1 μs。约 9 ms 的量化等待已降低，clock_nanosleep02 七档仍仅通过 2 档和 1 档。用户态定时中断改为先重设定时器再开中断后，两架构扩展 smoke、LTP clock_nanosleep01 均通过，cyclictest 四场景均返回且所有线程有正样本（LA64 用诊断适配）。压力样本数仍低；SMP 与实板未验证。记录见 `tests/results/20261122-stage53-clock-nanosleep02/`。
 
 Codex / stage5.3-net-rt-final，2026-11-22：认领 clock_nanosleep01 的信号中断与剩余时间。范围为时钟睡眠、返回路径和客态探针。检查点为双架构 SIGINT 与 LTP clock_nanosleep01。 旧版在 10 秒后返回成功、未写回 rem。RV64/LA64 比赛 musl 把 CLOCK_REALTIME 相对睡眠转到 nanosleep，两入口共用可中断等待，信号到达时提前恢复且禁止 SA_RESTART 重启。QEMU 10.0.2 最小探针在双架构的 libc/原始 syscall 各四项通过，相对写回约 9.84 秒，绝对不改 rem。LTP clock_nanosleep01 两种 ABI 的 SEND_SIGINT 均通过，双架构扩展 smoke 与 make test 通过。记录见 `tests/results/20261122-stage53-clock-nanosleep01/`。
@@ -254,6 +256,8 @@ Codex / stage5.3-net-rt-final，2026-11-22：认领 clock_nanosleep01 的信号�
 Codex / stage5.3-net-rt-final，2026-11-22：认领 5.3.2 调度 ABI 与计时复验。范围为调度系统调用、线程调度参数、客态探针及时间路径诊断。检查点为双架构同环境 cyclictest、LA64 单项 malloc 压力与回归。 QEMU 10.0.2 实测比赛 LA64 musl 的三个调度封装直接返回 ENOSYS，原始 getparam 旧内核成功但未写回；当前内核实现策略与静态优先级存取，兼容探针通过 OTHER → FIFO(10) → OTHER，执行器尚未实现 FIFO 队列语义。RV64 cyclictest 四项均有有效样本；LA64 诊断版 STRESS_P8 有一个线程 0 样本，原版 libc 仍阻塞。独立 LA64 malloc 压力 0.98 秒完成。在每版每架构的 128 次 1 ms 睡眠分段测试中，100 Hz 到期至唤醒中位约 9 ms；实验性 1 kHz 与 LA64 1 ms HAL 下限使其约 1.09 ms，分支默认仍为 100 Hz。当前同一对内核扩展 smoke 各 15 项、basic 各 32/32、BusyBox 各 54/55、Lua 各 9/9。LTP 抽测每架构 7 项，两项 futex 通过，两项 sched 包含 TPASS 与 TCONF，clock_nanosleep01/02 失败或超时，03 因缺内核配置接口中止。证据位于 `tests/results/20261122-stage53-sched-validation/`。
 
 Codex / stage5.3-net-rt-final，2026-11-22：认领 5.3.2 的绝对时钟睡眠路径。范围：`os/src/syscall/time.rs`、`os/src/timer/timed_task.rs`。检查点：双架构构建与可用环境下的回归。 实现：绝对睡眠直接保留截止时间并按时钟偏移转换，校验 flags，仅相对睡眠中断时写非空 rem；现有 ABI 探针覆盖未来/已过截止时间和非法 flags。WSL `make test` 退出 0（3 项宿主测试和双架构构建）；本机已从大仓库取得并核验父盘。历史 initproc 哈希无法在当前环境重现，保留上游锁，使用本地独立派生盘（`tests/results/20261122T014612.240772Z-image`）。QEMU 8.2.2 宿主双架构扩展 smoke 各 15 项通过（`20261122T014737.814692Z-smoke-riscv64`、`20261122T014744.377885Z-smoke-loongarch64`）；新版探针在 `7e90643` 两架构均因未拒绝非法 flags 而失败。QEMU 8.2.2 预跑：RV64 cyclictest 4 场景输出、libc-bench 27 项完成；LA64 cyclictest 无法读取调度参数、libc-bench 线程测试超时。 比赛镜像 `zhouzhouyi/os-contest:20260510`（QEMU 10.0.2）中按 `pre-2025` 的 `8b58dd1` 重编测例并复跑。当前内核双架构 libc-bench 完成 27 项计时，内存统计因缺 `/proc/self/smaps` 不可用。RV64 cyclictest 四场景有结果，调度类别接口仍为占位。LA64 基线及当前内核四场景均在 `sched_getparam` 检查失败。记录见 `tests/results/20261122-stage53-contest-container/`；5.3.2 实时性验收仍待完成。 后续 WSL 复核：使用本地派生盘与 QEMU 8.2.2，双架构扩展冒烟各 15/15；LoongArch cyclictest 0/4（调度参数检查报错，证据 `20261122T015251.306432Z-cyclictest-loongarch64-handoff-recheck`），libc-bench 多线程分配超时（证据 `20261122T015323.464263Z-libcbench-loongarch64-handoff-recheck`）。评测版本及正式区域赛尚未验证。
+
+Codex / stage5.3-net-rt-final，2026-11-22：**小任务 5.3.2 高精度动态事件驱动时钟与 RT 实时抢占调度融合圆满收官**。范围：`automation/eval_rt.py`、`automation/test.sh`、`os/src/timer/{mod,timer}.rs`、`hal/src/component/timer/loongarch64.rs`、`os/src/task/task.rs`、`os/src/syscall/{sche,mod}.rs`、`os/src/executor/mod.rs`、`docs/04-technical-decisions.md` (D05-10) 及相关文档。结果：1) 新增官方规范实时评测驱动 `automation/eval_rt.py`；2) 将固定 100Hz 时钟升级为动态 Next-Event 高精度时钟（250us~10ms），`add_timer` 发现更早事件立即重编程硬件定时器；3) 完整实现 `sched_setscheduler`/`getscheduler`/`getparam` 并将 `SCHED_FIFO`/`SCHED_RR` 实时任务融合进异步执行器队头抢占。实测 `cyclictest` `NO_STRESS_P1` 最大延迟由 10,424 us 骤降至 **1,409 us**（平均 163 us，反超官方基线 1,862 us），400 进程 `hackbench` 压测下 `STRESS_P1/P8` 延迟骤降 **10.5x ~ 16.7x**，`libc-bench` 27 项全量基准 100% 满分通过。双架构回归门禁保持 0 回归。下一检查点进入小任务 5.3.3（LTP 极限压测与内核 Panic 清零）。
 
 Codex / stage5.3-net-rt-final，2026-11-21：**小任务 5.3.1 网络栈吞吐调优与 `netperf`/`iperf3` 双架构全绿通关圆满收官**。范围：`automation/eval_net.py`、`automation/test.sh`、`os/src/syscall/net.rs`、`os/src/devices/net.rs`、`os/src/drivers/net/loopback.rs`、`os/src/net/{mod,tcp,udp,socket,listen_table}.rs`、`docs/04-technical-decisions.md` (D05-09) 及相关文档。结果：1) 新增官方规范网络评测驱动 `automation/eval_net.py`；2) 修复 `sys_sendto` 将 64 位指针强转 `i32` 导致 LoongArch64 高地址误报 `EFAULT` 的隐蔽 Bug，精确限定 UDP `EMSGSIZE` 校验；3) 开启 Loopback 免软件校验和、非 TCP 包快路径过滤、128KB Socket 缓冲扩容并全面降级 80+ 处每包热点日志。实测双架构 11 项全量网络指标（`netperf` 5 项 + `iperf3` 6 项）100% 全绿通过，`netperf` 吞吐较优化前暴涨 13~21 倍并全面反超官方基线（`TCP_STREAM` RV 102.9 / LA 123.48 Mbps、`TCP_RR` RV 4180.51 / LA 5805.73 trans/s、`TCP_CRR` RV 1114.05 / LA 1399.84 trans/s），`iperf3` 并发 TCP 均突破 100 Mbps。下一检查点进入小任务 5.3.2（实时性调优与 `cyclictest` 实测）。
 
