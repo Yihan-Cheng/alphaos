@@ -226,12 +226,13 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, _mode: u32) -> 
             return Err(SysError::EEXIST);
         }
         if dentry.state() == DentryState::NEGATIVE {
-            if abs_path_to_name(&path).unwrap() != abs_path_to_name(&dentry.path()).unwrap() {
+            let path_name = abs_path_to_name(&path).ok_or(SysError::ENOENT)?;
+            let dentry_name = abs_path_to_name(&dentry.path()).ok_or(SysError::ENOENT)?;
+            if path_name != dentry_name {
                 return Err(SysError::ENOENT);
             }
             let parent = dentry.parent().ok_or(SysError::ENOENT)?;
-            let name = abs_path_to_name(&path).unwrap();
-            let new_inode = parent.inode().unwrap().create(&name, InodeMode::FILE)?;
+            let new_inode = parent.inode().ok_or(SysError::ENOENT)?.create(&path_name, InodeMode::FILE)?;
             dentry.set_inode(new_inode);
             parent.add_child(dentry.clone());
         }
@@ -240,14 +241,14 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, _mode: u32) -> 
         log::warn!("cannot open {}, not exist", path);
         return Err(SysError::ENOENT);
     }
-    let inode = dentry.inode().unwrap();
+    let inode = dentry.inode().ok_or(SysError::ENOENT)?;
     if open_flags.contains(OpenFlags::O_DIRECTORY) && inode.inode_type() != InodeMode::DIR {
         return Err(SysError::ENOTDIR);
     }
     if open_flags.contains(OpenFlags::O_TRUNC) && inode.inode_type() == InodeMode::FILE {
         let _ = inode.truncate(0);
     }
-    let file = dentry.open(open_flags).unwrap();
+    let file = dentry.open(open_flags).ok_or(SysError::ENOENT)?;
     file.set_flags(open_flags);
     let fd = task.with_mut_fd_table(|table| table.alloc_fd())?;
     let fd_info = FdInfo { file, flags: open_flags.into() };
@@ -276,9 +277,9 @@ pub fn sys_mkdirat(dirfd: isize, pathname: *const u8, mode: usize) -> SysResult 
     if dentry.state() != DentryState::NEGATIVE {
         return Err(SysError::EEXIST);
     }
-    let parent = dentry.parent().unwrap();
-    let name = abs_path_to_name(&path).unwrap();
-    let new_inode = parent.inode().unwrap().create(&name, InodeMode::DIR).unwrap();
+    let parent = dentry.parent().ok_or(SysError::ENOENT)?;
+    let name = abs_path_to_name(&path).ok_or(SysError::EINVAL)?;
+    let new_inode = parent.inode().ok_or(SysError::ENOENT)?.create(&name, InodeMode::DIR)?;
     // new_inode.inode_inner().set_mode(mode);
     dentry.set_inode(new_inode);
     dentry.set_state(DentryState::USED);
@@ -1541,14 +1542,16 @@ pub fn sys_renameat2(old_dirfd: isize, old_path: *const u8, new_dirfd: isize, ne
     log::debug!("old inode size {}", old_inode.getattr().st_size);
     old_inode.rename(&new_dentry.path(), new_inode)?;
     new_dentry.set_inode(old_inode.clone());
-    let parent = new_dentry.parent().unwrap();
+    let parent = new_dentry.parent().ok_or(SysError::EBUSY)?;
     parent.add_child(new_dentry.clone());
 
-    log::debug!("old dentry {}, old inode size {}; new dentry {}, new inode size {}", old_dentry.path(), old_inode.getattr().st_size, new_dentry.path(), new_dentry.inode().unwrap().getattr().st_size);
+    log::debug!("old dentry {}, old inode size {}; new dentry {}, new inode size {}", old_dentry.path(), old_inode.getattr().st_size, new_dentry.path(), new_dentry.inode().map(|i| i.getattr().st_size).unwrap_or(0));
 
     // warning: due to lwext4 unsupport for RENAME_EXCHANGE
     if flags.contains(RenameFlags::RENAME_EXCHANGE) {
-        old_dentry.set_inode(new_dentry.inode().unwrap());
+        if let Some(inode) = new_dentry.inode() {
+            old_dentry.set_inode(inode);
+        }
     } else {
         old_dentry.clear_inode();
     }
@@ -1564,7 +1567,7 @@ pub fn sys_ftruncate(fildes: usize, length: usize) -> SysResult {
     log::info!("[sys_ftruncate] fd {} truncate size to {}", fildes, length);
     let file = task.with_fd_table(|f| f.get_file(fildes))?;
     let dentry = file.dentry().ok_or(SysError::EINVAL)?;
-    dentry.inode().unwrap().truncate(length)?;
+    dentry.inode().ok_or(SysError::EINVAL)?.truncate(length)?;
     Ok(0)
 }
 
@@ -1643,7 +1646,7 @@ pub fn at_helper(task: Arc<TaskControlBlock>, dirfd: isize, pathname: *const u8,
 pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: AtFlags) -> Result<Arc<dyn Dentry>, SysError> {
     let dentry = if path != "" {
         if path.starts_with("/") {
-            let fpath = rel_path_to_abs(path, &"").unwrap();
+            let fpath = rel_path_to_abs(path, &"").ok_or(SysError::ENOENT)?;
             // println!("fpath: {}", fpath);
             global_find_dentry(&fpath)?
         } else {
@@ -1656,7 +1659,7 @@ pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: 
                 // look up in the current task's fd table
                 // which the inode fd points to should be a dir
                 let dir = task.with_fd_table(|t| t.get_file(dirfd as usize))?;
-                dir.dentry().unwrap()
+                dir.dentry().ok_or(SysError::ENOTDIR)?
             };
             if parent_dentry.is_negative() {
                 return Err(SysError::ENOENT)
@@ -1684,7 +1687,7 @@ pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: 
                 log::debug!("finish resolve parent {}, rel_path {}", parent_dentry.path(), rel_path);
             }
 
-            let fpath = rel_path_to_abs(&parent_dentry.path(), &rel_path).unwrap();
+            let fpath = rel_path_to_abs(&parent_dentry.path(), &rel_path).ok_or(SysError::ENOENT)?;
             log::debug!("ffpath: {}", fpath);
             global_find_dentry(&fpath)?
         }

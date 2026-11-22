@@ -341,7 +341,7 @@ pub fn sys_mremap(
         )?
     };
 
-    let mut new_area = vm.unmap(new_addr, new_size).unwrap();
+    let mut new_area = vm.unmap(new_addr, new_size)?;
     let mut old_area = vm.unmap(old_addr, old_size)?;
     old_area.move_frames_to(&mut new_area);
     vm.push_area(new_area, None);

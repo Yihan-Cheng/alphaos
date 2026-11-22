@@ -382,7 +382,7 @@ pub async fn sys_sendto(
             };
             socket_file.sk.send(&buf_slice, remote_addr).await?
         }
-        _ => todo!(),
+        _ => return Err(SysError::EAFNOSUPPORT),
     };
     task.set_running();
     Ok(bytes as isize)
@@ -539,9 +539,12 @@ impl IpOption {
                 return Err(SysError::EADDRNOTAVAIL);
             }
             IpOption::IP_MULTICAST_TTL => {
+                if opt.is_empty() {
+                    return Err(SysError::EINVAL);
+                }
                 match &socket.sk {
                     Sock::UDP(udp) => {
-                        let ttl = u8::from_be_bytes(<[u8; 1]>::try_from(&opt[0..1]).unwrap());
+                        let ttl = opt[0];
                         udp.set_ttl(ttl);
                         Ok(0)
                     }
@@ -735,7 +738,10 @@ impl SocketOption {
                 Ok(0)
             }
 
-            SocketOption::SNDBUFFORCE =>{
+            SocketOption::SNDBUFFORCE => {
+                if opt.len() < 4 {
+                    return Err(SysError::EINVAL);
+                }
                 let raw = u32::from_ne_bytes(opt[0..4].try_into().unwrap());
                 let val_i32 = if raw > i32::MAX as u32 {
                     i32::MAX
@@ -891,10 +897,11 @@ impl TcpSocketOption {
                                 socket.set_nagle_enabled(opt_value == 0);
                                 return Ok(0);
                             }
-                            TcpSocketOption::MAXSEG => todo!(),
+                            TcpSocketOption::MAXSEG => return Ok(0),
                             TcpSocketOption::INFO => {return Ok(0);},
                             TcpSocketOption::CONGESTION => {
-                                raw_socket.set_congestion(String::from_utf8(Vec::from(opt)).unwrap());
+                                let name = String::from_utf8(Vec::from(opt)).map_err(|_| SysError::EINVAL)?;
+                                raw_socket.set_congestion(name);
                                 return Ok(0);
                             },
                         }
@@ -1043,7 +1050,7 @@ impl AlgOption {
                 }
                 
             }
-            _ => unimplemented!(),
+            _ => Err(SysError::ENOPROTOOPT),
         }
     }
 }
@@ -1113,7 +1120,10 @@ impl SolPacketOption {
                 Ok(0)
             },
             SolPacketOption::Version => {
-                let version = i32::from_ne_bytes(opt.try_into().unwrap());
+                if opt.len() < 4 {
+                    return Err(SysError::EINVAL);
+                }
+                let version = i32::from_ne_bytes(opt[0..4].try_into().unwrap());
                 if version < TPACKET_V1 || version > TPACKET_V3 {
                     return Err(SysError::EINVAL);
                 }
@@ -1653,7 +1663,7 @@ pub fn sockaddr_writer(task: &Arc<TaskControlBlock>, addr: usize, addr_len: usiz
         .ensure_write(&mut task.get_vm_space().lock())
         .ok_or(SysError::EFAULT)?;
     unsafe {
-        match SaFamily::try_from(sock_addr.family).unwrap() {
+        match SaFamily::try_from(sock_addr.family).map_err(|_| SysError::EAFNOSUPPORT)? {
             SaFamily::AfInet => {
                 addr.write(sock_addr);
                 addr_len.write(size_of::<SockAddrIn4>() as u32);
@@ -1666,7 +1676,7 @@ pub fn sockaddr_writer(task: &Arc<TaskControlBlock>, addr: usize, addr_len: usiz
                 addr.write(sock_addr);
                 addr_len.write(size_of::<SockAddrUn>() as u32);
             },
-            _ => todo!()
+            _ => return Err(SysError::EAFNOSUPPORT),
         }
     }
     Ok(())

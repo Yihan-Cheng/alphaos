@@ -36,26 +36,10 @@ pub fn sys_sched_setaffinity(pid: usize, cpusetsize: usize, mask_ptr: usize) -> 
         .ensure_read(&mut cur_task.get_vm_space().lock())
         .ok_or(SysError::EFAULT)?;
     let mask = *mask_ptr.to_ref();
-    let task_cpu_mask = match mask {
-        CpuMask::CPU_ALL => {
-            15
-        }
-        CpuMask::CPU0 => {
-            1
-        }
-        CpuMask::CPU1 => {
-            2
-        }
-        CpuMask::CPU2 => {
-            4
-        }
-        CpuMask::CPU3 => {
-            8
-        }
-        _ => {
-            panic!("Invalid cpu mask")
-        }
-    };
+    let task_cpu_mask = mask.bits() & CpuMask::CPU_ALL.bits();
+    if task_cpu_mask == 0 {
+        return Err(SysError::EINVAL);
+    }
     task.set_cpu_allowed(task_cpu_mask);
     Ok(0)
 }
@@ -93,27 +77,8 @@ pub fn sys_sched_getaffinity(pid: usize, cpusetusize: usize, mask_ptr: usize) ->
         log::warn!("get task {pid} not leader");
         return Err(SysError::ESRCH);
     }
-    let cpu_mask = match task.cpu_allowed() {
-        15 => {
-            CpuMask::CPU_ALL
-        }
-        1 => {
-            CpuMask::CPU0
-        }
-        2 => {
-            CpuMask::CPU1
-        }
-        4 => {
-            CpuMask::CPU2
-        }
-        8 => {
-            CpuMask::CPU3
-        }
-        _ => {
-            panic!("Invalid cpu mask")
-        }
-    };
-    log::info!("cpu mask {:?}", cpu_mask);
+    let cpu_mask = CpuMask::from_bits_truncate(task.cpu_allowed());
+    log::debug!("cpu mask {:?}", cpu_mask);
     *mask = cpu_mask;
     Ok(size_of::<CpuMask>() as isize)
 }
