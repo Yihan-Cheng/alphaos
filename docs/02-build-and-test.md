@@ -362,3 +362,36 @@ make check
 另一机器缺ignored原始日志时，`--check`可验证已发布快照的schema/数学与分架构一致性；重新生成则将无法核验的历史结果标UNKNOWN。已有生产输入或原型源码指纹变化也会失去旧PASS，不把不确定值写成0。六框ID/顺序固定，看板只读JSON更新原有位置。
 
 用户输入“更新仓库”后，复核这些材料、生成/校验，再将本次已授权改动和快照一起提交push。发布前用`git diff --cached --stat`确认未混入tests/results、镜像、vendor或凭据；推送后核对origin/main回执。原始测试结果仍不随Git分发，发布JSON不会使其跨机器自动可用。
+
+## 阶段 5 官方测例与双架构 SMP 自动化评测速查（2026-11-22 更新）
+
+所有官方评测驱动均通过真实 QEMU 串口与 QMP 套接字运行，自动保存 `serial.log`、`result.json`、`metrics.json` 到 `tests/results/`：
+
+```bash
+cd /home/yihan/workspace/kernel-contest/ours/alphaos
+
+# 1. 双架构基础零回归门禁（默认单核）
+make basic-all                                          # 32/32 PASS (RV64 & LA64)
+make busybox-all                                        # 54/55 PASS (RV64 & LA64)
+python3 automation/eval_lua.py --arch riscv64           # 9/9 PASS
+python3 automation/eval_lua.py --arch loongarch64       # 9/9 PASS
+
+# 2. 语言运行时与性能基准评测（支持 riscv64 / loongarch64）
+./automation/test.sh libctest riscv64                   # libc-test (RV 99.1%, LA 89.4% on QEMU 8.2.2)
+./automation/test.sh iozone riscv64                     # iozone 8 阶段吞吐评测
+./automation/test.sh unixbench riscv64                  # UnixBench 9 项核心综合跑分
+./automation/test.sh lmbench riscv64 --case all         # LMbench 微基准时延评测
+./automation/test.sh net riscv64 --suite all            # netperf (5项) + iperf3 (6项) 全量网络评测
+
+# 3. 双架构真 SMP 多核构建与压测（-smp 2）
+ALPHAOS_SMP=1 make kernel-rv && ALPHAOS_SMP=1 make kernel-la
+python3 automation/smoke.py --arch riscv64 --cpus 2
+python3 automation/smoke.py --arch loongarch64 --cpus 2
+python3 automation/eval_basic.py --arch riscv64 --cpus 2
+python3 automation/eval_basic.py --arch loongarch64 --cpus 2
+python3 automation/eval_busybox.py --arch riscv64 --cpus 2
+python3 automation/eval_busybox.py --arch loongarch64 --cpus 2
+python3 automation/eval_lua.py --arch riscv64 --cpus 2
+python3 automation/eval_lua.py --arch loongarch64 --cpus 2
+```
+
