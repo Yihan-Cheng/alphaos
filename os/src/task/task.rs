@@ -77,6 +77,13 @@ pub fn new_shared_option<T>(data: Option<T>) -> SharedOption<T> {
     }
 }
 
+/// The Linux scheduling policy and static priority are read and updated together.
+#[derive(Clone, Copy, Default)]
+pub struct SchedulingState {
+    pub policy: i32,
+    pub priority: i32,
+}
+
 /// Task 
 pub struct TaskControlBlock {
     // ! immutable
@@ -142,6 +149,7 @@ pub struct TaskControlBlock {
     pub processor_id: AtomicUsize,
     /// the priority of the task
     pub priority: AtomicI32,
+    pub scheduling: SpinNoIrqLock<SchedulingState>,
     pub ruid: AtomicI32,
     pub euid: AtomicI32,
     pub suid: AtomicI32,
@@ -433,6 +441,7 @@ impl TaskControlBlock {
             cpu_allowed: AtomicUsize::new(15),
             processor_id: AtomicUsize::new(current_processor().id()),
             priority: AtomicI32::new(20),
+            scheduling: SpinNoIrqLock::new(SchedulingState::default()),
             suid: AtomicI32::new(0),
             euid: AtomicI32::new(0),
             ruid: AtomicI32::new(0),
@@ -615,6 +624,7 @@ impl TaskControlBlock {
             cpu_allowed: AtomicUsize::new(15),
             processor_id: AtomicUsize::new(self.processor_id()),
             priority: self.priority(),
+            scheduling: SpinNoIrqLock::new(*self.scheduling.lock()),
             suid: AtomicI32::new(self.suid()),
             euid: AtomicI32::new(self.euid()),
             ruid: AtomicI32::new(self.ruid()),

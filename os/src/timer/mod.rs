@@ -59,7 +59,7 @@ pub fn get_current_time_duration() -> Duration {
     Duration::new(secs, nanos)
 }
 
-/// set the next timer interrupt
+/// Initialize the local hardware timer and its periodic scheduling deadline.
 pub fn set_next_trigger() {
-    Timer::set_timer(get_current_time() + Timer::get_timer_freq() / TICKS_PER_SEC);
+    timer::TIMER_MANAGER.start_local_timer();
 }

@@ -1,13 +1,13 @@
 use core::{
-    clone, future::Future, pin::Pin, task::{Context, Poll}, time::Duration
+    clone, future::{poll_fn, Future}, pin::Pin, task::{Context, Poll, Waker}, time::Duration
 };
-use alloc::sync::Arc;
+use alloc::{boxed::Box, sync::{Arc, Weak}};
 use log::info;
 
 use crate::{task::task::TaskControlBlock, utils::suspend_now};
 
 use super::{get_current_time_duration, timer::TIMER_MANAGER};
-use super::timer::{Timer,TimerManager};
+use super::timer::{Timer, TimerEvent, TimerManager};
 
 /// A future wrapper for a timed task.
 pub struct TimedTaskFuture<F: Future + Send + 'static> {
@@ -77,7 +77,14 @@ pub async fn ksleep(time: Duration) {
 }
 /// suspend out time out task future
 pub async fn suspend_timeout(task: &Arc<TaskControlBlock>, time_limit: Duration) -> Duration {
-    let expire = get_current_time_duration() + time_limit;
+    suspend_until(task, get_current_time_duration() + time_limit).await
+}
+
+/// Suspend using a deadline in the timer manager's clock domain.
+pub async fn suspend_until(task: &Arc<TaskControlBlock>, expire: Duration) -> Duration {
+    if expire <= get_current_time_duration() {
+        return Duration::ZERO;
+    }
     TIMER_MANAGER.add_timer(Timer::new_waker_timer(expire, task.waker().clone().unwrap()));
     suspend_now().await;
     let now = get_current_time_duration();
@@ -87,4 +94,41 @@ pub async fn suspend_timeout(task: &Arc<TaskControlBlock>, time_limit: Duration)
     else {
         Duration::ZERO
     }
+}
+
+/// Wait until a clock sleep expires or an unblocked, non-ignored signal arrives.
+pub async fn suspend_clock_sleep(task: &Arc<TaskControlBlock>, expire: Duration) -> Duration {
+    struct SleepWake(Weak<Waker>);
+
+    impl TimerEvent for SleepWake {
+        fn callback(self: Box<Self>) -> Option<Timer> {
+            if let Some(waker) = self.0.upgrade() {
+                waker.wake_by_ref();
+            }
+            None
+        }
+    }
+
+    let wake_sigs = task.with_sig_manager(|manager| !(manager.blocked_sigs | manager.ignored_sets()));
+    task.set_interruptable();
+    task.set_wake_up_sigs(wake_sigs);
+
+    // Own the waker only while this sleep is active. A cancelled timer must
+    // not wake a later syscall once its original deadline eventually arrives.
+    let mut waiter = None;
+    let remaining = poll_fn(|cx| {
+        let remaining = expire.saturating_sub(get_current_time_duration());
+        if remaining.is_zero() || task.with_sig_manager(|m| m.check_pending_flag(wake_sigs)) {
+            return Poll::Ready(remaining);
+        }
+        if waiter.is_none() {
+            let waker = Arc::new(cx.waker().clone());
+            TIMER_MANAGER.add_timer(Timer::new(expire, Box::new(SleepWake(Arc::downgrade(&waker)))));
+            waiter = Some(waker);
+        }
+        Poll::Pending
+    }).await;
+    drop(waiter);
+    task.set_running();
+    remaining
 }

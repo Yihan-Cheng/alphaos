@@ -26,7 +26,7 @@ use crate::mm::KVMSPACE;
 use crate::signal::{SigInfo, SIGILL, SIGKILL, SIGSEGV, SIGTRAP};
 use crate::utils::timer::TimerGuard;
 use hal::addr::VirtAddr;
-use crate::syscall::SyscallId::SYSCALL_GETPRIORITY;
+use crate::syscall::SyscallId::{SYSCALL_CLOCK_NANOSLEEP, SYSCALL_GETPRIORITY, SYSCALL_NANOSLEEP};
 use crate::utils::async_utils::yield_now;
 use crate::executor;
 use crate::processor::context::SumGuard;
@@ -36,7 +36,6 @@ use crate::task::{
      current_user_token, current_task,
 };
 use crate::processor::processor::{current_processor, current_trap_cx};
-use crate::timer::set_next_trigger;
 use core::arch::{asm, global_asm};
 use alloc::{format, task};
 use log::{info, warn};
@@ -49,7 +48,11 @@ hal::define_user_trap_handler!(user_trap_handler);
 pub async fn user_trap_handler() -> bool {
     set_kernel_trap_entry();
     let (trap_type, epc) = TrapType::get_debug();
-    unsafe { Instruction::enable_interrupt() };
+    // Rearm the local timer before enabling interrupts so a pending timer
+    // cannot be consumed by a nested kernel trap before we decide to yield.
+    if !matches!(trap_type, TrapType::Timer) {
+        unsafe { Instruction::enable_interrupt() };
+    }
     match trap_type {
         TrapType::Breakpoint => {
             let task = current_task().unwrap();
@@ -84,7 +87,12 @@ pub async fn user_trap_handler() -> bool {
             cx.set_ret_nth(0, result as usize);
             // warn!("syscall {} ret {}", cx.syscall_id(), cx.ret_nth(0));
 
-            if result == -(SysError::EINTR as isize) && syscall_id != SYSCALL_GETPRIORITY as usize {
+            // Sleep syscalls return EINTR even when the handler requests SA_RESTART.
+            if result == -(SysError::EINTR as isize)
+                && syscall_id != SYSCALL_GETPRIORITY as usize
+                && syscall_id != SYSCALL_CLOCK_NANOSLEEP as usize
+                && syscall_id != SYSCALL_NANOSLEEP as usize
+            {
                 log::warn!("[user_trap_handler] task {} syscall is interrupted", cx.syscall_id());
                 return true;
             }
@@ -124,11 +132,13 @@ pub async fn user_trap_handler() -> bool {
         }
         TrapType::Timer => {
             IRQ_COUNTER.lock().add_timer_irq_cnt();
-            crate::timer::timer::TIMER_MANAGER.check();
-            #[cfg(feature = "smp")]
-            crate::processor::processor::current_processor().update_load_avg();
-            set_next_trigger();
-            yield_now().await;
+            let should_yield = crate::timer::timer::TIMER_MANAGER.check();
+            unsafe { Instruction::enable_interrupt() };
+            if should_yield {
+                #[cfg(feature = "smp")]
+                crate::processor::processor::current_processor().update_load_avg();
+                yield_now().await;
+            }
         }
         TrapType::ExternalInterrupt => {
             // println!("ExternalInterrupt");
@@ -223,7 +233,6 @@ fn kernel_trap_handler() {
             // println!("interrupt: supervisor timer");
             IRQ_COUNTER.lock().add_timer_irq_cnt();
             crate::timer::timer::TIMER_MANAGER.check();
-            set_next_trigger();
         }
         TrapType::ExternalInterrupt => {
             // println!("ExternalInterrupt");

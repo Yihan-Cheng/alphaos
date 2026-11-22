@@ -19,12 +19,8 @@ impl TimerHal for Timer {
     fn set_timer(timer: usize) {
         register::ticlr::clear_timer_interrupt();
         let cur = Timer::read();
-        let min_delta = (Timer::get_timer_freq() / 100).max(10_000);
-        let delta = if timer > cur && timer - cur >= min_delta {
-            timer - cur
-        } else {
-            min_delta
-        };
+        // Leave enough cycles to program the CSR even for an expired deadline.
+        let delta = timer.saturating_sub(cur).max(10_000);
         let init_val = (delta + 3) & !3;
         let tcfg_val = init_val | 1; // En=1, Periodic=0
         unsafe {

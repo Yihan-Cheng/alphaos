@@ -19,6 +19,18 @@ int main(int argc,char **argv) {
   CHECK(getpid()>0); CHECK(uname(&u)==0 && u.sysname[0]);
   CHECK(clock_gettime(CLOCK_MONOTONIC,&a)==0); CHECK(nanosleep(&t,NULL)==0);
   CHECK(clock_gettime(CLOCK_MONOTONIC,&b)==0); CHECK(b.tv_sec>a.tv_sec || (b.tv_sec==a.tv_sec && b.tv_nsec>=a.tv_nsec));
+  struct timespec deadline = b;
+  deadline.tv_nsec += 1000000;
+  if (deadline.tv_nsec >= 1000000000) {
+   deadline.tv_sec++;
+   deadline.tv_nsec -= 1000000000;
+  }
+  CHECK(clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, NULL) == 0);
+  CHECK(clock_gettime(CLOCK_MONOTONIC, &b) == 0);
+  CHECK(b.tv_sec > deadline.tv_sec ||
+        (b.tv_sec == deadline.tv_sec && b.tv_nsec >= deadline.tv_nsec));
+  CHECK(clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, NULL) == 0);
+  CHECK(clock_nanosleep(CLOCK_MONOTONIC, ~TIMER_ABSTIME, &t, NULL) == EINVAL);
  } else if (!strcmp(mode,"fd")) {
   char b[16]={0},renamed[144];struct stat st;
   int fd=open(path,O_CREAT|O_TRUNC|O_RDWR,0600);CHECK(fd>=0);

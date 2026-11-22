@@ -1,9 +1,16 @@
-use alloc::task;
+use alloc::sync::Arc;
 
-use super::{SysError,SysResult};
-use core::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+use super::{SysError, SysResult};
+use core::sync::atomic::Ordering;
 
-use crate::{mm::UserPtrRaw, syscall::process, task::{current_task, manager::{PROCESS_GROUP_MANAGER, TASK_MANAGER}, task::CpuMask}}; 
+use crate::{
+    mm::UserPtrRaw,
+    task::{
+        current_task,
+        manager::{PROCESS_GROUP_MANAGER, TASK_MANAGER},
+        task::{CpuMask, SchedulingState, TaskControlBlock},
+    },
+};
 
 /// syscall: 
 /// sets the CPU affinity mask of the thread whose ID is pid to the value specified by mask.
@@ -117,20 +124,66 @@ pub fn sys_sched_getaffinity(pid: usize, cpusetusize: usize, mask_ptr: usize) ->
     *mask = cpu_mask;
     Ok(size_of::<CpuMask>() as isize)
 }
-///
-pub fn sys_sched_setscheduler() -> SysResult {
-    log::warn!("[sys_sched_setscheduler] unimplemented");
+const SCHED_OTHER: i32 = 0;
+const SCHED_FIFO: i32 = 1;
+const SCHED_RR: i32 = 2;
+
+fn scheduling_target(caller: &Arc<TaskControlBlock>, tid: i32) -> Result<Arc<TaskControlBlock>, SysError> {
+    match tid {
+        ..0 => Err(SysError::EINVAL),
+        0 => Ok(caller.clone()),
+        _ => TASK_MANAGER.get_task(tid as usize).ok_or(SysError::ESRCH),
+    }
+}
+
+/// Change the target thread's policy and static priority as one operation.
+pub fn sys_sched_setscheduler(tid: i32, policy: i32, param: usize) -> SysResult {
+    let caller = current_task().unwrap();
+    let target = scheduling_target(caller, tid)?;
+    let priority = *UserPtrRaw::new(param as *const i32)
+        .ensure_read(&mut caller.get_vm_space().lock())
+        .ok_or(SysError::EFAULT)?
+        .to_ref();
+
+    if !scheduling_priorities(policy)?.contains(&priority) {
+        return Err(SysError::EINVAL);
+    }
+    let uid = caller.euid();
+    if uid != 0 && (policy != SCHED_OTHER || (uid != target.ruid() && uid != target.euid())) {
+        return Err(SysError::EPERM);
+    }
+    *target.scheduling.lock() = SchedulingState { policy, priority };
     Ok(0)
 }
-///
-pub fn sys_sched_getscheduler() -> SysResult {
-    log::warn!("[sys_sched_getscheduler] unimplemented");
+
+pub fn sys_sched_getscheduler(tid: i32) -> SysResult {
+    let target = scheduling_target(current_task().unwrap(), tid)?;
+    let policy = target.scheduling.lock().policy;
+    Ok(policy as isize)
+}
+
+pub fn sys_sched_getparam(tid: i32, param: usize) -> SysResult {
+    let caller = current_task().unwrap();
+    let target = scheduling_target(caller, tid)?;
+    let priority = target.scheduling.lock().priority;
+    UserPtrRaw::new(param as *mut i32)
+        .ensure_write(&mut caller.get_vm_space().lock())
+        .ok_or(SysError::EFAULT)?
+        .write(priority);
     Ok(0)
 }
-/// 
-pub fn sys_sched_getparam() -> SysResult {
-    log::warn!("[sys_sched_getparam] unimplemented");
-    Ok(0)
+
+fn scheduling_priorities(policy: i32) -> Result<core::ops::RangeInclusive<i32>, SysError> {
+    match policy {
+        SCHED_OTHER => Ok(0..=0),
+        SCHED_FIFO | SCHED_RR => Ok(1..=99),
+        _ => Err(SysError::EINVAL),
+    }
+}
+
+pub fn sys_sched_priority_bound(policy: i32, maximum: bool) -> SysResult {
+    let priorities = scheduling_priorities(policy)?;
+    Ok(*if maximum { priorities.end() } else { priorities.start() } as isize)
 }
 
 const PRIO_PROCESS: usize = 0;

@@ -17,11 +17,11 @@ use async_trait::async_trait;
 use downcast_rs::DowncastSync;
 use log::info;
 
-use super::{ffi::TimeVal, get_current_time_duration};
+use super::{ffi::TimeVal, get_current_time_duration, NSEC_PER_SEC, TICKS_PER_SEC};
 use crate::{
     devices::net::NetRxToken,
     fs::vfs::{File, FileInner},
-    processor::processor::current_processor,
+    processor::processor::{current_processor, current_processor_id},
     signal::{
         msg_queue::{Sigevent, SIGEV_SIGNAL},
         SigInfo, SIGALRM,
@@ -36,6 +36,7 @@ use crate::{
 };
 use hal::{
     board::MAX_PROCESSORS,
+    timer::{Timer as HardwareTimer, TimerHal},
     instruction::{Instruction, InstructionHal},
 };
 use spin::{Lazy, Mutex};
@@ -117,48 +118,77 @@ impl PartialEq for Timer {
 /// expiration times wrapped in `Reverse` to create a min-heap, ensuring that
 /// the timer with the earliest expiration time is at the top.
 pub struct TimerManager {
-    /// A priority queue to store the timers. The queue is protected by a spin
-    /// lock to ensure thread-safe access. The timers are wrapped in
-    /// `Reverse` to maintain a min-heap.
-    timers: SpinNoIrqLock<BinaryHeap<Reverse<Timer>>>,
+    state: SpinNoIrqLock<TimerQueue>,
+}
+
+struct TimerQueue {
+    timers: BinaryHeap<Reverse<Timer>>,
+    next_tick: [usize; MAX_PROCESSORS],
+    armed: [usize; MAX_PROCESSORS],
+}
+
+impl TimerQueue {
+    fn arm(&mut self, cpu: usize, force: bool) {
+        let tick = self.next_tick[cpu];
+        if tick == 0 {
+            return;
+        }
+        let deadline = self.timers.peek().map_or(tick, |timer| {
+            let cycles = timer.0.expire.as_nanos() * HardwareTimer::get_timer_freq() as u128;
+            let cycles = cycles.div_ceil(NSEC_PER_SEC as u128);
+            tick.min(cycles.min(usize::MAX as u128) as usize)
+        });
+        if force || deadline < self.armed[cpu] {
+            HardwareTimer::set_timer(deadline);
+            self.armed[cpu] = deadline;
+        }
+    }
 }
 
 impl TimerManager {
     fn new() -> Self {
         Self {
-            timers: SpinNoIrqLock::new(BinaryHeap::new()),
+            state: SpinNoIrqLock::new(TimerQueue {
+                timers: BinaryHeap::new(),
+                next_tick: [0; MAX_PROCESSORS],
+                armed: [0; MAX_PROCESSORS],
+            }),
         }
     }
-    /// add a timer for Manager
-    pub fn add_timer(&self, timer: Timer) {
-        log::debug!("add new timer, next expiration {:?}", timer.expire);
-        self.timers.lock().push(Reverse(timer));
+
+    pub fn start_local_timer(&self) {
+        let cpu = current_processor_id();
+        let mut queue = self.state.lock();
+        queue.next_tick[cpu] = HardwareTimer::read() + HardwareTimer::get_timer_freq() / TICKS_PER_SEC;
+        queue.arm(cpu, true);
     }
-    /// check for the manager
-    pub fn check(&self) {
+
+    pub fn add_timer(&self, timer: Timer) {
+        let mut queue = self.state.lock();
+        queue.timers.push(Reverse(timer));
+        queue.arm(current_processor_id(), false);
+    }
+
+    /// Dispatch expired events and keep the scheduling tick independent of early wakeups.
+    pub fn check(&self) -> bool {
+        let mut dispatched = false;
         loop {
-            let mut timers = self.timers.lock();
-            if let Some(timer) = timers.peek() {
-                let current_time = get_current_time_duration();
-                if current_time >= timer.0.expire {
-                    log::trace!("timers len {}", timers.len());
-
-                    // info!(
-                    //     "[Timer Manager] there is a timer expired, current:{:?}, expire:{:?}",
-                    //     current_time,
-                    //     timer.0.expire
-                    // );
-
-                    let timer = timers.pop().unwrap().0;
-                    drop(timers);
-                    if let Some(new_timer) = timer.callback() {
-                        self.timers.lock().push(Reverse(new_timer));
-                    }
-                } else {
-                    break;
+            let mut queue = self.state.lock();
+            if !queue.timers.peek().is_some_and(|timer| timer.0.expire <= get_current_time_duration()) {
+                let cpu = current_processor_id();
+                let now = HardwareTimer::read();
+                let tick_due = now >= queue.next_tick[cpu];
+                if tick_due {
+                    queue.next_tick[cpu] = now + HardwareTimer::get_timer_freq() / TICKS_PER_SEC;
                 }
-            } else {
-                break;
+                queue.arm(cpu, true);
+                return tick_due || dispatched;
+            }
+            let timer = queue.timers.pop().unwrap().0;
+            drop(queue);
+            dispatched = true;
+            if let Some(next) = timer.callback() {
+                self.add_timer(next);
             }
         }
     }
