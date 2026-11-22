@@ -118,18 +118,59 @@ pub fn sys_sched_getaffinity(pid: usize, cpusetusize: usize, mask_ptr: usize) ->
     Ok(size_of::<CpuMask>() as isize)
 }
 ///
-pub fn sys_sched_setscheduler() -> SysResult {
-    log::warn!("[sys_sched_setscheduler] unimplemented");
+/// Set scheduling policy and parameters for a task (supports SCHED_OTHER/FIFO/RR)
+pub fn sys_sched_setscheduler(pid: usize, policy: i32, param_ptr: usize) -> SysResult {
+    let cur = current_task().unwrap();
+    let target = if pid == 0 {
+        cur.clone()
+    } else {
+        TASK_MANAGER.get_task(pid).ok_or(SysError::ESRCH)?
+    };
+    let sched_priority = if param_ptr != 0 {
+        let p = UserPtrRaw::new(param_ptr as *const i32)
+            .ensure_read(&mut cur.get_vm_space().lock())
+            .ok_or(SysError::EFAULT)?;
+        *p.to_ref()
+    } else {
+        0
+    };
+    let base_policy = policy & 0xff;
+    target.set_sched_policy(base_policy);
+    target.set_rt_priority(sched_priority);
+    log::debug!(
+        "[sys_sched_setscheduler] pid={} policy={} rt_prio={}",
+        target.tid(),
+        base_policy,
+        sched_priority
+    );
     Ok(0)
 }
-///
-pub fn sys_sched_getscheduler() -> SysResult {
-    log::warn!("[sys_sched_getscheduler] unimplemented");
-    Ok(0)
+
+/// Get scheduling policy for a task
+pub fn sys_sched_getscheduler(pid: usize) -> SysResult {
+    let cur = current_task().unwrap();
+    let target = if pid == 0 {
+        cur.clone()
+    } else {
+        TASK_MANAGER.get_task(pid).ok_or(SysError::ESRCH)?
+    };
+    Ok(target.sched_policy() as isize)
 }
-/// 
-pub fn sys_sched_getparam() -> SysResult {
-    log::warn!("[sys_sched_getparam] unimplemented");
+
+/// Get scheduling parameters for a task
+pub fn sys_sched_getparam(pid: usize, param_ptr: usize) -> SysResult {
+    let cur = current_task().unwrap();
+    let target = if pid == 0 {
+        cur.clone()
+    } else {
+        TASK_MANAGER.get_task(pid).ok_or(SysError::ESRCH)?
+    };
+    if param_ptr != 0 {
+        let p = UserPtrRaw::new(param_ptr as *mut i32)
+            .ensure_write(&mut cur.get_vm_space().lock())
+            .ok_or(SysError::EFAULT)?;
+        p.write(target.rt_priority());
+    }
     Ok(0)
 }
 

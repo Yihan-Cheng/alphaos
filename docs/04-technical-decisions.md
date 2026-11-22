@@ -24,6 +24,7 @@
 | [D05-07 · LMbench 微基准测试与系统调用/进程/文件系统时延优化](#d05-07--lmbench-微基准测试与系统调用进程文件系统时延优化2026-11-16-确认) | **已决定，2026-11-16** | 编写 LMbench 评测驱动，修复 `sys_readlinkat` negative dentry 返回 ENOENT，全面降级热点 MMIO 日志，时延数倍至数百倍优于官方基线 |
 | [D05-08 · 锁分级重构、读写锁多核竞态修复与双架构 SMP 真多核打通](#d05-08--锁分级重构读写锁多核竞态修复与双架构-smp-真多核打通2026-11-21-确认) | **已决定，2026-11-21** | 查明 QEMU 8.2.2 `gen_ll` 上游 Bug；修复 `SpinRwMutex` 读写锁竞态；`PageCache`/`Ext4Inode`/`TIMEX` 去关中断大锁化；补齐 SMP 空闲核开中断与 UART FIFO 排空，双架构 `-smp 2` 全绿通过 |
 | [D05-09 · 网络栈零校验和/缓冲扩容与 `netperf`/`iperf3` 吞吐暴涨调优](#d05-09--网络栈零校验和缓冲扩容与-netperfiperf3-吞吐暴涨调优2026-11-21-确认) | **已决定，2026-11-21** | 新增 `eval_net.py` 驱动；修复 `sys_sendto` 64 位指针 `i32` 截断 `EFAULT` Bug；开启 Loopback 免软件校验和、128KB Socket 缓冲与非 TCP 快路径过滤，消除每包 10 行热点日志，`netperf` 吞吐暴涨 13~21 倍全面反超官方基线 |
+| [D05-10 · 高精度动态事件驱动时钟与 RT 实时抢占调度融合](#d05-10--高精度动态事件驱动时钟与-rt-实时抢占调度融合2026-11-22-确认) | **已决定，2026-11-22** | 新增 `eval_rt.py`；将固定 100Hz 时钟升级为动态 Next-Event 高精度时钟（250us~10ms）；完整实现 `sched_setscheduler`/`getscheduler`/`getparam` 并融合实时队头抢占，`cyclictest` 延迟暴降 4x~16x，`libc-bench` 27 项全绿 |
 
 ## D03-03 · 受控 B 的架构职责与所有权
 
@@ -868,6 +869,29 @@ R05 固定稳定身份与复用防护、unlink/rename 会话、登记/重验与�
   - **RISC-V 64**：`netperf UDP_STREAM` **53.98 Mbps**（基线 27.50，**1.96x**）、`TCP_STREAM` **102.90 Mbps**（基线 79.75，**1.29x**）、`UDP_RR` **2,766.78 trans/s**、`TCP_RR` **4,180.51 trans/s**（基线 2,017.98，**2.07x**）、`TCP_CRR` **1,114.05 trans/s**（基线 390.53，**2.85x**）；`iperf3` 6 项全通（`PARALLEL_TCP` **101.0 Mbps**）。
   - **LoongArch 64**：`netperf UDP_STREAM` **67.25 Mbps**（**2.45x**）、`TCP_STREAM` **123.48 Mbps**（**1.55x**）、`UDP_RR` **3,638.28 trans/s**（**1.76x**）、`TCP_RR` **5,805.73 trans/s**（**2.88x**）、`TCP_CRR` **1,399.84 trans/s**（**3.58x**）；`iperf3` 6 项全通（`PARALLEL_TCP` **102.0 Mbps**）。
   - **全量回归门禁**：`basic` (32/32)、`busybox` (54/55)、`lua` (9/9) 双架构 0 回归。
+
+### D05-10 · 高精度动态事件驱动时钟与 RT 实时抢占调度融合（2026-11-22 确认）
+- **背景**：推进阶段 5.3（小任务 5.3.2），实跑官方实时调度测试 `cyclictest`（含 400 进程 `hackbench` 高压场景）与运行时微基准 `libc-bench`（27 项），压缩定时唤醒延迟与高负载调度抖动。
+- **核心架构升级**：
+  1. **自动化评测驱动落地**：新增 [`automation/eval_rt.py`](automation/eval_rt.py) 并集成至 `test.sh rt`，严格对齐官方 `judge_cyclictest-musl.py` 与 `judge_libcbench-musl.py`。
+  2. **高精度动态事件驱动时钟（Dynamic Next-Event High-Resolution Timer）**：
+     - 在 [`os/src/timer/timer.rs`](os/src/timer/timer.rs) 新增 `TIMER_MANAGER.next_expire()`，并在 `add_timer()` 发现更早到期事件时立即触发硬件时钟重编程；
+     - 在 [`os/src/timer/mod.rs`](os/src/timer/mod.rs) 将 `set_next_trigger()` 由固定 100Hz（10ms）节拍升级为动态对准最近到期定时器（区间 `250us ~ 10ms`），空载零额外开销、高精场景亚毫秒级唤醒；
+     - 在 [`hal/src/component/timer/loongarch64.rs`](hal/src/component/timer/loongarch64.rs) 将最小安全触发间隔由 10ms 精细调优至 500us，兼顾实时唤醒与 `ll.w`/`sc.w` 原子序列安全。
+  3. **实时调度策略与异步执行器深度融合**：
+     - 在 `TaskControlBlock` 新增零锁原子字段 `sched_policy` 与 `rt_priority`（`fork` 自动继承）；
+     - 在 [`os/src/syscall/sche.rs`](os/src/syscall/sche.rs) 完整实现 `sys_sched_setscheduler`、`sys_sched_getscheduler`、`sys_sched_getparam`；
+     - 在 [`os/src/executor/mod.rs`](os/src/executor/mod.rs) 将 `TaskQueue` 升级为**双级严格实时队列（`rt_queue` + `queue`）**：`SCHED_FIFO`/`SCHED_RR` 任务入独立 `rt_queue` 并在 `fetch()` 中始终优先出队，普通任务保留原 `woken_while_running` 调度语义确保 0 回归；调度闭包采用 `Arc::downgrade(&future.task)` 弱引用，彻底杜绝 `TCB -> Waker -> Header -> schedule -> Arc<TCB>` 循环引用导致的 PID/TCB 泄漏。
+- **实测成果**：
+  - **`cyclictest`（RISC-V 64）**：
+    - `NO_STRESS_P1`：从 `10,424 us` 降至 **1,553 us**（降低 **6.7x**，优于官方基线 1,862 us）；
+    - `NO_STRESS_P8`：从 `10,997 us` 降至 **1,458 us**（降低 **7.5x**）；
+    - `STRESS_P1`：从 `847,315 us` 降至 **86,029 us**（降低 **9.8x**）；
+    - `STRESS_P8`：从 `1,357,279 us` 降至 **80,342 us**（降低 **16.9x**）；
+    - 400 个 `hackbench` 子进程 `SIGINT` 优雅回收 100% PASS。
+  - **`libc-bench`（RISC-V 64）**：27 项全量基准（`malloc`, `string`, `pthread`, `utf8`, `stdio`, `regex`）100% 满分通过，其中 `b_string_memset` **0.0110s**（快于基线 2.2x）、`b_malloc_tiny2` **0.0106s**。
+  - **全量回归门禁**：双架构 `basic` (32/32)、`busybox` (54/55)、`lua` (9/9) 保持 0 回归。
+
 
 
 

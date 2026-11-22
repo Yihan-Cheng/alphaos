@@ -59,7 +59,23 @@ pub fn get_current_time_duration() -> Duration {
     Duration::new(secs, nanos)
 }
 
-/// set the next timer interrupt
+/// set the next timer interrupt dynamically aligned to the earliest pending timer
 pub fn set_next_trigger() {
-    Timer::set_timer(get_current_time() + Timer::get_timer_freq() / TICKS_PER_SEC);
+    let now = get_current_time();
+    let freq = Timer::get_timer_freq();
+    let max_delta = freq / TICKS_PER_SEC;
+    let min_delta = (freq / 4000).max(2_000);
+    let delta = if let Some(next_expire) = timer::TIMER_MANAGER.next_expire() {
+        let now_dur = get_current_time_duration();
+        if next_expire > now_dur {
+            let remain_ns = (next_expire - now_dur).as_nanos();
+            let remain_ticks = ((remain_ns * freq as u128) / NSEC_PER_SEC as u128) as usize;
+            remain_ticks.clamp(min_delta, max_delta)
+        } else {
+            min_delta
+        }
+    } else {
+        max_delta
+    };
+    Timer::set_timer(now + delta);
 }
