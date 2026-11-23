@@ -14,6 +14,27 @@ make check
 
 预期均退出 0，分别输出 `PASS: stage3 input snapshot` 和项目结构 `PASS`。前者仅核验输入与资源，不重跑历史用户态测试；本次索引见 [stage3-inputs.json](baseline/stage3-inputs.json)，完整清单、来源对比和检查日志在其指向的 `tests/results/*-stage3-inputs/`。原始日志不提交，跨端需另传。
 
+## 2026 线上决赛整机架构审查
+
+版本 `d899bf3`，`ALPHAOS_SMP=1 make build`，比赛容器 QEMU 10.0.2。设备拓扑用 `-smp 8 -m 8G` 和本地历史派生盘验证，测例与官方合成结果的区别见本机 `tests/results/20261123-contest-2026-audit/`。规则、脚本和判分器锁定在 [final-2026 b5ec6ef](https://github.com/oscomp/testsuits-for-oskernel/blob/b5ec6ef8497e1818cbdec3b54bb722f036e57972/README.md)。
+
+```mermaid
+flowchart LR
+    A["QEMU 固件与硬件描述"] --> B["HAL：次核启动、物理内存、陷入"]
+    B --> C["进程、地址空间、调度器与 VFS"]
+    C --> D["PID 1、glibc 与命令工具"]
+    D --> E["CAgent / Rust 并行构建"]
+    C --> F["procfs：CPU 与时间"]
+    F --> E
+```
+
+1. **比赛配置的硬件资源存在硬上限。** QEMU 通过 QMP 报告 8 个 vCPU。RISC-V64 仅 0–3 核进入内核，其余在 OpenSBI。LoongArch64 仅 0 号核进入调度，次核 PC 都为 `0x1c00003c`。两架构 `nproc` 都返回 4，`/proc/cpuinfo` 都只列出 0 号处理器。启动栈、处理器表和锁的核号校验按固定上限分配，RISC-V64 只请求启动至该上限，LoongArch64 假定固件会释放次核。页帧分配器还从硬编码顶址划可用范围，RISC-V64 为约 1 GiB 的高端边界，LoongArch64 为从内核加载地址起约 512 MiB 的边界，均需扣除内核占用。扩大 QEMU 参数无法扩大这两个分配区间。[RV 板级配置](../hal/src/board/riscv64.rs) · [LA 板级配置](../hal/src/board/loongarch64.rs) · [启动](../os/src/main.rs) · [分配器](../os/src/mm/allocator/frame_allocator.rs)
+2. **RISC-V64 的 SMP 睡眠恢复可以终止整机。** 相同内核和测试盘的 `basic` 在 1 vCPU 通过 32/32，2、4、8 vCPU 均在 `sleep` 进入后报锁 panic。符号化回溯在 `suspend_clock_sleep → set_running → task_status.lock()`。证据指向阻塞恢复和任务状态的交接，锁的首次获取者和确切循环仍待定位。此外，RV64 在 SMP 编译、QEMU 只提供 1 vCPU 的实时套件试跑中，任务迁移进入未初始化的运行队列并触发空值 panic。迁移目标选择与实际在线核也需要一致。LoongArch64 的 8 vCPU 功能通过只覆盖本次实际启动的 0 号核。[时钟睡眠恢复](../os/src/timer/timed_task.rs) · [任务状态](../os/src/task/mod.rs)
+3. **正式用户态入口与异常边界需要加固。** 默认启动从 `/sdcard/{riscv,loongarch}/initproc` 装载 PID 1，文件系统还写死两个块设备的角色。正式 BuildStorm 要求将 Debian 盘用作 rootfs 和提供真实 `/proc/uptime`，后者双架构实测缺失。LoongArch64 本地 glibc 兼容试验中，Debian 的 Bash 遇到 LSX `vld`，用户态陷入被归为 `Other` 后触发内核 panic。比赛盘的 Bash/工具链是否使用同一指令仍待官方盘实测。[根盘挂载](../os/src/fs/mod.rs) · [PID 1](../os/src/task/mod.rs) · [用户态陷入](../os/src/trap/mod.rs) · [BuildStorm 脚本](https://github.com/oscomp/testsuits-for-oskernel/blob/b5ec6ef8497e1818cbdec3b54bb722f036e57972/scripts/buildstorm_testcode.sh)
+
+优先复验普通用户负载能否在 1/2/4/8 核安全运行，同步确认两种固件的次核唤醒、可用内存和 CPU 报告来自实际拓扑。接上比赛 rootfs、PID 1 和真实计时后，先完成 glibc 与最小构建，再记录完整构建产物并用相同输入跑 Linux。现有结果支持针对这些路径整改，尚未测到文件缓存或调度理论本身在真实构建中的可扩展上限。
+
+
 ## 目标与验收口径
 
 本表保留系统能力分类；新版 S3-R01 的应用顺序、功能优先级、目标/非目标和 V0—V5 验收统一维护在 [01](01-progress-and-plan.md#s3-r01--目标优先级与验收基线)。这些是目标和衡量方式，**不是已实现能力清单或官方评分权重**。
