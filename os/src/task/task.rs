@@ -58,6 +58,11 @@ use core::{
 use crate::{generate_atomic_accessors, generate_option_with_methods, generate_state_methods, generate_upsafecell_accessors, generate_with_methods};
 use log::*;
 use super::tid::{PGid, Pid, Tid, TidAddress, TidHandle};
+pub const SCHED_OTHER: i32 = 0;
+pub const SCHED_FIFO: i32 = 1;
+pub const SCHED_RR: i32 = 2;
+const SCHED_RESET_ON_FORK: i32 = 0x4000_0000;
+
 /// pack Arc<Spin> into a struct
 pub type Shared<T> = Arc<SpinNoIrqLock<T>>;
 
@@ -142,10 +147,10 @@ pub struct TaskControlBlock {
     pub processor_id: AtomicUsize,
     /// the priority of the task
     pub priority: AtomicI32,
-    /// scheduling policy (0=SCHED_OTHER, 1=SCHED_FIFO, 2=SCHED_RR)
-    pub sched_policy: AtomicI32,
-    /// real-time priority (0..99)
-    pub rt_priority: AtomicI32,
+    /// High word is the Linux policy (including RESET_ON_FORK); low word is RT priority.
+    scheduling: core::sync::atomic::AtomicU64,
+    /// A FIFO thread preempted by a higher priority keeps its place among equals.
+    fifo_preempted: AtomicBool,
     pub ruid: AtomicI32,
     pub euid: AtomicI32,
     pub suid: AtomicI32,
@@ -345,17 +350,6 @@ impl TaskControlBlock {
         }
     }
 
-    pub fn turn_cpu_mask_id(self: Arc<Self>) -> usize {
-        let ret = match self.cpu_allowed() {
-            1 => 0,
-            2 => 1,
-            4 => 2,
-            8 => 3,
-            15 => 4,
-            _ => {panic!("cpu_allowed should be 1, 2, 4, 8 or 15")}
-        };
-        ret
-    }
     ///
     pub fn priority(&self) -> AtomicI32 {
         AtomicI32::new(self.priority.load(Ordering::SeqCst))
@@ -365,27 +359,51 @@ impl TaskControlBlock {
     pub fn set_priority(&self, priority: i32) {
         self.priority.store(priority, Ordering::SeqCst);
     }
-    #[inline]
     pub fn sched_policy(&self) -> i32 {
-        self.sched_policy.load(Ordering::Relaxed)
+        (self.scheduling.load(Ordering::Acquire) >> 32) as i32
     }
-    #[inline]
-    pub fn set_sched_policy(&self, policy: i32) {
-        self.sched_policy.store(policy, Ordering::Release);
-    }
-    #[inline]
+
     pub fn rt_priority(&self) -> i32 {
-        self.rt_priority.load(Ordering::Relaxed)
+        self.scheduling.load(Ordering::Acquire) as i32
     }
-    #[inline]
-    pub fn set_rt_priority(&self, prio: i32) {
-        self.rt_priority.store(prio, Ordering::Release);
-    }
-    #[inline]
+
     pub fn is_rt(&self) -> bool {
-        let p = self.sched_policy.load(Ordering::Relaxed);
-        p == 1 || p == 2
+        self.rt_priority() > 0
     }
+
+    pub fn is_fifo(&self) -> bool {
+        self.sched_policy() & !SCHED_RESET_ON_FORK == SCHED_FIFO
+    }
+
+    pub fn mark_fifo_preemption(&self) {
+        self.fifo_preempted.store(true, Ordering::Release);
+    }
+
+    pub fn take_fifo_preemption(&self) -> bool {
+        self.fifo_preempted.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn set_scheduling(&self, policy: Option<i32>, priority: i32) -> Result<(), SysError> {
+        let previous = self.scheduling.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+            let policy = policy.unwrap_or((old >> 32) as i32);
+            let valid = match policy & !SCHED_RESET_ON_FORK {
+                SCHED_OTHER => priority == 0,
+                SCHED_FIFO | SCHED_RR => (1..=99).contains(&priority),
+                _ => false,
+            };
+            valid.then_some(((policy as u64) << 32) | priority as u32 as u64)
+        }).map_err(|_| SysError::EINVAL)?;
+        if previous as i32 != priority {
+            crate::executor::reprioritize(self);
+        }
+        Ok(())
+    }
+
+    fn inherited_scheduling(&self) -> u64 {
+        let scheduling = self.scheduling.load(Ordering::Acquire);
+        if (scheduling >> 32) as i32 & SCHED_RESET_ON_FORK != 0 { 0 } else { scheduling }
+    }
+
     ///
     pub fn alloc_timer_id(&self) -> TimerId {
         self.next_timer_id.fetch_add(1, Ordering::Relaxed)
@@ -394,23 +412,22 @@ impl TaskControlBlock {
 
 impl TaskControlBlock {
     /// new a task with elf data
-    pub fn new<T: Reader + ?Sized>(elf: &xmas_elf::ElfFile<'_, T>, elf_file: Option<Arc<dyn File>>) -> Result<Arc<Self>, SysError> {
+    pub fn new<T: Reader + ?Sized>(elf: &xmas_elf::ElfFile<'_, T>, elf_file: Option<Arc<dyn File>>, path: &str) -> Result<Arc<Self>, SysError> {
         // note: the kernel stack must be allocated before the user page table is created
         // alloc a pid and a kernel stack in kernel space
         let tid_handle = tid_alloc();
         let pgid = tid_handle.0;
         // memory_set with elf program headers/trampoline/trap context/user stack
         let (
-            vm_space, 
-            mut user_sp, 
-            entry_point, 
-            _auxv
+            mut vm_space,
+            stack_top,
+            entry_point,
+            auxv
         ) = UserVmSpace::from_elf(&elf, elf_file.clone())?;
-
-        // set argc to zero
-        user_sp -= 8;
-        // let _ = vm_space.handle_page_fault(VirtAddr::from(user_sp), PageFaultAccessType::WRITE);
-        // *translated_refmut(vm_space.get_page_table().get_token(), user_sp as *mut usize) = 0;
+        vm_space.enable();
+        let (user_sp, argc, argv, envp) = user_stack_init(
+            &mut vm_space, stack_top, vec![String::from(path)], Vec::new(), auxv,
+        );
 
         // initproc should set current working dir to root dentry
         let root_dentry = {
@@ -426,9 +443,9 @@ impl TaskControlBlock {
                 TrapContext::app_init_context(
                     entry_point,
                     user_sp,
-                    0,
-                    0,
-                    0,
+                    argc,
+                    argv,
+                    envp,
                 )
             ),
             waker: UPSafeCell::new(None),
@@ -455,11 +472,11 @@ impl TaskControlBlock {
             robust: UPSafeCell::new(UserPtrRaw::new(null_mut())),
             #[cfg(feature = "smp")]
             sche_entity: new_shared(TaskLoadTracker::new()),
-            cpu_allowed: AtomicUsize::new(15),
+            cpu_allowed: AtomicUsize::new(CpuMask::CPU_ALL.bits()),
             processor_id: AtomicUsize::new(current_processor().id()),
             priority: AtomicI32::new(20),
-            sched_policy: AtomicI32::new(0),
-            rt_priority: AtomicI32::new(0),
+            scheduling: core::sync::atomic::AtomicU64::new(0),
+            fifo_preempted: AtomicBool::new(false),
             suid: AtomicI32::new(0),
             euid: AtomicI32::new(0),
             ruid: AtomicI32::new(0),
@@ -639,11 +656,11 @@ impl TaskControlBlock {
             robust: UPSafeCell::new(UserPtrRaw::new(null_mut())),
             #[cfg(feature = "smp")]
             sche_entity: new_shared(TaskLoadTracker::new()),
-            cpu_allowed: AtomicUsize::new(15),
+            cpu_allowed: AtomicUsize::new(self.cpu_allowed()),
             processor_id: AtomicUsize::new(self.processor_id()),
             priority: self.priority(),
-            sched_policy: AtomicI32::new(self.sched_policy()),
-            rt_priority: AtomicI32::new(self.rt_priority()),
+            scheduling: core::sync::atomic::AtomicU64::new(self.inherited_scheduling()),
+            fifo_preempted: AtomicBool::new(false),
             suid: AtomicI32::new(self.suid()),
             euid: AtomicI32::new(self.euid()),
             ruid: AtomicI32::new(self.ruid()),
@@ -989,28 +1006,6 @@ bitflags! {
         const CPU1 = 0b0010;
         const CPU2 = 0b0100;
         const CPU3 = 0b1000;
-        const CPU_ALL = 0b1111; 
-    }
-}
-/// a cpum mask converter
-pub fn get_cpu_mask(id: usize ) -> usize {
-    match id {
-        0 => 1,
-        1 => 2,
-        2 => 4,
-        3 => 8,
-        4 => 15,
-        _ => 0,
-    }
-}
-/// turn a cpu mask to id
-pub fn turn_cpu_mask_to_id(mask: usize) -> usize {
-    match mask {
-        1 => 0,
-        2 => 1,
-        4 => 2,
-        8 => 3,
-        15 => 4,
-        _ => 0,
+        const CPU_ALL = (1 << hal::board::MAX_PROCESSORS) - 1;
     }
 }

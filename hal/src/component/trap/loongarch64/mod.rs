@@ -489,6 +489,10 @@ fn get_trap_type() -> TrapType {
     let estat = register::estat::read();
     let badv = register::badv::read().raw();
     match estat.cause() {
+        // LSX/LASX state is not enabled or saved by the kernel.
+        Trap::Unknown if matches!(estat.ecode(), 0x10 | 0x11) => {
+            TrapType::IllegalInstruction(register::era::read().raw())
+        }
         Trap::Exception(Exception::Breakpoint) => TrapType::Breakpoint,
         Trap::Exception(Exception::Syscall) => TrapType::Syscall,
         Trap::Exception(Exception::LoadPageFault) => TrapType::LoadPageFault(badv),

@@ -18,12 +18,12 @@ use crate::drivers::dma::VirtioHal;
 
 use crate::mm::vm::{KernVmArea, KernVmAreaType, KernVmSpaceHal};
 use crate::mm::KVMSPACE;
-use crate::{devices::DeviceMeta, sync::UPSafeCell};
+use crate::{devices::DeviceMeta, sync::mutex::SpinLock};
 
 use super::BLK_ID;
 
 pub struct VirtIOMMIOBlock {
-    blk: UPSafeCell<VirtIOBlk<VirtioHal, MmioTransport>>,
+    blk: SpinLock<VirtIOBlk<VirtioHal, MmioTransport>>,
     buffer_cache: Arc<BufferCache>,
     meta: DeviceMeta,
 }
@@ -32,7 +32,7 @@ impl BlockDevice for VirtIOMMIOBlock {
 
     fn size(&self) -> u64 {
         self.blk
-            .exclusive_access()
+            .lock()
             .capacity() * (BLOCK_SIZE as u64)
     }
 
@@ -46,18 +46,18 @@ impl BlockDevice for VirtIOMMIOBlock {
     }
     
     fn flush(&self) -> Result<(), crate::syscall::SysError> {
-        self.blk.exclusive_access().flush().map_err(|_| crate::syscall::SysError::EIO)
+        self.blk.lock().flush().map_err(|_| crate::syscall::SysError::EIO)
     }
 
     fn direct_read_block(&self, block_id: usize, buf: &mut [u8]) {
         self.blk
-            .exclusive_access()
+            .lock()
             .read_blocks(block_id, buf)
             .expect("Error when reading VirtIOBlk");
     }
     fn direct_write_block(&self, block_id: usize, buf: &[u8]) {
         self.blk
-            .exclusive_access()
+            .lock()
             .write_blocks(block_id, buf)
             .expect("Error when writing VirtIOBlk");
     }
@@ -84,7 +84,7 @@ impl Device for VirtIOMMIOBlock {
 impl VirtIOMMIOBlock {
     // use a VirtIO MMIO paddr
     pub fn new(mmio_dev: MmioDeviceDescripter, mmio_transport: MmioTransport) -> Self {
-        let blk = UPSafeCell::new(
+        let blk = SpinLock::new(
             VirtIOBlk::<VirtioHal, MmioTransport>::new(mmio_transport).expect("failed to create blk driver"),
         );
         let id = BLK_ID.fetch_add(1, Ordering::AcqRel);

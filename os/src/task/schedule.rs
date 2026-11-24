@@ -46,6 +46,7 @@ impl <F:Future+Send+'static> Future for UserTaskFuture<F> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
         //info!("now poll task {}", self.task.tid());
         let this = unsafe {self.get_unchecked_mut()};
+        executor::begin_user_poll();
         switch_to_current_task(current_processor(),&mut this.task,&mut this.env);
         let ret = unsafe{Pin::new_unchecked(&mut this.future).poll(cx)};
         //info!("switch out current task, current task is {}", current_task().unwrap().tid());
@@ -94,6 +95,24 @@ pub async fn run_tasks(task: Arc<TaskControlBlock>) {
             _ => {}
         }
 
+        // A kernel-mode timer IRQ can wake a real-time thread during a syscall.
+        // Yield here, after syscall locks have been released, before returning to userspace.
+        #[cfg(feature = "smp")]
+        if task.cpu_allowed() & (1 << current_processor_id()) == 0 {
+            crate::utils::yield_now().await;
+            continue;
+        }
+        if executor::higher_priority_ready(&task) {
+            if task.is_fifo() {
+                task.mark_fifo_preemption();
+            }
+            crate::utils::yield_now().await;
+            continue;
+        }
+        if executor::time_slice_elapsed(&task) {
+            crate::utils::yield_now().await;
+            continue;
+        }
         // return to user space and return back from user space
         trap_return(&task, is_interrupted);
 

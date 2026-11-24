@@ -79,7 +79,7 @@ static KERNEL_READY: AtomicBool = AtomicBool::new(false);
 #[allow(unused)]
 fn processor_start(id: usize) {
     use crate::processor::processor::PROCESSORS;
-    let nums = MAX_PROCESSORS;
+    let nums = hal::board::boot_cpu_count();
     for i in 0..nums {
         if i == id {
             continue;
@@ -102,8 +102,6 @@ fn main(id: usize, first: bool) -> bool {
         fs::init();
         // fs::vfs::file::list_apps(); 
         // fs::ext4::page_cache_test();       
-        #[cfg(not(feature = "smp"))]
-        executor::init();
         task::schedule::spawn_kernel_task(
             async move{
                 task::add_initproc();
@@ -111,8 +109,8 @@ fn main(id: usize, first: bool) -> bool {
         );
 
         KERNEL_READY.store(true, Ordering::Release);
-        // OpenSBI parks RV secondary harts; QEMU LA direct boot already starts them.
-        #[cfg(all(feature = "smp", target_arch = "riscv64"))]
+        // OpenSBI and the LoongArch secondary boot ROM both park secondary CPUs.
+        #[cfg(feature = "smp")]
         processor_start(id);
     } else {
         processor::processor::init(id);

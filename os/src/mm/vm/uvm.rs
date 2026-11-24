@@ -890,11 +890,22 @@ impl UserVmArea {
         }
         match page_table.find_pte(vpn).map(|(pte, i)| (pte, PageLevel::from(i)) ) {
             Some((pte, _)) if pte.is_valid() => {
-                if !access_type.contains(PageFaultAccessType::WRITE) {
+                let flags = pte.flags();
+                if !flags.contains(MapPerm::U) {
                     return Err(());
                 }
-                if pte.is_writable() {
+                // A sibling may have resolved this fault before we acquired the VM lock.
+                // Honor both VMA and PTE permissions, then retry with a fresh local translation.
+                if access_type.can_access(flags) {
+                    pte.set_access(true);
+                    if access_type.contains(PageFaultAccessType::WRITE) {
+                        pte.set_dirty(true);
+                    }
+                    unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
                     return Ok(());
+                }
+                if !access_type.contains(PageFaultAccessType::WRITE) {
+                    return Err(());
                 }
                 if self.map_flags.contains(MapFlags::SHARED) {
                     pte.set_writable(true);

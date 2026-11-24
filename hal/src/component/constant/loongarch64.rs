@@ -1,7 +1,7 @@
 use super::{Constant, ConstantsHal};
 
 impl ConstantsHal for Constant {
-    // QEMU virt: high RAM is 0x90000000.., not the PCI MMIO hole.
+    // The kernel is linked 256 MiB into the QEMU virt high RAM window.
     const KERNEL_ENTRY_PA: usize = 0x9000_0000;
 
     const KERNEL_ADDR_SPACE: core::ops::Range<usize> = 0x9000_0000_0000_0000..0x9001_0000_0000_0000;

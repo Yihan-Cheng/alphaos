@@ -55,26 +55,26 @@ pub const INITPROC_PID: usize = 1;
 lazy_static! {
     ///Globle process that init user shell
     pub static ref INITPROC: Arc<TaskControlBlock> = {
-        //info!("trying to open initproc");
-        
-        #[cfg(all(target_arch = "riscv64", feature = "autotest"))]
-        let file = open_file("/sdcard/riscv/autotest", OpenFlags::O_WRONLY).unwrap();
+        #[cfg(target_arch = "riscv64")]
+        const ARCH_DIR: &str = "/sdcard/riscv/";
+        #[cfg(target_arch = "loongarch64")]
+        const ARCH_DIR: &str = "/sdcard/loongarch/";
 
-        #[cfg(all(target_arch = "riscv64", not(feature = "autotest")))]
-        let file = open_file("/sdcard/riscv/initproc", OpenFlags::O_WRONLY).unwrap();
-
-        #[cfg(all(target_arch = "loongarch64", feature = "autotest"))]
-        let file = open_file("/sdcard/loongarch/autotest", OpenFlags::O_WRONLY).unwrap();
-
-        #[cfg(all(target_arch = "loongarch64", not(feature = "autotest")))]
-        let file = open_file("/sdcard/loongarch/initproc", OpenFlags::O_WRONLY).unwrap();
-        
-
-        let reader = FileReader::new(file.clone()).unwrap();
-        let elf = xmas_elf::ElfFile::new(&reader).unwrap();
-        TaskControlBlock::new(&elf, Some(file)).unwrap()
-        // let v = inode.read_all();
-        // TaskControlBlock::new(v.as_slice())
+        #[cfg(feature = "autotest")]
+        let paths = [alloc::format!("{ARCH_DIR}autotest")];
+        #[cfg(not(feature = "autotest"))]
+        let paths = [alloc::format!("{ARCH_DIR}initproc"), "/sbin/init".into(), "/init".into()];
+        for path in paths {
+            if let Some(file) = open_file(&path, OpenFlags::empty()) {
+                if let Ok(reader) = FileReader::new(file.clone()) {
+                    if let Ok(elf) = xmas_elf::ElfFile::new(&reader) {
+                        info!("Starting PID 1 from {path}");
+                        return TaskControlBlock::new(&elf, Some(file), &path).expect("cannot load init ELF");
+                    }
+                }
+            }
+        }
+        panic!("no usable init executable on the mounted disks")
     };
 }
 ///Add init process to the manager

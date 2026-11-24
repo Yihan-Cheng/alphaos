@@ -30,6 +30,7 @@ struct BitMapFrameAllocator {
     range: Range<PhysPageNum>,
     align_log2: usize,
     inner: bitmap_allocator::BitAlloc16M,
+    total: usize,
     last: usize,
 }
 
@@ -38,19 +39,22 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
         range: PhysPageNum(0)..PhysPageNum(0),
         align_log2: 8,
         inner: bitmap_allocator::BitAlloc16M::DEFAULT,
+        total: 0,
         last: 0
     };
 
     fn init(&mut self, range_pa: Range<PhysAddr>) {
         // aligned start --- real start --- real end
         // aligned start..real start is unused
-        let start = range_pa.start.floor();
+        assert!(range_pa.start.0 < range_pa.end.0, "no RAM above kernel image");
+        let start = range_pa.start.ceil();
         let aligned_start = start.0 & !((1 << self.align_log2) - 1);
         let aligned_range_ppn = PhysPageNum::from(aligned_start)..range_pa.end.floor();
         self.range = aligned_range_ppn.clone();
         let beg = start.0 - aligned_range_ppn.start.0;
         let end = aligned_range_ppn.end.0 - aligned_range_ppn.start.0;
-        self.last = end - beg;
+        self.total = end - beg;
+        self.last = self.total;
         info!("[FrameAllocator] pages: {}", self.last);
         self.inner.insert(beg..end);
     }
@@ -134,8 +138,14 @@ pub fn init_frame_allocator() {
     }
 
     FRAME_ALLOCATOR.lock().init(
-        PhysAddr::from(ekernel as usize & !Constant::KERNEL_ADDR_SPACE.start)..PhysAddr::from(Constant::MEMORY_END),
+        PhysAddr::from(ekernel as usize & !Constant::KERNEL_ADDR_SPACE.start)..PhysAddr::from(hal::board::ram_end()),
     );
+}
+
+/// Managed page count and currently unallocated pages from the same snapshot.
+pub fn frame_counts() -> (usize, usize) {
+    let allocator = FRAME_ALLOCATOR.lock();
+    (allocator.total, allocator.last)
 }
 
 /// allocate frames

@@ -395,3 +395,28 @@ python3 automation/eval_lua.py --arch riscv64 --cpus 2
 python3 automation/eval_lua.py --arch loongarch64 --cpus 2
 ```
 
+## 5.4 实时调度与 LTP 分片
+
+本机已把运行盘、固件、当前和对照内核、驱动保存在 `%LOCALAPPDATA%\AlphaOS\stage54-replay`，由 Windows Docker Desktop 挂载。PowerShell 的完整命令会创建独立结果目录，重新解压并校验输入。[直接复跑](../tests/results/20261123-stage54-rt-ltp/README.md#本机复现)
+
+在已经准备好运行锁、固件、测试盘与对应 kernel-rv、kernel-la 的 Linux 环境中也可直接调用驱动。以下使用本轮诊断容器的工作目录，若在仓库运行则从仓库根目录执行。
+
+```bash
+cd /work/runner
+export PATH=/opt/qemu-bin-10.0.2/bin:$PATH
+python3 automation/eval_rt.py --arch riscv64 --suite cyclictest --cpus 1
+python3 automation/eval_rt.py --arch loongarch64 --libc glibc --suite cyclictest --cpus 1
+```
+
+`--libc` 默认 musl。每场必须有成功结束标记、对应的 1 或 8 个线程及正采样数；查看 result.json 的 cases，逐线程读取 samples、min_us、avg_us、max_us。metrics 保留已有的线程最大值均值。LoongArch64 历史 musl 盘的四场调度参数查询都会失败，驱动应返回 1。glibc 读取盘中同目录原版程序与动态库。正式时延测量独占宿主，使用固定 QEMU 配置并重复测量。
+
+```bash
+cd /work/ltp
+export PATH=/opt/qemu-bin-10.0.2/bin:$PATH
+python3 automation/ltp_shards.py --arch riscv64 loongarch64 --jobs 2 --shards-per-arch 1 \
+  --cases clock_nanosleep01 futex_wait01 futex_wake01 sched_getparam01 sched_getscheduler01
+```
+
+LTP 可执行文件需在客态 `/{riscv,loongarch}/musl/ltp/testcases/bin` 并配有匹配的加载器。此处运行 LTP 20240524 的具名功能用例。`--jobs` 控制同时运行的 QEMU 进程数，`--shards-per-arch` 控制每架构启动多少台客机，`--cpus-per-vm` 和 `--memory-mib` 控制每台客机的资源。每台客机独立使用 snapshot 写层和串口，架构内按用例名分组，每组的用例依次运行。
+
+每次写 `tests/results/<UTC>-ltp-shards/`。总表记录逐项退出码、LTP 的五个计数、整个批次耗时、宿主 CPU 时间及采样到的 QEMU RSS 之和。全批退出 0 允许带 TCONF 的混合结果，具体跳过数保留在 counts.skipped。缺少汇总、超时和未执行项均使全批退出 1。用例超时会结束对应客机，同一分片后续用例记为 NOT_RUN。时延阈值、吞吐和压力用例单独跑，以免宿主争用影响判定。

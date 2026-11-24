@@ -1,17 +1,7 @@
-use core::sync::atomic::{AtomicBool, AtomicUsize};
-use alloc::sync::Arc;
-use alloc::task;
-use async_task::Schedule;
-use log::info;
-use crate::sync::mutex::SpinNoIrqLock;
-use crate::task::task::TaskControlBlock;
-use crate::task::Processor;
-use crate::timer::{get_current_time, get_current_time_us};
-use lazy_static::lazy_static;
+use core::sync::atomic::AtomicUsize;
 use hal::board::MAX_PROCESSORS;
-use crate::processor::processor::PROCESSORS;
-use alloc::vec::Vec;
-const LOAD_THRESHOLD: u32 = 10;
+use crate::task::Processor;
+
 /// plet algorithm: Partial reference to linux
 /// a float number will multiply 2^32 , represented as a integer number which higher 10 bits stands for integer part and lower 22 bits stands for decimal part
 /// y^0 - y^31
@@ -144,49 +134,14 @@ impl Processor {
 }
 
 
-
-
-#[allow(unused)]
-pub fn load_balance() -> bool {
+pub fn select_run_queue_index(allowed: usize) -> usize {
     use core::sync::atomic::Ordering;
-    use log::info;
-    let mut loads = Vec::new();
-    for i in 0..MAX_PROCESSORS {
-        if super::processor::online_processor_mask() & (1 << i) == 0 { continue; }
-        loads.push((i,unsafe { PROCESSORS[i].unwrap_with_sche_entity(|se| se.load_avg) }));
-    }
-    if loads.len() < 2 { return true; }
-    let (busiest_core, busiest_load) = loads.iter().max_by_key(|(_, l)| l).unwrap();
-    let (idlest_core, idlest_load) = loads.iter().min_by_key(|(_, l)| l).unwrap();
-    info!("busiest core: {}, busiest load: {}, idlest core: {}, idlest load: {}", busiest_core, busiest_load, idlest_core, idlest_load);
-    if *busiest_load - *idlest_load > LOAD_THRESHOLD {
-        info!("over threshold,migrate tasks");
-        migrate_tasks(*busiest_core, *idlest_core);
-        return false;
-    }
-    else {
-        return true;
-    }
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let eligible = super::processor::online_processor_mask() & allowed;
+    debug_assert_ne!(eligible, 0);
+    let start = NEXT.fetch_add(1, Ordering::Relaxed);
+    (0..MAX_PROCESSORS)
+        .map(|offset| start.wrapping_add(offset) % MAX_PROCESSORS)
+        .find(|cpu| eligible & (1 << cpu) != 0)
+        .expect("no online CPU in task affinity")
 }
-
-#[allow(unused)]
-fn migrate_tasks(from_core: usize, to_core: usize) {
-    let task = unsafe{PROCESSORS[from_core].unwrap_with_mut_task_queue(|queue|queue.pop_back().unwrap())};
-    unsafe{PROCESSORS[to_core].unwrap_with_mut_task_queue(|queue| queue.push_back(task))};
-}
-
-pub fn select_run_queue_index() -> usize {
-    use core::sync::atomic::{AtomicUsize, Ordering};
-
-    use log::info;
-
-    use super::processor::current_processor;
-    static TASK_QUEUE_INDEX: AtomicUsize = AtomicUsize::new(2);
-    //info!("lazy_static TASK_QUEUE_INDEX: {}", TASK_QUEUE_INDEX.load(Ordering::SeqCst));
-    loop {
-        let index = TASK_QUEUE_INDEX.fetch_add(1, Ordering::SeqCst) % (MAX_PROCESSORS) ;
-        if super::processor::online_processor_mask() & (1 << index) != 0 { return index; }
-    }
-} 
-
-

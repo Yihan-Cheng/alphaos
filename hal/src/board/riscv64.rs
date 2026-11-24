@@ -5,7 +5,7 @@ pub const MMIO: &[(usize, usize)] = &[
     (0x1000_2000, 0x00_0200), // Virtio Net in virt machine
 ];
 
-pub const MAX_PROCESSORS: usize = 4;
+pub const MAX_PROCESSORS: usize = 8;
 
 #[cfg(not(feature = "vf2"))]
 core::arch::global_asm!{
@@ -42,3 +42,22 @@ core::arch::global_asm!{
 //     _end_end:
 //     "
 // }
+
+// The early Sv39 mapping spans the largest contiguous virt RAM supported here.
+pub const BOOT_RAM_LIMIT: usize = 0x2_8000_0000;
+static RAM_END: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0xc000_0000);
+
+pub(crate) fn discover_ram(dtb: usize) {
+    if !(0x8000_0000..BOOT_RAM_LIMIT).contains(&dtb) { return; }
+    if let Ok(tree) = unsafe { fdt::Fdt::from_ptr(dtb as *const u8) } {
+        if let Some(region) = tree.memory().regions().find(|r| r.starting_address as usize == 0x8000_0000) {
+            if let Some(size) = region.size {
+                let end = 0x8000_0000usize.saturating_add(size).min(dtb);
+                RAM_END.store(end, core::sync::atomic::Ordering::Release);
+            }
+        }
+    }
+}
+
+pub fn ram_end() -> usize { RAM_END.load(core::sync::atomic::Ordering::Acquire) }
+pub fn boot_cpu_count() -> usize { MAX_PROCESSORS }

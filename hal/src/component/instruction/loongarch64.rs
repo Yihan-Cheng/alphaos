@@ -63,7 +63,7 @@ impl InstructionHal for Instruction {
     }
     
     fn hart_start(hartid: usize, _opaque: usize) {
-        loongArch64::ipi::csr_mail_send(Constant::KERNEL_ENTRY_PA as u64 | 0x9000_0000_0000_0000, hartid, 0);
+        loongArch64::ipi::csr_mail_send((Constant::KERNEL_ENTRY_PA | Constant::KERNEL_ADDR_SPACE.start) as u64, hartid, 0);
         loongArch64::ipi::send_ipi_single(hartid, 1);
     }
     

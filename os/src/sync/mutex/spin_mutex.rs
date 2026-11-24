@@ -76,7 +76,7 @@ impl<T, S: MutexSupport> SpinMutex<T, S> {
             self.wait_unlock();
             if self
                 .owner
-                .compare_exchange(usize::MAX, new_owner, Ordering::Release, Ordering::Relaxed)
+                .compare_exchange(usize::MAX, new_owner, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok()
             {
                 assert!(new_owner < Constant::MAX_PROCESSORS);

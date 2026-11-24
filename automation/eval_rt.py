@@ -19,6 +19,7 @@ root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--arch', choices=['riscv64', 'loongarch64'], default='riscv64')
 parser.add_argument('--suite', choices=['cyclictest', 'libcbench', 'all'], default='cyclictest')
+parser.add_argument('--libc', choices=['musl', 'glibc'], default='musl')
 parser.add_argument('--cpus', type=int, default=1)
 parser.add_argument('--boot-timeout', type=float, default=30)
 parser.add_argument('--test-timeout', type=float, default=240)
@@ -46,7 +47,7 @@ cd {root}
 
 result = {
     'status': 'FAIL',
-    'suite': f'oscomp-rt-{args.suite}-musl',
+    'suite': f'oscomp-rt-{args.suite}-{args.libc}',
     'architecture': arch,
     'cpus': args.cpus,
     'started_utc': stamp,
@@ -65,40 +66,36 @@ def plain(data):
     return ansi.sub(b'', data).decode(errors='replace').replace('\r', '')
 
 def parse_cyclictest(output):
-    cleaned = re.sub(r'\[\s*(?:INFO|WARN|ERROR|DEBUG|TRACE)\].*?(?:\r?\n|$)', '\n', output)
-    ans = {}
-    key = ''
-    vals = []
-    pat = re.compile(r'T:\s*\d+\s*\([^)]*\)\s*P:\s*\d+\s*I:\s*\d+\s*C:\s*\d+\s*Min:\s*(\d+)\s*Act:\s*\d+\s*Avg:\s*\d+\s*Max:\s*(\d+)')
-    kill_ok = False
-    for line in cleaned.splitlines():
-        if 'cyclictest NO_STRESS_P1 begin' in line:
-            key = 'cyclictest NO_STRESS_P1'
-            vals = []
-        elif 'cyclictest NO_STRESS_P8 begin' in line:
-            key = 'cyclictest NO_STRESS_P8'
-            vals = []
-        elif 'cyclictest STRESS_P1 begin' in line:
-            key = 'cyclictest STRESS_P1'
-            vals = []
-        elif 'cyclictest STRESS_P8 begin' in line:
-            key = 'cyclictest STRESS_P8'
-            vals = []
-        elif 'end: success' in line and key:
-            if vals:
-                ans[key + ' (microseconds)'] = round(sum(vals) / len(vals), 2)
-                vals = []
-            key = ''
-        elif 'kill hackbench: success' in line:
-            kill_ok = True
-        m = pat.search(line)
-        if m and key:
-            minn = int(m.group(1))
-            maxn = int(m.group(2))
-            vals.append(max(maxn, minn))
-    if kill_ok:
-        ans['cyclictest kill_hackbench'] = 1
-    return ans
+    cases = {}
+    metrics = {}
+    row_pattern = re.compile(
+        r'T:\s*(\d+)\s*\(\s*\d+\)\s*P:\s*\d+\s*I:\s*\d+\s*'
+        r'C:\s*(\d+)\s*Min:\s*(-?\d+)\s*Act:\s*-?\d+\s*Avg:\s*(-?\d+)\s*Max:\s*(-?\d+)'
+    )
+    for load in ('NO_STRESS', 'STRESS'):
+        for count in (1, 8):
+            name = f'{load}_P{count}'
+            block = re.search(
+                rf'^====== cyclictest {name} begin ======$'
+                rf'(.*?)^====== cyclictest {name} end: (\w+) ======$', output, re.M | re.S
+            )
+            rows = []
+            if block:
+                for match in row_pattern.finditer(block[1]):
+                    thread, samples, minimum, average, maximum = map(int, match.groups())
+                    rows.append(dict(thread=thread, samples=samples, min_us=minimum, avg_us=average, max_us=maximum))
+            passed = bool(block and block[2] == 'success'
+                          and sorted(row['thread'] for row in rows) == list(range(count))
+                          and all(row['samples'] > 0 for row in rows))
+            cases[name] = dict(status='PASS' if passed else 'FAIL', threads=rows,
+                               samples=sum(row['samples'] for row in rows),
+                               guest_status=block[2] if block else 'incomplete')
+            if passed:
+                # Keep the historical mean-of-thread-maxima metric for previous consumers.
+                metrics[f'cyclictest {name} (microseconds)'] = round(sum(r['max_us'] for r in rows) / count, 2)
+    if re.search(r'^====== kill hackbench: success ======$', output, re.M):
+        metrics['cyclictest kill_hackbench'] = 1
+    return cases, metrics
 
 def parse_libcbench(output):
     cleaned = re.sub(r'\[\s*(?:INFO|WARN|ERROR|DEBUG|TRACE)\].*?(?:\r?\n|$)', '\n', output)
@@ -131,6 +128,8 @@ try:
     result['kernel_sha256'] = hashlib.sha256(kernel.read_bytes()).hexdigest()
     result['base_head'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip() if (root / '.git').exists() else None
 
+    boot_started = time.monotonic()
+    result['milestone_s'] = {}
     proc = subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
     selector = selectors.DefaultSelector()
     selector.register(proc.stdout, selectors.EVENT_READ)
@@ -152,33 +151,32 @@ try:
                         raw.extend(data)
                         serial.write(data)
                         serial.flush()
+                        if b'=' in data:
+                            for event in re.findall(r'^====== (.+?) ======$', plain(raw[-4096:]), re.M):
+                                result['milestone_s'].setdefault(event, round(time.monotonic() - boot_started, 3))
             raise TimeoutError('Timed out waiting for serial output')
 
         wait_for(lambda t: 'into user mode initproc' in t and re.search(r'(?:^|\n)/ #\s*$', t), args.boot_timeout)
 
-        if arch == 'riscv64':
-            bb = '/sdcard/riscv/musl/busybox'
-            setup_cmds = [
-                f'{bb} --install -s /bin',
-                f'{bb} ln -s /riscv/musl/lib/libc.so /lib/ld-musl-riscv64-sf.so.1',
-                f'{bb} ln -s /riscv/musl/lib/libc.so /lib/ld-musl-riscv64.so.1',
-                f'{bb} mkdir -p /var/tmp /tmp',
-                'cd /riscv/musl',
-            ]
+        platform = 'riscv' if arch == 'riscv64' else 'loongarch'
+        bb = f'/sdcard/{platform}/musl/busybox'
+        guest_dir = f'/{platform}/{args.libc}'
+        setup_cmds = [f'{bb} --install -s /bin', f'{bb} mkdir -p /lib /lib64 /var/tmp /tmp']
+        if args.libc == 'glibc':
+            loader = 'ld-linux-riscv64-lp64d.so.1' if arch == 'riscv64' else 'ld-linux-loongarch-lp64d.so.1'
+            for lib_dir in ('/lib', '/lib64'):
+                setup_cmds.append(f'{bb} ln -sf {guest_dir}/lib/{loader} {lib_dir}/{loader}')
+            setup_cmds.append(f'export LD_LIBRARY_PATH={guest_dir}/lib')
         else:
-            bb = '/sdcard/loongarch/musl/busybox'
-            setup_cmds = [
-                f'{bb} --install -s /bin',
-                f'{bb} mkdir -p /lib64 /usr/lib64 /var/tmp /tmp',
-                f'{bb} ln -s /loongarch/musl/lib/libc.so /lib/ld-musl-loongarch64-lp64d.so.1',
-                f'{bb} ln -s /loongarch/musl/lib/libc.so /lib64/ld-musl-loongarch-lp64d.so.1',
-                'cd /loongarch/musl',
-            ]
+            loaders = (['/lib/ld-musl-riscv64-sf.so.1', '/lib/ld-musl-riscv64.so.1'] if arch == 'riscv64'
+                       else ['/lib/ld-musl-loongarch64-lp64d.so.1', '/lib64/ld-musl-loongarch-lp64d.so.1'])
+            setup_cmds.extend(f'{bb} ln -sf {guest_dir}/lib/libc.so {loader}' for loader in loaders)
+        setup_cmds.append(f'cd {guest_dir}')
 
         for sc in setup_cmds:
             proc.stdin.write(f'{sc}\n'.encode())
         proc.stdin.flush()
-        wait_for(lambda t: re.search(r'/(?:riscv|loongarch)/musl #\s*$', t) is not None, 15)
+        wait_for(lambda t: re.search(rf'{guest_dir} #\s*$', t) is not None, 15)
 
         marker = 'RT_SUITE_DONE'
         cmds = []
@@ -186,24 +184,34 @@ try:
             cmds.append('./busybox sh cyclictest_testcode.sh')
         if args.suite in ('libcbench', 'all'):
             cmds.append('./busybox sh libcbench_testcode.sh')
-        full_cmd = '; '.join(cmds) + f'; printf "\\n%s:0\\n" "{marker}"'
+        full_cmd = 'rc=0; ' + '; '.join(f'{cmd} || rc=$?' for cmd in cmds)
+        full_cmd += f'; printf "\\n%s:%s\\n" "{marker}" "$rc"'
 
         proc.stdin.write(f'{full_cmd}\n'.encode())
         proc.stdin.flush()
 
         text = wait_for(lambda t: re.search(rf'(?:^|\n){marker}:(\d+)(?:\n|$)', t) is not None, args.test_timeout)
 
-        metrics = {}
+        failures = []
+        result['guest_exit'] = int(re.search(rf'^{marker}:(\d+)$', text, re.M)[1])
+        if result['guest_exit']:
+            failures.append(f"guest script returned {result['guest_exit']}")
         if args.suite in ('cyclictest', 'all'):
-            metrics.update(parse_cyclictest(text))
+            cases, metrics = parse_cyclictest(text)
+            result['cases'] = cases
+            result['metrics'].update(metrics)
+            failures.extend(name for name, case in cases.items() if case['status'] != 'PASS')
+            if 'cyclictest kill_hackbench' not in metrics:
+                failures.append('hackbench cleanup')
         if args.suite in ('libcbench', 'all'):
-            metrics.update(parse_libcbench(text))
-        result['metrics'] = metrics
-
-        if metrics:
-            result['status'] = 'PASS'
+            metrics = parse_libcbench(text)
+            result['metrics'].update(metrics)
+            if not metrics:
+                failures.append('missing libc-bench metrics')
+        if failures:
+            result['failure'] = ', '.join(failures)
         else:
-            result['failure'] = 'No cyclictest/libc-bench metrics found in output'
+            result['status'] = 'PASS'
 
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as qmp:
@@ -224,6 +232,11 @@ try:
             result['termination'] = 'terminated'
 
 except Exception as e:
+    result['status'] = 'FAIL'
+    if args.suite in ('cyclictest', 'all') and 'cases' not in result:
+        cases, metrics = parse_cyclictest(plain(raw))
+        result['cases'] = cases
+        result['metrics'].update(metrics)
     result['failure'] = f'{type(e).__name__}: {e}'
     if proc is not None and proc.poll() is None:
         proc.terminate()
@@ -231,6 +244,7 @@ except Exception as e:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait()
         result['qemu_exit_code'] = proc.returncode
         result['termination'] = 'terminated'
 finally:

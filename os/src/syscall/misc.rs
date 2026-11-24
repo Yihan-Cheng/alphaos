@@ -58,11 +58,12 @@ pub struct Sysinfo {
 /// syscall: sysinfo
 /// TODO: unimlement
 pub fn sys_sysinfo(info: usize) -> SysResult {
+    let (total, free) = crate::mm::allocator::frame_counts();
     let sysinfo = Sysinfo {
-        uptime: get_current_time() as i64,
+        uptime: crate::timer::get_current_time_duration().as_secs() as i64,
         loads: [0; 3],
-        totalram: 0,
-        freeram: 0,
+        totalram: total as u64,
+        freeram: free as u64,
         sharedram: 0,
         bufferram: 0,
         totalswap: 0,
@@ -71,7 +72,7 @@ pub fn sys_sysinfo(info: usize) -> SysResult {
         pad: 0,
         totalhigh: 0,
         freehigh: 0,
-        mem_uint: 0,
+        mem_uint: hal::constant::Constant::PAGE_SIZE as u32,
         _f: [0; _F_SIZE],
     };
     // unsafe {
