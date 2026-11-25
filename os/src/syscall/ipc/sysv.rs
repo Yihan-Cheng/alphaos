@@ -40,9 +40,18 @@ pub fn sys_shmget(key: i32, size: usize, shmflg: i32) -> SysResult {
     let task = current_task().unwrap();
     let shmflg = ShmGetFlags::from_bits_truncate(shmflg);
     log::info!("[sys_shmget] {key} {size} {:?}", shmflg);
-    let rounded_up_sz = (size - 1 + Constant::PAGE_SIZE) & !(Constant::PAGE_SIZE - 1);
+    if size == 0 {
+        return Err(SysError::EINVAL);
+    }
+    let rounded_up_sz = size
+        .checked_sub(1)
+        .and_then(|s| s.checked_add(Constant::PAGE_SIZE))
+        .map(|s| s & !(Constant::PAGE_SIZE - 1))
+        .ok_or(SysError::EINVAL)?;
     if key == IPC_PRIVATE {
-        let shm = sysv::SHM_MANAGER.alloc(rounded_up_sz, task.pid()).unwrap();
+        let shm = sysv::SHM_MANAGER
+            .alloc(rounded_up_sz, task.pid())
+            .ok_or(SysError::ENOMEM)?;
         return Ok(shm.get_id() as isize);
     }
     if let Some(shm) = sysv::SHM_MANAGER.get(key as usize) {
@@ -55,7 +64,9 @@ pub fn sys_shmget(key: i32, size: usize, shmflg: i32) -> SysResult {
         return Ok(key as isize);
     }
     if shmflg.contains(ShmGetFlags::IPC_CREAT) {
-        let shm = sysv::SHM_MANAGER.alloc_at(rounded_up_sz, task.pid(), key as usize).unwrap();
+        let shm = sysv::SHM_MANAGER
+            .alloc_at(rounded_up_sz, task.pid(), key as usize)
+            .ok_or(SysError::ENOMEM)?;
         return Ok(shm.get_id() as isize);
     } else {
         return Err(SysError::ENOENT);

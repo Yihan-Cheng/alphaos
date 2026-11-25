@@ -56,7 +56,7 @@ impl Sock {
             }
             Sock::UDP(udp) => {
                 let local_endpoint = local_addr.into_listen_endpoint()?;
-                log::info!("[udp::bind] local_endpoint:{:?}", local_endpoint);
+                log::debug!("[udp::bind] local_endpoint:{:?}", local_endpoint);
                 if let Some(used_fd) = udp.bind_check(sock_fd, local_endpoint) {
                     current_task().unwrap()
                     .with_mut_fd_table(|t| t.dup3_with_flags(used_fd, sock_fd))?;
@@ -367,7 +367,7 @@ impl File for Socket {
     #[doc ="Read file to `UserBuffer`"]
     #[must_use]
     async fn read(&self, buf: &mut [u8]) -> Result<usize, SysError> {
-        log::info!("[Socket::read] buf len:{}", buf.len());
+        log::debug!("[Socket::read] buf len:{}", buf.len());
         if buf.len() == 0 {
             return Ok(0);
         }
@@ -391,7 +391,7 @@ impl File for Socket {
         if buf.len() == 0 {
             return Ok(0);
         }
-        log::info!("buf len: {}", buf.len());
+        log::debug!("buf len: {}", buf.len());
         if self.domain == SaFamily::Alg && self.get_is_af_alg() {
             encode_raw(self, buf)?;
             ALG_WRITE_COUNTERE.fetch_add(1, Ordering::SeqCst);
@@ -414,7 +414,7 @@ impl File for Socket {
                 res |= PollEvents::OUT;
             }
             if netstate.hangup {
-                log::warn!("[Socket::bask_poll] PollEvents is hangup");
+                log::debug!("[Socket::bask_poll] PollEvents is hangup");
                 res |= PollEvents::HUP;
             }
             // log::info!("[Socket::base_poll] ret events:{res:?} {netstate:?}");

@@ -279,7 +279,7 @@ impl <'a> RxToken for NetRxToken<'a> {
     {
         // need preprocess
         let mut rx_buf = self.1;
-        log::warn!(
+        log::debug!(
             "[RxToken::consume] RECV {} bytes",
             rx_buf.packet_len(),
         );
@@ -289,7 +289,7 @@ impl <'a> RxToken for NetRxToken<'a> {
     }
 
     fn preprocess(&self, sockets: &mut smoltcp::iface::SocketSet<'_>) {
-        log::warn!("[RxToken::preprocess] in preprocess step");
+        log::debug!("[RxToken::preprocess] in preprocess step");
         let medium = self.0.exclusive_access().capabilities().medium;
         let is_ethernet = medium == Medium::Ethernet;
         modify_packet(self.1.packet(),sockets,is_ethernet).ok();
@@ -304,7 +304,7 @@ impl <'a> TxToken for NetTxToken<'a> {
     {
         let mut tx_buf = self.0.exclusive_access().alloc_tx_buffer(len).unwrap();
         let result = f(tx_buf.packet_mut());
-        log::warn!(
+        log::debug!(
             "[TxToken::consume] SEND {} bytes",
             len,
         );

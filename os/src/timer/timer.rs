@@ -129,10 +129,23 @@ impl TimerManager {
             timers: SpinNoIrqLock::new(BinaryHeap::new()),
         }
     }
+    /// Return the earliest pending timer expiration time, if any.
+    pub fn next_expire(&self) -> Option<Duration> {
+        self.timers.lock().peek().map(|t| t.0.expire)
+    }
     /// add a timer for Manager
     pub fn add_timer(&self, timer: Timer) {
         log::debug!("add new timer, next expiration {:?}", timer.expire);
-        self.timers.lock().push(Reverse(timer));
+        let new_expire = timer.expire;
+        let is_earliest = {
+            let mut timers = self.timers.lock();
+            let earlier = timers.peek().map_or(true, |top| new_expire < top.0.expire);
+            timers.push(Reverse(timer));
+            earlier
+        };
+        if is_earliest {
+            super::set_next_trigger();
+        }
     }
     /// check for the manager
     pub fn check(&self) {

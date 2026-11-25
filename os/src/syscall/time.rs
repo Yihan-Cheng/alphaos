@@ -21,7 +21,7 @@ use crate::{
         },
         ffi::{TimeSpec, TimeVal},
         get_current_time_duration, get_current_time_ms, get_current_time_us,
-        timed_task::{ksleep, suspend_timeout},
+        timed_task::{ksleep, suspend_clock_sleep},
         timer::{
             alloc_timer_id, ITimerSpec, ITimerVal, PosixTimer, RealITimer, Timer, TimerFd, TimerFdEvent, TimerFdFile, TimerId, TIMER_MANAGER
         },
@@ -71,21 +71,9 @@ pub async fn sys_nanosleep(time_ptr: usize, time_out_ptr: usize) -> SysResult {
     if !time_val.is_valid() {
         return Err(SysError::EINVAL);
     }
-    let sleep_time_duration = time_val.into();
-    let remain = suspend_timeout(current_task().unwrap(), sleep_time_duration).await;
-    if remain.is_zero() {
-        Ok(0)
-    } else {
-        // *time_out = remain.into();
-        // Err(SysError::EINTR)
-        if time_out_ptr != 0 {
-            let time_out_ptr = UserPtrRaw::new(time_out_ptr as *const TimeSpec)
-                .ensure_write(&mut task.get_vm_space().lock())
-                .ok_or(SysError::EFAULT)?;
-            time_out_ptr.write(remain.into());
-        }
-        Err(SysError::EINTR)
-    }
+    let duration: Duration = time_val.into();
+    let expire = get_current_time_duration() + duration;
+    sleep_with_remaining(expire, time_out_ptr).await
 }
 
 /// syscall: clock_gettime
@@ -294,44 +282,49 @@ pub async fn sys_clock_nanosleep(
     t_ptr: usize,
     rem_ptr: usize,
 ) -> SysResult {
-    let task = current_task().unwrap();
-    match clock_id {
-        CLOCK_REALTIME | CLOCK_MONOTONIC => {
-            let t = *(UserPtrRaw::new(t_ptr as *const TimeSpec)
-                .ensure_read(&mut task.get_vm_space().lock())
-                .ok_or(SysError::EFAULT)?
-                .to_ref());
-            if !t.is_valid() {
-                return Err(SysError::EINVAL);
-            }
-            let req_time: Duration = t.into();
-            let remain_time = if flags == 1 {
-                let current_time = get_current_time_duration();
-                if req_time.le(&current_time) {
-                    return Ok(0);
-                }
-                let sleep_time = req_time - current_time;
-                suspend_timeout(task, sleep_time).await
-            } else {
-                suspend_timeout(task, req_time).await
-            };
-            if remain_time.is_zero() {
-                Ok(0)
-            } else {
-                log::warn!("[sys_clock_nanosleep] rem_ptr: {}", rem_ptr);
-                let remptr = UserPtrRaw::new(rem_ptr as *mut TimeSpec)
-                    .ensure_write(&mut task.get_vm_space().lock())
-                    .ok_or(SysError::EFAULT)?;
-                if rem_ptr != 0 {
-                    remptr.write(remain_time.into());
-                }
-                Err(SysError::EINTR)
-            }
-        }
-        _ => {
-            return Err(SysError::EOPNOTSUPP);
-        }
+    const TIMER_ABSTIME: usize = 1;
+    if flags & !TIMER_ABSTIME != 0 {
+        return Err(SysError::EINVAL);
     }
+    if !matches!(clock_id, CLOCK_REALTIME | CLOCK_MONOTONIC) {
+        return Err(SysError::EOPNOTSUPP);
+    }
+
+    let task = current_task().unwrap();
+    let request = *UserPtrRaw::new(t_ptr as *const TimeSpec)
+        .ensure_read(&mut task.get_vm_space().lock())
+        .ok_or(SysError::EFAULT)?
+        .to_ref();
+    if !request.is_valid() {
+        return Err(SysError::EINVAL);
+    }
+
+    let request: Duration = request.into();
+    let absolute = flags == TIMER_ABSTIME;
+    let expire = if absolute {
+        // Use the same clock offset as clock_gettime and keep the original deadline.
+        let offset = unsafe { CLOCK_DEVIATION[clock_id] };
+        request.saturating_sub(offset)
+    } else {
+        get_current_time_duration() + request
+    };
+    let remaining_ptr = if absolute { 0 } else { rem_ptr };
+    sleep_with_remaining(expire, remaining_ptr).await
+}
+
+async fn sleep_with_remaining(expire: Duration, rem_ptr: usize) -> SysResult {
+    let task = current_task().unwrap();
+    let remaining = suspend_clock_sleep(task, expire).await;
+    if remaining.is_zero() {
+        return Ok(0);
+    }
+    if rem_ptr != 0 {
+        UserPtrRaw::new(rem_ptr as *mut TimeSpec)
+            .ensure_write(&mut task.get_vm_space().lock())
+            .ok_or(SysError::EFAULT)?
+            .write(remaining.into());
+    }
+    Err(SysError::EINTR)
 }
 
 /// from linux

@@ -460,14 +460,12 @@ pub fn sys_setdomainname(buf_ptr: usize, len: usize) -> SysResult {
     Ok(0)
 }
 
-pub fn sys_fanotify_init(flags: u32, event_flags: u32) -> SysResult {
+pub fn sys_fanotify_init(flags: u32, _event_flags: u32) -> SysResult {
     let fano_flags = FanotifyFlags::from_bits_truncate(flags);
     fano_flags.validate()?;
     Ok(tmp_fd()? as isize)
 }
 
-pub fn sys_fanotify_mark(fd: usize, flags: u32, mask: usize, dirfd: usize, pathname_ptr: usize) -> SysResult {
-    
-
+pub fn sys_fanotify_mark(_fd: usize, _flags: u32, _mask: usize, _dirfd: usize, _pathname_ptr: usize) -> SysResult {
     return Ok(0)
 }

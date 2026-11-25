@@ -103,7 +103,7 @@ impl ListenTable {
     }
     /// unlisten a port, used in shutdown a socket
     pub fn unlisten(&self, port: u16) {
-        log::info!("TCP socket unlisten on {}", port);
+        log::debug!("TCP socket unlisten on {}", port);
         if let Some(entry) = self.inner[port as usize].lock().take() {
             entry.wake()
         }
@@ -117,21 +117,21 @@ impl ListenTable {
             .find_map(|(idx, &handle)| {
                 is_connected(handle).then(||(idx, get_addr_tuple(handle)))
             }).ok_or_else(||{
-                log::warn!("[Listen Table] no available socket_handle");
+                log::debug!("[Listen Table] no available socket_handle");
                 SysError::EAGAIN
             })?; 
             if idx > 0 {
-                log::warn!(
+                log::debug!(
                     "slow SYN queue enumeration: index = {}, len = {}!",
                     idx,
                     syn_queue.len()
                 );
             }
             let handle = syn_queue.swap_remove_front(idx).unwrap();
-            log::info!("TCP socket {}: accepted connection from {}", handle, addr_tuple.0);
+            log::debug!("TCP socket {}: accepted connection from {}", handle, addr_tuple.0);
             Ok((handle,addr_tuple))
         }else {
-            log::warn!("[listen table] failed: not listen");
+            log::debug!("[listen table] failed: not listen");
             Err(SysError::EINVAL)
         }
     }
@@ -148,26 +148,26 @@ impl ListenTable {
     pub fn handle_coming_packet(&self, src: IpEndpoint, dst: IpEndpoint, sockets: &mut SocketSet<'_>) {
         if let Some(entry) = self.inner[dst.port as usize].lock().deref_mut() {
             if !entry.can_accept(dst.addr) {
-                log::warn!("[LISTEN_TABLE] not listening on addr {}", dst.addr);
+                log::debug!("[LISTEN_TABLE] not listening on addr {}", dst.addr);
                 return;
             }
             if entry.syn_queue.len() >= LISTEN_QUEUE_SIZE {
-                log::warn!("[LISTEN_TABLE] syn_queue overflow!");
+                log::debug!("[LISTEN_TABLE] syn_queue overflow!");
                 return;
             }
             entry.waker.wake_by_ref();
-            log::info!(
+            log::debug!(
                 "[ListenTable::incoming_tcp_packet] wake the socket who listens port {}",
                 dst.port
             );
             let mut socket = SocketSetWrapper::new_tcp_socket();
             if socket.listen(entry.listen_endpoint).is_ok() {
                 let handle = sockets.add(socket);
-                log::info!("TCP socket {}: prepare for connection {} -> {}", handle, src, entry.listen_endpoint);
+                log::debug!("TCP socket {}: prepare for connection {} -> {}", handle, src, entry.listen_endpoint);
                 entry.syn_queue.push_back(handle);
             }
         }else {
-            log::warn!("[ListenTable::incoming_tcp_packet] not listening on port {}", dst.port);
+            log::debug!("[ListenTable::incoming_tcp_packet] not listening on port {}", dst.port);
         }
     } 
 

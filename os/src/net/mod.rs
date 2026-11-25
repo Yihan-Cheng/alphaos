@@ -174,11 +174,11 @@ pub struct SocketSetWrapper<'a>(SpinNoIrqLock<SocketSet<'a>>) ;
 pub static SOCKET_SET: Lazy<SocketSetWrapper> = Lazy::new(SocketSetWrapper::new);
 
 /// TCP RX and TX buffer size
-pub const TCP_RX_BUF_LEN: usize = 64 * 1024;
+pub const TCP_RX_BUF_LEN: usize = 128 * 1024;
 /// TCP RX and TX buffer size
-pub const TCP_TX_BUF_LEN: usize = 64 * 1024;
-const UDP_RX_BUF_LEN: usize = 64 * 1024;
-const UDP_TX_BUF_LEN: usize = 64 * 1024;
+pub const TCP_TX_BUF_LEN: usize = 128 * 1024;
+const UDP_RX_BUF_LEN: usize = 128 * 1024;
+const UDP_TX_BUF_LEN: usize = 128 * 1024;
 const RAW_RX_BUF_LEN: usize = 64 * 1024;
 const RAW_TX_BUF_LEN: usize = 64 * 1024;
 
@@ -360,7 +360,7 @@ impl <'a> SocketSetWrapper<'a> {
 
     pub fn remove(&self, handle: SocketHandle) {
         self.0.lock().remove(handle);
-        info!("socket {:?}: destroyed", handle);
+        log::debug!("socket {:?}: destroyed", handle);
     }
 }
 
@@ -374,28 +374,23 @@ pub fn poll_interfaces() -> smoltcp::time::Instant {
 /// modify the socket first, a helper method for use smoltcp consume
 pub fn modify_packet(buf: &[u8], sockets: &mut SocketSet<'_>, is_ethernet: bool) ->Result<(), smoltcp::wire::Error>{
     use smoltcp::wire::{EthernetFrame, IpProtocol, Ipv4Packet, TcpPacket};
-    log::warn!("[modify packet]receive packet");
+    // Fast path for loopback/IP medium: skip non-TCP packets immediately without full parsing
+    if !is_ethernet && buf.len() >= 10 && buf[9] != u8::from(IpProtocol::Tcp) {
+        return Ok(());
+    }
     let ipv4_packet = if is_ethernet {
         let ether_frame = EthernetFrame::new_checked(buf)?;
-        let ipv4_packet = Ipv4Packet::new_checked(ether_frame.payload())?;
-        log::warn!("[modify packet] check IPV4 Packet ehternet frame");
-        ipv4_packet
-    }else {
+        Ipv4Packet::new_checked(ether_frame.payload())?
+    } else {
         Ipv4Packet::new_checked(buf)?
     };
-    log::warn!("  Source IP: {}", ipv4_packet.src_addr());
-    log::warn!("  Destination IP: {}", ipv4_packet.dst_addr());
-    log::warn!("  Next Header (Protocol): {:?}", ipv4_packet.next_header());
-    log::warn!("  Payload length: {} bytes", ipv4_packet.payload().len());
     if ipv4_packet.next_header() == IpProtocol::Tcp {
-        log::warn!("[modify packet] ipv4 packet.next_header() == IpProtocol::Tcp");
         let tcp_packet = TcpPacket::new_checked(ipv4_packet.payload())?;
-        let src_addr = (ipv4_packet.src_addr(), tcp_packet.src_port()).into();
-        let dst_addr = (ipv4_packet.dst_addr(),tcp_packet.dst_port()).into();
-        log::warn!(" tcp_packet.syn(): {}, tcp_packet.ack(): {}",tcp_packet.syn(), tcp_packet.ack());
         let first_flag = tcp_packet.syn() && !tcp_packet.ack();
         if first_flag {
-            info!("[modify packet] tcp_packet.syn() && !tcp_packet.ack() == true ");
+            let src_addr = (ipv4_packet.src_addr(), tcp_packet.src_port()).into();
+            let dst_addr = (ipv4_packet.dst_addr(), tcp_packet.dst_port()).into();
+            log::debug!("[modify packet] tcp SYN {} -> {}", src_addr, dst_addr);
             LISTEN_TABLE.handle_coming_packet(src_addr, dst_addr, sockets);
         }
     }

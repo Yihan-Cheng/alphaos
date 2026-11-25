@@ -182,7 +182,7 @@ impl Dentry for LoopDevDentry {
         dentry
     }
     
-    fn open(self: Arc<Self>, flags: OpenFlags) -> Option<Arc<dyn File>> {
+    fn open(self: Arc<Self>, _flags: OpenFlags) -> Option<Arc<dyn File>> {
         Some(LoopDevFile::new(self.clone()))
     }
 

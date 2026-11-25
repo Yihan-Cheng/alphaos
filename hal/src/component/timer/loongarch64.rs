@@ -19,7 +19,9 @@ impl TimerHal for Timer {
     fn set_timer(timer: usize) {
         register::ticlr::clear_timer_interrupt();
         let cur = Timer::read();
-        let min_delta = (Timer::get_timer_freq() / 100).max(10_000);
+        // Allow sub-millisecond high-resolution timers (>= 500us) while keeping
+        // a safe floor so timer interrupts never starve ll.w/sc.w atomic loops.
+        let min_delta = (Timer::get_timer_freq() / 2000).max(5_000);
         let delta = if timer > cur && timer - cur >= min_delta {
             timer - cur
         } else {

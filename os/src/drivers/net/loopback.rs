@@ -44,6 +44,7 @@ impl NetDevice for LoopbackDevice {
         cp.max_transmission_unit = 65535;
         cp.max_burst_size = None;
         cp.medium = Medium::Ip;
+        cp.checksum = smoltcp::phy::ChecksumCapabilities::ignored();
         cp
     }
 

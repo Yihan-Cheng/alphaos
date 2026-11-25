@@ -142,6 +142,10 @@ pub struct TaskControlBlock {
     pub processor_id: AtomicUsize,
     /// the priority of the task
     pub priority: AtomicI32,
+    /// scheduling policy (0=SCHED_OTHER, 1=SCHED_FIFO, 2=SCHED_RR)
+    pub sched_policy: AtomicI32,
+    /// real-time priority (0..99)
+    pub rt_priority: AtomicI32,
     pub ruid: AtomicI32,
     pub euid: AtomicI32,
     pub suid: AtomicI32,
@@ -361,6 +365,27 @@ impl TaskControlBlock {
     pub fn set_priority(&self, priority: i32) {
         self.priority.store(priority, Ordering::SeqCst);
     }
+    #[inline]
+    pub fn sched_policy(&self) -> i32 {
+        self.sched_policy.load(Ordering::Relaxed)
+    }
+    #[inline]
+    pub fn set_sched_policy(&self, policy: i32) {
+        self.sched_policy.store(policy, Ordering::Release);
+    }
+    #[inline]
+    pub fn rt_priority(&self) -> i32 {
+        self.rt_priority.load(Ordering::Relaxed)
+    }
+    #[inline]
+    pub fn set_rt_priority(&self, prio: i32) {
+        self.rt_priority.store(prio, Ordering::Release);
+    }
+    #[inline]
+    pub fn is_rt(&self) -> bool {
+        let p = self.sched_policy.load(Ordering::Relaxed);
+        p == 1 || p == 2
+    }
     ///
     pub fn alloc_timer_id(&self) -> TimerId {
         self.next_timer_id.fetch_add(1, Ordering::Relaxed)
@@ -433,6 +458,8 @@ impl TaskControlBlock {
             cpu_allowed: AtomicUsize::new(15),
             processor_id: AtomicUsize::new(current_processor().id()),
             priority: AtomicI32::new(20),
+            sched_policy: AtomicI32::new(0),
+            rt_priority: AtomicI32::new(0),
             suid: AtomicI32::new(0),
             euid: AtomicI32::new(0),
             ruid: AtomicI32::new(0),
@@ -615,6 +642,8 @@ impl TaskControlBlock {
             cpu_allowed: AtomicUsize::new(15),
             processor_id: AtomicUsize::new(self.processor_id()),
             priority: self.priority(),
+            sched_policy: AtomicI32::new(self.sched_policy()),
+            rt_priority: AtomicI32::new(self.rt_priority()),
             suid: AtomicI32::new(self.suid()),
             euid: AtomicI32::new(self.euid()),
             ruid: AtomicI32::new(self.ruid()),
