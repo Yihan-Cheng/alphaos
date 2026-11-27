@@ -27,7 +27,7 @@ make prepare-native
 
 预期退出 0；最后出现 `PASS: verified and prepared vendor` 或 `PASS: vendor already prepared from`。脚本检验 rustc `1.86.0-nightly (6067b3631 2025-01-17)`。若外部设置了 stable 的 `RUSTUP_TOOLCHAIN`，先取消该变量。
 
-首次从固定 Chronix commit 下载 vendor，SHA-256 为 `86e0824c2275927f287747299f723283dad4a67e50742da67b4fd591c60a68ed`。之后编译 `--locked --offline`；下载失败时可用同哈希包：`python3 automation/prepare_baseline.py --archive /实际路径/vendor.tar.xz`。
+首次构建从 `third_party/rust-sources.tar.xz` 校验并展开 Rust 源码。Cargo 使用 `--locked --offline`。历史 Chronix 包也可通过 `python3 automation/prepare_baseline.py --archive /实际路径/vendor.tar.xz` 核验导入。
 
 ## 2. 构建与日常检查
 
@@ -40,13 +40,26 @@ make check
 
 | 单独操作 | 命令 / 产物 |
 |---|---|
-| RV64 release | `make kernel-rv` → 根目录 `kernel-rv`，raw binary |
+| RV64 release | `make kernel-rv` → 根目录 `kernel-rv`，ELF，物理入口 `0x80200000` |
 | LA64 release | `make kernel-la` → 根目录 `kernel-la`，ELF |
 | 干净离线重建 | `python3 automation/verify_clean.py --archive .cache/chronix-vendor.tar.xz` |
 
-上述成功退出码为 0；干净重建输出 `PASS: clean dual-architecture build`。调试 ELF 在 `target/baseline/<target>/release/alphaos-kernel`。默认 `net` 开、autotest/SMP 关；C 库由 third_party/lwext4_rust 的 C 源码构建；两架构 musl GCC 包的版本、来源与哈希固定在 config/native-toolchains.lock.json，缓存位于 .cache/native。首次下载需联网；ALPHAOS_OFFLINE=1 只用已核验缓存。
+上述成功退出码为 0；干净重建输出 `PASS: clean dual-architecture build`。调试 ELF 在 `target/baseline/<target>/release/alphaos-kernel`。默认 `net` 开、autotest/SMP 关；C 库由 third_party/lwext4_rust 的 C 源码构建；两架构 musl GCC 包的版本、来源与哈希固定在 config/native-toolchains.lock.json，缓存位于 .cache/native。比赛镜像优先使用 /opt 中已安装的交叉编译器，检查目标三元组并记录工具指纹。其他环境首次安装锁定编译器需要联网。
 
 干净重建导出当前源码到临时目录，使用空 Cargo 缓存/target 和核验过的 archive；完成后删除临时目录，证据留在本仓库。离线模式仅传入已锁定 vendor/native archives，不带旧 C 库和 target；允许复用 Rust 工具链，不代表容器或逐字节重现。
+
+### 希冀截图对应的本地构建
+
+在 Ubuntu WSL 的工作副本运行以下命令。Docker 需要能从 WSL 访问，且本机已拉取截图中的镜像。下面会在当前目录生成两个 ELF 文件。
+
+```bash
+cd /home/gbg61/alphaos
+docker run --rm --network none -v "$PWD:/src" -w /src \
+  -e ALPHAOS_OFFLINE=1 zhouzhouyi/os-contest:20260510 make all
+file kernel-rv kernel-la
+```
+
+挂载工作树时容器可能写入由 root 拥有的构建产物。使用空目录导出可见源码、模拟平台过滤、运行原盘并回放串口的完整操作保存在[本机验收记录](../tests/results/20261125-54-matrix/README.md)。
 
 ## 3. 运行资源（首次）
 

@@ -22,12 +22,12 @@ export CARGO_TARGET_DIR="$PROJECT_ROOT/target/baseline"
 export IP="${IP:-10.250.225.200}" GATEWAY="${GATEWAY:-10.250.0.1}"
 features=net
 if [[ "${ALPHAOS_SMP:-0}" == 1 ]]; then features=net,smp; fi
+cargo build --locked --offline --release --target "$target" -p user_lib --bin contest_init
+ALPHAOS_NATIVE_CC="$(python3 -c 'import json,sys; print(json.load(open(".cache/native/toolchains.json"))[sys.argv[1]]["compiler"])' "$arch")"
+export ALPHAOS_NATIVE_CC
+export ALPHAOS_CONTEST_INIT="$CARGO_TARGET_DIR/$target/release/contest_init"
 cargo build --locked --offline --release --target "$target" -p alphaos-kernel --features "$features"
 elf="$CARGO_TARGET_DIR/$target/release/alphaos-kernel"
-if [[ "$arch" == riscv64 ]]; then
-  rust-objcopy --binary-architecture=riscv64 "$elf" --strip-all -O binary "$output.tmp"
-else
-  cp "$elf" "$output.tmp"
-fi
+cp "$elf" "$output.tmp"
 mv "$output.tmp" "$output"
 python3 automation/record_build.py "$arch"

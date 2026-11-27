@@ -41,7 +41,8 @@ try:
             raise RuntimeError(f'Native rebuild failed: {arch}')
         lib = build / 'src/liblwext4.a'
         receipt = json.loads((root / '.cache/native/toolchains.json').read_text())[arch]
-        ar = (root / receipt['compiler']).with_name(f'{arch}-unknown-linux-musl-ar')
+        compiler = root / receipt['compiler']
+        ar = compiler.with_name(compiler.name.removesuffix('-gcc') + '-ar')
         members = subprocess.check_output([str(ar), 't', str(lib)], text=True).splitlines()
         assert members and 'ulibc.c.o' in members
         obj = subprocess.check_output([str(ar), 'p', str(lib), members[0]])

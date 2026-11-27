@@ -5,8 +5,6 @@ use core::ptr::null;
 use core::sync::atomic::Ordering;
 use crate::config::PAGE_SIZE;
 use crate::fs::utils::FileReader;
-use crate::fs::vfs::dentry::global_find_dentry;
-use crate::fs::vfs::DentryState;
 use crate::fs::AtFlags;
 use crate::fs::{
     vfs::file::open_file,
@@ -14,7 +12,7 @@ use crate::fs::{
 };
 use crate::mm::UserPtrRaw;
 use crate::processor::context::SumGuard;
-use crate::syscall::at_helper;
+use crate::syscall::at_helper1;
 use crate::task::schedule::spawn_user_task;
 use crate::task::INITPROC;
 use crate::task::manager::{TaskManager, PROCESS_GROUP_MANAGER, TASK_MANAGER};
@@ -437,38 +435,55 @@ pub async fn sys_execve(pathname: usize, argv: usize, envp: usize) -> SysResult 
         envp = envp.add(1);
     }
 
-    let task = current_task().unwrap().clone();
-    // for .sh we will use busybox sh as default
-    let dentry = if path.ends_with(".sh") {
-        #[cfg(target_arch="riscv64")]
-        let path = "/riscv/musl/busybox".to_string();
-
-        #[cfg(target_arch="loongarch64")]
-        let path = "/loongarch/musl/busybox".to_string();
-        argv_vec.insert(0, "busybox".to_string());
-        argv_vec.insert(1, "sh".to_string());
-        global_find_dentry(&path)?
-    } else {
-        at_helper(task, AtFlags::AT_FDCWD.bits() as _, pathname as *const u8, AtFlags::empty())?
-    };
-    // open file
-    log::debug!("[sys_execve]: try to open file at path {}", dentry.path());
-    if dentry.state() != DentryState::NEGATIVE {
-        let task = current_task().unwrap();
-        let app = dentry.open(OpenFlags::empty()).ok_or(SysError::EACCES)?;
-        let reader = FileReader::new(app.clone()).map_err(|_| SysError::EINVAL)?;
-        let elf = xmas_elf::ElfFile::new(&reader).map_err(
-            |err| {
-                let name = app.dentry().map(|d| d.name().to_string()).unwrap_or_default();
-                log::warn!("[sys_execve] file: {} err: {}", name, err); 
-                SysError::EINVAL
+    use xmas_elf::reader::Reader;
+    const MAX_INTERPRETERS: usize = 4;
+    const HEADER_BYTES: usize = 256;
+    let mut executable = path;
+    for depth in 0..=MAX_INTERPRETERS {
+        let dentry = at_helper1(task.clone(), AtFlags::AT_FDCWD.bits() as isize,
+                                &executable, AtFlags::empty())?;
+        let inode = dentry.inode().ok_or(SysError::ENOENT)?;
+        if inode.inode_type() != crate::fs::vfs::inode::InodeMode::FILE {
+            return Err(SysError::EACCES);
+        }
+        let file = dentry.open(OpenFlags::empty()).ok_or(SysError::EACCES)?;
+        let reader = FileReader::new(file.clone()).map_err(|_| SysError::ENOEXEC)?;
+        let prefix = reader.read(0, reader.len().min(HEADER_BYTES));
+        let (interpreter, argument) = if prefix.starts_with(b"#!") {
+            let end = prefix.iter().position(|&b| b == b'\n' || b == 0)
+                .unwrap_or(prefix.len());
+            let line = core::str::from_utf8(&prefix[2..end]).map_err(|_| SysError::ENOEXEC)?;
+            let line = line.trim_matches([' ', '\t']);
+            let (name, argument) = line.split_once([' ', '\t']).unwrap_or((line, ""));
+            if name.is_empty() || (end == HEADER_BYTES && argument.is_empty()) {
+                return Err(SysError::ENOEXEC);
             }
-        )?;
-        task.exec(&elf, Some(app), argv_vec, envp_vec)?;
-        Ok(0)
-    } else {
-        Err(SysError::ENOENT)
+            (name, argument)
+        } else if executable.ends_with(".sh") && !prefix.starts_with(b"\x7fELF")
+            && !prefix.contains(&0) {
+            // Keep AlphaOS's shell fallback for text scripts without an interpreter line.
+            // The LoongArch BusyBox on the contest disk does not provide this fallback.
+            ("/bin/sh", "")
+        } else {
+            let elf = xmas_elf::ElfFile::new(&reader).map_err(|_| SysError::ENOEXEC)?;
+            task.exec(&elf, Some(file), argv_vec, envp_vec)?;
+            return Ok(0);
+        };
+        if depth == MAX_INTERPRETERS {
+            return Err(SysError::ELOOP);
+        }
+        let mut args = Vec::with_capacity(argv_vec.len() + 2);
+        args.push(interpreter.to_string());
+        let argument = argument.trim_start_matches([' ', '\t']);
+        if !argument.is_empty() {
+            args.push(argument.to_string());
+        }
+        args.push(executable);
+        args.extend(argv_vec.into_iter().skip(1));
+        executable = interpreter.to_string();
+        argv_vec = args;
     }
+    Err(SysError::ELOOP)
 }
 
 

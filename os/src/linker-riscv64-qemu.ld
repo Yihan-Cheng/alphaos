@@ -1,6 +1,8 @@
 OUTPUT_ARCH(riscv)
-ENTRY(_start)
+ENTRY(_start_phys)
 BASE_ADDRESS = 0xFFFFFFC080200000;
+KERNEL_OFFSET = 0xFFFFFFC000000000;
+_start_phys = _start - KERNEL_OFFSET;
 
 SECTIONS
 {
@@ -8,7 +10,7 @@ SECTIONS
     skernel = .;
 
     stext = .;
-    .text : {
+    .text : AT(ADDR(.text) - KERNEL_OFFSET) {
         *(.text.entry)
         *(.text .text.*)
     }
@@ -16,7 +18,7 @@ SECTIONS
     . = ALIGN(4K);
     etext = .;
     srodata = .;
-    .rodata : {
+    .rodata : AT(ADDR(.rodata) - KERNEL_OFFSET) {
         *(.rodata .rodata.*)
         *(.srodata .srodata.*)
     }
@@ -24,7 +26,7 @@ SECTIONS
     . = ALIGN(4K);
     erodata = .;
     sdata = .;
-    .data : {
+    .data : AT(ADDR(.data) - KERNEL_OFFSET) {
         *(.data .data.*)
         *(.sdata .sdata.*)
     }
@@ -33,7 +35,7 @@ SECTIONS
     edata = .;
     sbss_with_stack = .;
     kernel_stack_bottom = .;
-    .bss : {
+    .bss : AT(ADDR(.bss) - KERNEL_OFFSET) {
         *(.bss.stack)
         kernel_stack_top = .;
         sbss = .;

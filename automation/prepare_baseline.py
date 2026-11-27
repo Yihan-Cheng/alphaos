@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch the fixed upstream vendor archive; no parent checkout or Cargo cache needed."""
+"""Prepare the source-only dependency bundle or import its verified upstream archive."""
 from pathlib import Path
 import argparse
 import hashlib
@@ -17,7 +17,12 @@ parser.add_argument('--archive', type=Path, help='optional local archive, verifi
 args = parser.parse_args()
 cache = root / '.cache'
 cache.mkdir(exist_ok=True)
-archive = args.archive or cache / 'chronix-vendor.tar.xz'
+bundled = root / 'third_party/rust-sources.tar.xz'
+bundled_hash = 'cc0e0cfac5dfa5e66ea271cd4661feb3e51d8253a54a662b5a5b4ae1fe70d3fc'
+upstream_hash = expected
+archive = args.archive or (bundled if bundled.is_file() else cache / 'chronix-vendor.tar.xz')
+if archive == bundled:
+    expected = bundled_hash
 if not archive.is_file():
     if args.archive:
         parser.error(f'archive does not exist: {archive}')
@@ -37,8 +42,8 @@ if not archive.is_file():
 if hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
     raise SystemExit('vendor archive SHA-256 mismatch; refusing to extract')
 marker = root / 'vendor/.alphaos-archive-sha256'
-if marker.exists() and marker.read_text().strip() == expected:
-    print('PASS: vendor already prepared from', expected)
+if marker.exists() and marker.read_text().strip() in (upstream_hash, bundled_hash):
+    print('PASS: vendor already prepared from', marker.read_text().strip())
 else:
     if (root / 'vendor').exists():
         raise SystemExit('vendor exists without matching preparation marker; move it aside before preparing again')
@@ -50,4 +55,4 @@ else:
         (staging / '.alphaos-archive-sha256').write_text(expected + '\n')
         staging.rename(root / 'vendor')
     print('PASS: verified and prepared vendor', expected)
-print('Uses upstream precompiled lwext4 libraries; C source rebuild is a separate check.')
+print('Cargo uses the project override to build lwext4 from C source.')

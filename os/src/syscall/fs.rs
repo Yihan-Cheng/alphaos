@@ -195,7 +195,7 @@ pub fn sys_dup3(old_fd: usize, new_fd: usize, flags: u32) -> SysResult {
     log::debug!("dup3: old_fd = {}, new_fd = {}", old_fd, new_fd);
     let task = current_task().unwrap();
     let flags = OpenFlags::from_bits(flags as i32).ok_or(SysError::EINVAL)?;
-    if old_fd == new_fd {
+    if old_fd == new_fd || !(flags - OpenFlags::O_CLOEXEC).is_empty() {
         return Err(SysError::EINVAL);
     }
     let new_fd = task.with_mut_fd_table(|table| table.dup3(old_fd, new_fd, flags.into()))?;
@@ -470,91 +470,42 @@ pub fn sys_syslog(_log_type: usize, _bufp: usize, _len: usize) -> SysResult {
 
 
 
-#[derive(Debug, Clone, Copy)]
-#[repr(C)]
-struct LinuxDirent64 {
-    d_ino: u64,
-    d_off: u64,
-    d_reclen: u16,
-    d_type: u8,
-    // d_name follows here, which will be written later
-}
-/// syscall getdents
-/// ssize_t getdents64(int fd, void dirp[.count], size_t count);
-/// The system call getdents() reads several linux_dirent structures
-/// from the directory referred to by the open file descriptor fd into
-/// the buffer pointed to by dirp.  The argument count specifies the
-/// size of that buffer.
-/// (todo) now mostly copy from Phoenix
+/// Write Linux dirent64 records, with an opaque cursor for the next entry.
 pub fn sys_getdents64(fd: usize, buf: usize, len: usize) -> SysResult {
-    const LEN_BEFORE_NAME: usize = 19;
-    let task = current_task().unwrap().clone();
+    const NAME_OFFSET: usize = 19;
+    let task = current_task().unwrap();
+    let file = task.with_fd_table(|table| table.get_file(fd))?;
+    let directory = file.dentry().ok_or(SysError::ENOTDIR)?;
+    if !directory.inode().ok_or(SysError::ENOENT)?.inode_type().is_dir() {
+        return Err(SysError::ENOTDIR);
+    }
+    let children = directory.load_child_dentry()?;
     let user_buf = UserSliceRaw::new(buf as *mut u8, len)
         .ensure_write(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EINVAL)?;
-    let buf_slice = user_buf.to_mut();
-    assert!(buf_slice.len() == len);
-
-    let file = task.with_fd_table(|t| t.get_file(fd))?;
-    let dentry = file.dentry().unwrap();
-    // log::info!("reading dentry path {}", dentry.path());
-    let mut buf_it = buf_slice;
-    let mut writen_len = 0;
-
-    // the first will be "." the second will be ".."
-    let dents = dentry.clone().load_child_dentry()?;
-    // dents.insert(0, dentry.clone());
-    // if let Some(parent) = dentry.parent() {
-    //     dents.insert(0, parent);
-    // }
-    
-    for (_idx, child) in dents.iter().skip(file.pos()).enumerate() {
-        // assert!(child.state() != DentryState::NEGATIVE);
-        // let name = if idx == 0 {
-        //     ".".to_string()
-        // } else if idx == 1 {
-        //     "..".to_string()
-        // } else {
-        //     child.name().to_string()
-        // };
-        let name = child.name().to_string();
-        // log::info!("[{idx}] loading child {}", name);
-
-        // align to 8 bytes
-        let c_name_len = name.len() + 1;
-        let rec_len = (LEN_BEFORE_NAME + c_name_len + 7) & !0x7;
-        // let rec_len = LEN_BEFORE_NAME + c_name_len;
-        let inode = child.inode().unwrap();
-        let d_type = DirentFileType::from_inode_mode(inode.inode_inner().mode());
-        let linux_dirent = LinuxDirent64 {
-            d_ino: inode.inode_inner().ino as u64,
-            d_off: file.pos() as u64,
-            d_reclen: rec_len as u16,
-            d_type: d_type.bits(),
-        };
-
-        //info!("[sys_getdents64] linux dirent {linux_dirent:?}");
-        if writen_len + rec_len > len {
-            // Result buffer is too small.
-            log::info!("early break");
-            // return Err(SysError::EINVAL)
+        .ok_or(SysError::EFAULT)?;
+    let output = user_buf.to_mut();
+    let mut written = 0;
+    for (index, child) in children.iter().enumerate().skip(file.pos()) {
+        let name = child.name().as_bytes();
+        let size = (NAME_OFFSET + name.len() + 1 + 7) & !7;
+        if size > output.len() - written {
+            if written == 0 {
+                return Err(SysError::EINVAL);
+            }
             break;
         }
-
-        file.seek(SeekFrom::Current(1))?;
-        let ptr = buf_it.as_mut_ptr() as *mut LinuxDirent64;
-        unsafe {
-            ptr.copy_from_nonoverlapping(&linux_dirent, 1);
-        }
-        buf_it[LEN_BEFORE_NAME..LEN_BEFORE_NAME + c_name_len - 1]
-            .copy_from_slice(name.as_bytes());
-        buf_it[LEN_BEFORE_NAME + c_name_len - 1] = b'\0';
-        buf_it = &mut buf_it[rec_len..];
-        writen_len += rec_len;
-        // log::info!("[{idx}] end");
+        let inode = child.inode().ok_or(SysError::ENOENT)?;
+        let record = &mut output[written..written + size];
+        record.fill(0);
+        record[..8].copy_from_slice(&(inode.inode_inner().ino as u64).to_ne_bytes());
+        record[8..16].copy_from_slice(&((index + 1) as i64).to_ne_bytes());
+        record[16..18].copy_from_slice(&(size as u16).to_ne_bytes());
+        record[18] = DirentFileType::from_inode_mode(inode.inode_inner().mode()).bits();
+        record[NAME_OFFSET..NAME_OFFSET + name.len()].copy_from_slice(name);
+        written += size;
+        file.set_pos(index + 1);
     }
-    // log::info!("writen_len: {}", writen_len);
-    return Ok(writen_len as isize);
+    Ok(written as isize)
 }
 
 /// unlink() deletes a name from the filesystem.  If that name was the

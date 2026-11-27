@@ -1,6 +1,6 @@
 # 05 · 比赛与提交
 
-更新：2026-11-24。作品 AlphaOS，仓库 alphaos；参加 2026 中西部与华南区域赛 OS 内核实现赛道。**核心目标：在区域赛中取得高分，冲刺在 12 月之前（2026-11-30 前）交付可参赛高分作品。**
+更新：2026-11-27。作品 AlphaOS，仓库 alphaos；参加 2026 中西部与华南区域赛 OS 内核实现赛道。**核心目标：在区域赛中取得高分，冲刺在 12 月之前（2026-11-30 前）交付可参赛高分作品。**
 
 ## 官方资料与提交流程
 
@@ -8,23 +8,23 @@
 
 按指南：完成报名、邀请队友；通过希冀平台开通队伍 GitLab；其他成员可取得个人 GitLab 账号并由队伍加入项目；上传代码后，将项目 HTTPS 地址填入赛题提交栏。指南说明该 GitLab 不支持 SSH Key，clone/push 使用 HTTPS。不要把官方资料仓库地址填作作品地址。
 
-当前另建 `Yihan-Cheng/alphaos` 私有 GitHub 仓库用于合作；它不代替区域赛指定平台的代码托管与赛题提交。队伍尚未注册，平台地址与队伍编号暂留空，登记在 config/project.json。
+当前另建 `Yihan-Cheng/alphaos` 私有 GitHub 仓库用于合作；它不代替区域赛指定平台的代码托管与赛题提交。本机分支的 origin 指向 GitHub。队伍的希冀 GitLab HTTPS 地址和队伍编号尚未在 config/project.json 登记。截图右侧选择 GITLAB，输入框只填队伍项目的 HTTPS 仓库地址。
 
 [区域赛公开说明](sources/region-introduction-20261019.md) 要求提交源代码和设计实现文档。**团队内部交付红线锁定为 2026-11-30 提前全面封版**，为最终平台提交、答辩与复测预留充足提前量，严格执行“只提前、不推迟”。
 
 ## 项目接口与赛题规范
 
-下表以公开初赛指南核对接口。本机使用 `zhouzhouyi/os-contest:20260510` 和 QEMU 10.0.2 复验。中西部与华南区域赛的正式 runner、磁盘版本和计分方式仍待核实。[公开初赛指南](https://github.com/oscomp/testsuits-for-oskernel/blob/pre-2025/README.md) · [本机复评](../tests/results/20261124-stage54-contest-replay/README.md)
+下表结合用户提供的希冀题面和公开初赛资料。题面指定 `zhouzhouyi/os-contest:20260510`，链接用例分支 `pre-2025`，示例 QEMU 版本为 9.2.1。本机该镜像的两套 QEMU 实际均为 10.0.2。照抄题面的 LoongArch PCI 设备与 MMIO 总线组合会在启动前报错，本机用默认 PCI 总线。线上实际超时、参数取值、用例盘哈希及权重未取得。[公开初赛指南](https://github.com/oscomp/testsuits-for-oskernel/blob/pre-2025/README.md) · [本机复评](../tests/results/20261124-stage54-contest-replay/README.md)
 
 | 规范项 | 官方要求 | AlphaOS 适配实现与状态 |
 |---|---|---|
-| 构建命令 | 根目录 `make all` | 已重新构建 RV64 raw 与 LA64 ELF。默认关闭 SMP，多核对照显式设置 `ALPHAOS_SMP=1`。 |
+| 构建命令 | 根目录 `make all` | 从过滤隐藏项的源码离线构建了 RV64、LA64 两个 ELF。默认关闭 SMP，多核对照显式设置 `ALPHAOS_SMP=1`。 |
 | 内核文件名 | `kernel-rv` 与 `kernel-la` | 根目录构建输出直接生成 `kernel-rv` 与 `kernel-la`；已支持 |
-| 辅助镜像 | 可从编译结果提供 `disk.img` | 本次默认构建没有生成带比赛启动程序的辅助盘。 |
+| 辅助镜像 | 可从编译结果提供 `disk.img` | 备用比赛 init 嵌入两个内核，公开盘单盘启动已经验证。 |
 | 评测磁盘挂载 | ext4 块设备 | 5.4 双架构均挂载了 `pre-20250615` 的原始发布盘。QEMU 10.0.2 的 LA64 设备使用 PCI 总线。 |
-| 测例自动运行 | 主动查找并串行执行测试脚本 | 公开盘根目录提供 `/musl` 与 `/glibc`。5.4 默认单盘启动在寻找 PID 1 时 panic，自动开始 0 组。 |
-| 屏幕输出规范 | 生成测试组起止标记 | 使用辅助启动盘和公开盘自带的加载器后，两版双架构均实测 basic 32/32、BusyBox 55/55、Lua 9/9。组标记和子项返回值分别核对。 |
-| 自动退出关机 | 跑完测例后主动关机 | 默认公开盘启动在测例开始前停止，完整测试后的自动关机待验证。 |
+| 测例自动运行 | 主动查找并串行执行测试脚本 | 公开盘根目录提供 `/musl` 与 `/glibc`。11 月 24 日旧构建启动 0 组。11 月 25 日工作树在无磁盘 init 时启用内置 PID 1，双架构已从原公开盘自动启动多个测例组。 |
+| 屏幕输出规范 | 生成测试组起止标记 | 公开盘脚本负责打印组标记，按原始串口输出回放公开评分器。各组分数及中途停止的位置见本机验收报告。 |
+| 自动退出关机 | 跑完测例后主动关机 | 44/48 个独立组合自然关机。两次原盘串行的结束状态为 riscv64 8 组（LTP_ENTRY）、loongarch64 8 组（LTP_ENTRY）。[最新复验](../tests/results/20261126-54-gate/AlphaOS-5.4-提交条件复验.md)。 |
 
 ## 12 组官方评测套件与高分攻坚矩阵
 
@@ -48,9 +48,9 @@
 
 工作区已配置全套自动化评测工具：
 - `make env` / `./bootstrap-env.sh`：一键配置 Docker、工具链与解压测试盘镜像；
-- `make docker` / `./run-contest-docker.sh`：一键进入与大赛评测机完全一致的官方容器环境；
+- `make docker` / `./run-contest-docker.sh`：进入题面指定的 Docker 镜像；
 - `make build`：容器内一键编译双架构内核；
-- `make test` / `make official`：执行过程性测例打分与规范性检查。
+- `make test` / `make official`：分别运行工程测试和已配置的正式评测入口。
 
 严禁使用参考 OS 结果或伪造输出代替真实执行，所有测试结果必须在 Docker 容器与 QEMU 中生成真实串口输出并归档在 `tests/results/`。
 

@@ -162,8 +162,13 @@ impl FdTable {
     /// new fd will use the given flags
     pub fn dup3(&mut self, old_fd: usize, new_fd: usize, flags: FdFlags) -> Result<usize, SysError> {
         let file = self.get_file(old_fd)?;
+        if new_fd >= self.rlimit.rlim_cur {
+            return Err(SysError::EBADF);
+        }
         if self.fd_table.len() <= new_fd {
-            self.fd_table.resize(new_fd.checked_add(1).ok_or(SysError::EMFILE)?, None);
+            let new_len = new_fd + 1;
+            self.fd_table.try_reserve(new_len - self.fd_table.len()).map_err(|_| SysError::ENOMEM)?;
+            self.fd_table.resize(new_len, None);
         }
         self.fd_table[new_fd] = Some(FdInfo {file, flags});
         Ok(new_fd)

@@ -1,6 +1,6 @@
 # 第三方来源、改动与许可
 
-更新：2026-11-04。这里只维护当前来源与许可事实；逐次迁入过程见历史归档，完整原始声明仍在相应源码和 LICENSE 中。
+更新：2026-11-25。这里只维护当前来源与许可事实；逐次迁入过程见历史归档，完整原始声明仍在相应源码和 LICENSE 中。
 
 ## 固定来源
 
@@ -12,6 +12,8 @@
 | Cargo vendor | 固定上游 archive SHA-256 `86e0824c2275927f287747299f723283dad4a67e50742da67b4fd591c60a68ed` | 保留每包声明/checksum；包括 fdt MPL-2.0、smoltcp 0BSD 等，不统一改为根许可 |
 | musl 交叉工具链 | [版本、来源与哈希锁](config/native-toolchains.lock.json) | 下载包仅在忽略缓存，保留随包声明；工具及运行库与本队代码的许可分别核对 |
 | 历史镜像 / 固件 | [运行资源锁与派生配方](tests/runtime.lock.json) | 父盘副本加入自建双架构 initproc/probe；BusyBox 本体未重建。权威父盘 URL 未知，不是正式镜像 |
+
+为支持比赛容器断网编译，`automation/package_rust_sources.py` 从上述锁定的 Chronix 归档提取 Rust 依赖和随包许可，生成 `third_party/rust-sources.tar.xz`（SHA-256 `cc0e0cfac5dfa5e66ea271cd4661feb3e51d8253a54a662b5a5b4ae1fe70d3fc`）。归档剔除预编译文件和由本地 C 源码覆盖的 lwext4 包，并同步 Cargo 每包文件清单。平台过滤隐藏目录后，构建从 `config/cargo-vendor.toml` 恢复 Cargo 配置。比赛镜像提供 GCC 和 binutils，本仓库只记录其目标、版本和 GCC 指纹。
 
 未将上游 PDF、IDE 配置、镜像或产物作为内核源码提交；上游附带的 `attach/riscv/sqlite3` 预编译程序本地保留并忽略。迁入前 AlphaOS 宿主页对齐算法保留，旧启动骨架可从基础提交 `d2f262b` 恢复。
 

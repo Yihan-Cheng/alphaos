@@ -377,7 +377,7 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_PREADV => sys_preadv(args[0], args[1], args[2], args[3]).await,
         SYSCALL_PWRITEV => sys_pwritev(args[0], args[1], args[2], args[3]).await,
         SYSCALL_SENDFILE => sys_sendfile(args[0], args[1], args[2], args[3]).await,
-        SYSCALL_PPOLL => sys_ppoll(args[0], args[1], args[2], args[3]).await,
+        SYSCALL_PPOLL => sys_ppoll(args[0], args[1], args[2], args[3], args[4]).await,
         SYSCALL_SIGNALFD => sys_allocfd(syscall_id),
         SYSCALL_PSELECT6 => sys_pselect6(args[0] as i32, args[1], args[2], args[3], args[4], args[5]).await,
         SYSCALL_VMSPLICE => sys_vmsplice(args[0], args[1], args[2], args[3] as u32).await,

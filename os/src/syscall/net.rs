@@ -6,7 +6,7 @@ use hal::{addr, instruction::{Instruction, InstructionHal}, println};
 use lwext4_rust::bindings::EXT4_SUPERBLOCK_FLAGS_TEST_FILESYS;
 use smoltcp::{socket::dns::Socket, time::Duration, wire::{IpAddress, IpProtocol, Ipv4Address}};
 
-use crate::{config::PAGE_SIZE, fs::{pipefs, vfs::{file::open_file, File}, OpenFlags}, mm::{UserPtr, UserPtrRaw, UserSliceRaw}, net::{addr::{SockAddr, SockAddrIn4, SockAddrIn6, SockAddrUn}, crypto::{encode, AlgInstance, AlgType, SockAddrAlg}, socket::{self, Sock, SockResult}, socketpair::make_socketpair, tcp::TcpSocket, SaFamily, SOCKET_SET}, signal::SigSet, syscall::{misc::UTS, process}, task::{current_task, fs::{FdFlags, FdInfo}, task::TaskControlBlock}, timer::ffi::TimeSpec, utils::yield_now};
+use crate::{config::PAGE_SIZE, fs::{pipefs, vfs::{file::open_file, File}, OpenFlags}, mm::{UserPtr, UserPtrRaw, UserSliceRaw}, net::{addr::{SockAddr, SockAddrIn4, SockAddrIn6, SockAddrUn}, crypto::{encode, AlgInstance, AlgType, SockAddrAlg}, socket::{self, Sock, SockResult}, socketpair::make_socketpair, tcp::TcpSocket, SaFamily, SOCKET_SET}, signal::SigSet, syscall::{misc::UTS, process}, task::{current_task, fs::{FdFlags, FdInfo}, task::TaskControlBlock}, timer::ffi::TimeVal, utils::yield_now};
 
 use super::{IoVec, SysError, SysResult};
 
@@ -721,19 +721,25 @@ impl SocketOption {
             }
 
             SocketOption::RcvtimeoOld => {
-                if opt.len() != size_of::<TimeSpec>() {
+                if opt.len() < size_of::<TimeVal>() {
                     return Err(SysError::EINVAL);
                 }
-                let timeout = unsafe { *(opt.as_ptr() as *const TimeSpec) };
-                match &socket.sk {
-                    Sock::TCP(tcp) => {
-                        tcp.set_timeout(if !timeout.is_valid() || timeout.tv_nsec == 0 && timeout.tv_sec == 0 {
-                            None
-                        }else {
-                            Some(timeout)
-                        });
-                    }
-                    _ => {}
+                let word = size_of::<usize>();
+                let sec = isize::from_ne_bytes(opt[..word].try_into().unwrap());
+                let usec = isize::from_ne_bytes(opt[word..2 * word].try_into().unwrap());
+                if !(0..1_000_000).contains(&usec) {
+                    return Err(SysError::EDOM);
+                }
+                if let Sock::TCP(tcp) = &socket.sk {
+                    let timeout = TimeVal { sec: sec.max(0) as usize, usec: usec as usize };
+                    let timeout = if sec < 0 {
+                        Some(TimeVal::ZERO)
+                    } else if timeout.is_zero() {
+                        None
+                    } else {
+                        Some(timeout)
+                    };
+                    tcp.set_timeout(timeout);
                 }
                 Ok(0)
             }
@@ -832,29 +838,16 @@ impl SocketOption {
             }
 
             SocketOption::RcvtimeoOld => {
-                if buf_len < size_of::<TimeSpec>() {
-                    return Err(SysError::EINVAL);
-                }
-                match &socket.sk {
-                    Sock::TCP(tcp) => {
-                        match tcp.get_timeout() {
-                            Some(timeout) => {
-                                let opt_w = UserSliceRaw::new(opt as *mut u8, size_of::<TimeSpec>())
-                                    .ensure_write(&mut task.get_vm_space().lock())
-                                    .ok_or(SysError::EFAULT)?;
-                                opt_w.to_mut().copy_from_slice(TimeSpec::_as_bytes(&timeout));
-                            }
-                            None => {
-                                let data = &0u8.to_ne_bytes();
-                                let opt_w = UserSliceRaw::new(opt as *mut u8, size_of::<TimeSpec>())
-                                    .ensure_write(&mut task.get_vm_space().lock())
-                                    .ok_or(SysError::EFAULT)?;
-                                opt_w.to_mut().copy_from_slice(data);
-                            }
-                        }
-                        opt_len_w.write(size_of::<TimeSpec>() as u32);
+                if let Sock::TCP(tcp) = &socket.sk {
+                    let timeout = tcp.get_timeout().unwrap_or(TimeVal::ZERO);
+                    let size = buf_len.min(size_of::<TimeVal>());
+                    if size > 0 {
+                        let output = UserSliceRaw::new(opt as *mut u8, size)
+                            .ensure_write(&mut task.get_vm_space().lock())
+                            .ok_or(SysError::EFAULT)?;
+                        output.to_mut().copy_from_slice(&TimeVal::_as_bytes(&timeout)[..size]);
                     }
-                    _ =>{}
+                    opt_len_w.write(size as u32);
                 }
                 Ok(0)
             }

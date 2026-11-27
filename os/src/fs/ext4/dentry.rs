@@ -44,18 +44,9 @@ impl Dentry for Ext4Dentry {
         Some(Arc::new(Ext4File::new(readable, writable, self.clone())))
     }
     fn load_child_dentry(self: Arc<Self>) -> Result<Vec<Arc<dyn Dentry>>, SysError> {
-        //info!("in child dentry, under: {}", self.path());
-        let inode = self.inode().unwrap().clone();
-        let mut child_dentrys: Vec<Arc<dyn Dentry>> = Vec::new();
-        // look into the children first
-        // to avoid unneccsary IO
-        for (_, child) in self.children().iter() {
-            if child.state() == DentryState::NEGATIVE {
-                // skip the invalid child dentry
-                // todo: should invalid dentry stay or clean?
-                continue;
-            }
-            child_dentrys.push(child.clone());
+        let inode = self.inode().ok_or(SysError::ENOENT)?;
+        if !inode.inode_type().is_dir() {
+            return Err(SysError::ENOTDIR);
         }
         // try to update
         for name in inode.ls() {
@@ -70,7 +61,7 @@ impl Dentry for Ext4Dentry {
                 // not find in the mem
                 // try to find by IO
                 log::debug!("look up name: {}", name);
-                let child_inode = inode.lookup(&name).unwrap();
+                let Some(child_inode) = inode.lookup(&name) else { continue };
                 let child_dentry = self.new(
                     &name,
                     Some(self.clone()),
@@ -79,10 +70,12 @@ impl Dentry for Ext4Dentry {
                 child_dentry.set_state(DentryState::USED);
                 self.add_child(child_dentry.clone());
                 DCACHE.lock().insert(child_dentry.path(), child_dentry.clone());
-                child_dentrys.push(child_dentry);
             }
         }
-        Ok(child_dentrys)
+        // A directory cursor must see the same order on the first and subsequent reads.
+        Ok(self.children().into_values()
+            .filter(|child| child.state() != DentryState::NEGATIVE)
+            .collect())
     }
 
     fn new_neg_dentry(self: Arc<Self>, name: &str) -> Result<Arc<dyn Dentry>, SysError> {

@@ -99,9 +99,9 @@ impl UdpSocket {
         PORT_MANAGER.insert(robust_addr.port, fd, robust_addr);
         None
     } 
-    /// set nonblock flag ture
-    pub fn set_nonblocking(&self) {
-        self.nonblock_flag.store(true, core::sync::atomic::Ordering::Release);
+    /// Change the blocking mode for subsequent socket operations.
+    pub fn set_nonblocking(&self, enabled: bool) {
+        self.nonblock_flag.store(enabled, core::sync::atomic::Ordering::Release);
     }
     /// connect remote endpoint
     pub fn connect(&self, addr: IpEndpoint) -> SockResult<()> {

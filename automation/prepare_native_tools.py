@@ -16,6 +16,17 @@ if platform.machine() != 'x86_64':
 cache = root / '.cache/native'; (cache / 'downloads').mkdir(parents=True, exist_ok=True)
 receipts = {}
 for arch, item in lock['toolchains'].items():
+    # The competition image supplies its own musl cross compilers.
+    image_triple = f'{arch}-linux-musl'
+    image_cc = Path('/opt') / (image_triple + '-cross') / 'bin' / (image_triple + '-gcc')
+    if image_cc.is_file():
+        machine = subprocess.check_output([image_cc, '-dumpmachine'], text=True).strip()
+        if machine != image_triple:
+            raise SystemExit(f'Unexpected compiler target {machine} in {image_cc}')
+        version = subprocess.check_output([image_cc, '--version'], text=True).splitlines()[0]
+        receipts[arch] = {'compiler': str(image_cc), 'version': version, 'source': 'contest-image',
+                          'compiler_sha256': hashlib.sha256(image_cc.read_bytes()).hexdigest()}
+        continue
     archive = cache / 'downloads' / (item['triple'] + '.tar.xz')
     if not archive.exists():
         if os.environ.get("ALPHAOS_OFFLINE") == "1":
