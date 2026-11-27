@@ -57,6 +57,8 @@ pub struct TcpSocket {
     remote_endpoint: UPSafeCell<Option<IpEndpoint>>,
     /// whether in non=blokcing mode
     nonblock_flag: AtomicBool,
+    /// A connected stream delivers a reset error once, then EOF.
+    reset_reported: AtomicBool,
     /// shutdown flag
     shutdown_flag: UPSafeCell<u8>,
     /// reuse addr flag
@@ -77,6 +79,7 @@ impl TcpSocket {
             local_endpoint: UPSafeCell::const_new(Some(ZERO_IPV4_ENDPOINT)),
             remote_endpoint: UPSafeCell::const_new(Some(ZERO_IPV4_ENDPOINT)),
             nonblock_flag: AtomicBool::new(false),
+            reset_reported: AtomicBool::new(false),
             shutdown_flag: UPSafeCell::const_new(0),
             reuse_addr_flag: AtomicBool::new(false),
             timeout: SpinNoIrqLock::new(None),
@@ -90,6 +93,7 @@ impl TcpSocket {
             local_endpoint: UPSafeCell::const_new(Some(local_endpoint)),
             remote_endpoint: UPSafeCell::const_new(Some(remote_endpoint)),
             nonblock_flag: AtomicBool::new(false),
+            reset_reported: AtomicBool::new(false),
             shutdown_flag: UPSafeCell::const_new(0),
             reuse_addr_flag: AtomicBool::new(false),
             timeout: SpinNoIrqLock::new(None),
@@ -388,24 +392,20 @@ impl TcpSocket {
             let waker = get_waker().await;
             let receive = self.block_on(|| {
                 SOCKET_SET.with_socket_mut::<tcp::Socket,_,_>(handle, |socket|{
-                    if !socket.is_active() {
-                        // not open 
-                        log::debug!("[TcpSocket::recv] socket recv() failed because handle is not active");
-                        return Err(SysError::ECONNREFUSED);
-                    }else if !socket.may_recv() {
-                        return Ok((0,peer_addr));
-                    }else if socket.recv_queue() > 0 {
-                        //data available
-                        let len = socket.recv_slice(data).map_err(|_|{
-                            log::debug!("socket recv failed becasue of bad state");
-                            SysError::EBADF
-                        })?;
-                        return Ok((len, peer_addr))
-                    }else {
-                        // no more data
-                        // log::info!("[TcpSocket::recv] handle{handle} has no data to recv, register waker and suspend");
-                        socket.register_recv_waker(&waker);
-                        Err(SysError::EAGAIN)
+                    match socket.recv_slice(data) {
+                        Ok(0) if !data.is_empty() => {
+                            socket.register_recv_waker(&waker);
+                            Err(SysError::EAGAIN)
+                        }
+                        Ok(bytes) => Ok((bytes, peer_addr)),
+                        Err(tcp::RecvError::Finished) => Ok((0, peer_addr)),
+                        Err(tcp::RecvError::InvalidState) => {
+                            if self.reset_reported.swap(true, Ordering::Relaxed) {
+                                Ok((0, peer_addr))
+                            } else {
+                                Err(SysError::ECONNRESET)
+                            }
+                        }
                     }
                 })
             });
