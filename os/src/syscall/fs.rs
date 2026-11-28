@@ -20,7 +20,7 @@ use crate::processor::processor::{current_processor,current_task,current_user_to
 pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
     let task = current_task().unwrap().clone();
     log::debug!("task {} trying to write fd {}", task.gettid(), fd);
-    let file = task.with_fd_table(|table| table.get_file(fd))?;
+    let file = task.with_fd_table(|table| table.get_writable_file(fd))?;
     if len == 0 {
         return Ok(0);
     }
@@ -53,7 +53,7 @@ pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
 pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
     let task = current_task().unwrap().clone();
     // log::info!("task {} trying to read fd {} to buf {:#x} with len {:#x}", task.gettid(), fd, buf, len);
-    let file = task.with_fd_table(|table| table.get_file(fd))?;
+    let file = task.with_fd_table(|table| table.get_readable_file(fd))?;
     if len == 0 {
         return Ok(0);
     }
@@ -937,7 +937,7 @@ pub const IOV_MAX: usize = 1024;
 /// by iov ("scatter input").
 pub async fn sys_readv(fd: usize, iov: usize, iovcnt: usize) -> SysResult {
     let task = current_task().unwrap().clone();
-    let file = task.with_fd_table(|t| t.get_file(fd))?;
+    let file = task.with_fd_table(|t| t.get_readable_file(fd))?;
     if (iovcnt as isize) < 0 {
         return Err(SysError::EINVAL);
     }
@@ -970,7 +970,7 @@ pub async fn sys_readv(fd: usize, iov: usize, iovcnt: usize) -> SysResult {
 /// iov[0], iov[1], ..., iov[iovcnt-1].
 pub async fn sys_writev(fd: usize, iov: usize, iovcnt: usize) -> SysResult {
     let task = current_task().unwrap().clone();
-    let file = task.with_fd_table(|t| t.get_file(fd))?;
+    let file = task.with_fd_table(|t| t.get_writable_file(fd))?;
     let iovs = UserSliceRaw::new(iov as *const IoVec, iovcnt)
         .ensure_read(&mut task.get_vm_space().lock())
         .ok_or(SysError::EINVAL)?;
@@ -1003,7 +1003,7 @@ pub async fn sys_writev(fd: usize, iov: usize, iovcnt: usize) -> SysResult {
 pub async fn sys_pread(fd: usize, buf: usize, count: usize, offset: usize) -> SysResult {
     let task = current_task().unwrap().clone();
     log::debug!("[sys_pread] task {} try to read fd {} to buf {:#x} at offset {}, len {}", task.tid(), fd, buf, offset, count);
-    let file = task.with_fd_table(|t| t.get_file(fd))?;
+    let file = task.with_fd_table(|t| t.get_readable_file(fd))?;
     if (offset as isize) < 0 {
         return Err(SysError::EINVAL);
     }
@@ -1025,7 +1025,7 @@ pub async fn sys_pread(fd: usize, buf: usize, count: usize, offset: usize) -> Sy
 pub async fn sys_pwrite(fd: usize, buf: usize, count: usize, offset: usize) -> SysResult {
     let task = current_task().unwrap().clone();
     log::debug!("[sys_pwrite] task {} try to read fd {} to buf {:#x} at offset {}, len {}", task.tid(), fd, buf, offset, count);
-    let file = task.with_fd_table(|t| t.get_file(fd))?;
+    let file = task.with_fd_table(|t| t.get_writable_file(fd))?;
     let user_buf = 
         UserSliceRaw::new(buf as *mut u8, count)
             .ensure_read(&mut task.get_vm_space().lock())
@@ -1055,7 +1055,7 @@ pub async fn sys_pwritev(fd: usize, iov: usize, iovcnt: usize, offset: usize) ->
 /// per-call basis.
 pub async fn sys_preadv2(fd: usize, iov: usize, iovcnt: usize, offset: usize, flags: i32) -> SysResult {
     let task = current_task().unwrap().clone();
-    let file = task.with_fd_table(|t| t.get_file(fd))?;
+    let file = task.with_fd_table(|t| t.get_readable_file(fd))?;
     let flags = RwfFlags::from_bits_truncate(flags);
     info!("preadv2 using flags: {:?}", flags);
     file.inode()?.inode_type().is_dir_err()?;
@@ -1107,7 +1107,7 @@ pub async fn sys_preadv2(fd: usize, iov: usize, iovcnt: usize, offset: usize, fl
 
 pub async fn sys_pwritev2(fd: usize, iov: usize, iovcnt: usize, offset: usize, flags: i32) -> SysResult {
     let task = current_task().unwrap().clone();
-    let file = task.with_fd_table(|t| t.get_file(fd))?;
+    let file = task.with_fd_table(|t| t.get_writable_file(fd))?;
     let flags = RwfFlags::from_bits_truncate(flags);
     info!("pwritev2 using flags {:?}", flags);
     
@@ -1224,8 +1224,8 @@ pub async fn sys_vmsplice(fd: usize, iovs_ptr: usize, nr_segs: usize, flags: u32
 pub async fn sys_sendfile(out_fd: usize, in_fd: usize, offset: usize, count: usize) -> SysResult {
     info!("[sys_sendfile]: out fd: {out_fd}, in fd: {in_fd}, offset: {offset}, count: {:#x}", count);
     let task = current_task().unwrap().clone();
-    let in_file = task.with_fd_table(|t| t.get_file(in_fd))?;
-    let out_file = task.with_fd_table(|t| t.get_file(out_fd))?;
+    let in_file = task.with_fd_table(|t| t.get_readable_file(in_fd))?;
+    let out_file = task.with_fd_table(|t| t.get_writable_file(out_fd))?;
     let mut buf = vec![0u8; count];
     
     let len;
@@ -1255,8 +1255,8 @@ pub async fn sys_sendfile(out_fd: usize, in_fd: usize, offset: usize, count: usi
 /// refer to a pipe.
 pub async fn sys_splice(in_fd: usize, in_off_ptr: usize, out_fd: usize, out_off_ptr: usize, size: usize, _flags: i32) -> SysResult {
     let task = current_task().unwrap().clone();
-    let in_file = task.with_fd_table(|t| t.get_file(in_fd))?;
-    let out_file = task.with_fd_table(|t| t.get_file(out_fd))?;
+    let in_file = task.with_fd_table(|t| t.get_readable_file(in_fd))?;
+    let out_file = task.with_fd_table(|t| t.get_writable_file(out_fd))?;
     in_file.inode()?.support_splice()?;
     out_file.inode()?.support_splice()?;
     let in_is_pipe = in_file.inode()?.inode_type() == InodeMode::FIFO;
@@ -1266,12 +1266,6 @@ pub async fn sys_splice(in_fd: usize, in_off_ptr: usize, out_fd: usize, out_off_
     // cannot refer to the same pipe
     if in_is_pipe && out_is_pipe && in_file.inode()?.inode_inner().ino == out_file.inode()?.inode_inner().ino {
         return Err(SysError::EINVAL)
-    }
-    if out_is_pipe && !out_file.writable() {
-        return Err(SysError::EBADF);
-    }
-    if in_is_pipe && !in_file.readable() {
-        return Err(SysError::EBADF)
     }
 
     let mut buf = vec![0u8; size];
@@ -1338,8 +1332,8 @@ pub async fn sys_splice(in_fd: usize, in_off_ptr: usize, out_fd: usize, out_off_
 pub async fn sys_copy_file_range(in_fd: usize, in_off_ptr: usize, out_fd: usize, out_off_ptr: usize, len: usize, _flags: u32) -> SysResult {
     let task = current_task().unwrap().clone();
     log::info!("[sys_copy_file_range] in fd {in_fd}, in_off_ptr {:#x}, out fd {out_fd}, out_off_ptr {:#x}, len {len}", in_off_ptr, out_off_ptr);
-    let in_file = task.with_fd_table(|t| t.get_file(in_fd))?;
-    let out_file = task.with_fd_table(|t| t.get_file(out_fd))?;
+    let in_file = task.with_fd_table(|t| t.get_readable_file(in_fd))?;
+    let out_file = task.with_fd_table(|t| t.get_writable_file(out_fd))?;
     let mut buf = vec![0u8; len];
 
     let read_size = if in_off_ptr == 0 {

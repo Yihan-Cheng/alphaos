@@ -115,6 +115,24 @@ impl FdTable {
             return Err(SysError::EBADF);
         }
     }
+    /// Resolve a descriptor for reading before touching user buffers or file state.
+    pub fn get_readable_file(&self, fd: usize) -> Result<Arc<dyn File>, SysError> {
+        let file = self.get_file(fd)?;
+        if file.flags().contains(OpenFlags::O_PATH) || !file.readable() {
+            return Err(SysError::EBADF);
+        }
+        Ok(file)
+    }
+
+    /// Resolve a descriptor for writing before touching user buffers or file state.
+    pub fn get_writable_file(&self, fd: usize) -> Result<Arc<dyn File>, SysError> {
+        let file = self.get_file(fd)?;
+        if file.flags().contains(OpenFlags::O_PATH) || !file.writable() {
+            return Err(SysError::EBADF);
+        }
+        Ok(file)
+    }
+
     /// put the file into given fd slot
     pub fn put_file(&mut self, fd: usize, fd_info: FdInfo) -> Result<(), SysError> {
         if fd >= self.fd_table.len() {
