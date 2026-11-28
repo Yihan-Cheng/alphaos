@@ -1,5 +1,5 @@
-use alloc::string::ToString;
-use hal::timer::{Timer, TimerHal};
+use alloc::string::String;
+use core::fmt::Write;
 
 use crate::fs::tmpfs::inode::InodeContent;
 
@@ -13,33 +13,18 @@ impl CpuInfo {
 }
 
 impl InodeContent for CpuInfo {
-    fn serialize(&self) -> alloc::string::String {
-        let cpu_freq_mhz = Timer::get_timer_freq() / 1_000_000;
-        let mut res = "".to_string();
-        res += &"processor\t: 0\n".to_string();
-        res += &"vendor_id\t: Intel\n".to_string();
-        res += &"cpu family\t: 5\n".to_string();
-        res += &"model\t: 44\n".to_string();
-        res += &"model name\t: Intel Sucks\n".to_string();
-        res += &"stepping\t: 2\n".to_string();
-
-        res += &"MHz\t: ".to_string();
-        res += &cpu_freq_mhz.to_string();
-        res += &"\n".to_string();
-
-        res += &"cache size\t: 512 KB\n".to_string();
-        res += &"physical id\t: 0\n".to_string();
-        res += &"siblings\t: 1\n".to_string();
-        res += &"runqueue\t: 0\n".to_string();
-        res += &"fdiv_bug\t: no\n".to_string();
-        res += &"hlt_bug\t: no\n".to_string();
-        res += &"f00f_bug\t: no\n".to_string();
-        res += &"coma_bug\t: no\n".to_string();
-        res += &"fpu\t: yes\n".to_string();
-        res += &"fpu_exception\t: yes\n".to_string();
-        res += &"cpuid level\t: 2\n".to_string();
-        res += &"wp\t: yes\n".to_string();
-        res += &"flags\t: fpu vme de pse tsc msr pae mce\n".to_string();
-        res
+    fn serialize(&self) -> String {
+        let online = crate::processor::processor::online_processor_mask();
+        let mut result = String::new();
+        #[cfg(target_arch = "riscv64")]
+        let architecture = "RISC-V 64";
+        #[cfg(target_arch = "loongarch64")]
+        let architecture = "LoongArch 64";
+        for cpu in 0..hal::board::MAX_PROCESSORS {
+            if online & (1 << cpu) != 0 {
+                writeln!(result, "processor\t: {cpu}\nmodel name\t: {architecture}\n").unwrap();
+            }
+        }
+        result
     }
 }

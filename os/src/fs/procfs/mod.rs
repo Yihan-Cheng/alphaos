@@ -2,7 +2,7 @@
 
 use alloc::sync::{Arc, Weak};
 
-use crate::fs::{fs::CNXFS, procfs::{cpuinfo::CpuInfo, interrupt::Interrupts, meminfo::{MemInfo, MEM_INFO}, mounts::{list_mounts, MountInfo}, selfdir::{exe::ExeInode, fd::FdDentry, maps::Maps}, sys::{fs::PipeMaxSize, kernel::{PidMax, Tainted}}}, tmpfs::{dentry::TmpDentry, inode::{InodeContent, TmpInode, TmpSysInode}}, vfs::{inode::InodeMode, Inode}, SuperBlock};
+use crate::fs::{fs::CNXFS, procfs::{cpuinfo::CpuInfo, interrupt::Interrupts, meminfo::MemInfo, mounts::{list_mounts, MountInfo}, selfdir::{exe::ExeInode, fd::FdDentry, maps::Maps}, sys::{fs::PipeMaxSize, kernel::{PidMax, Tainted}}}, tmpfs::{dentry::TmpDentry, inode::{InodeContent, TmpInode, TmpSysInode}}, vfs::{inode::InodeMode, Inode}, SuperBlock};
 
 use super::vfs::{Dentry, DCACHE};
 
@@ -39,10 +39,11 @@ pub fn init_procfs(root_dentry: Arc<dyn Dentry>) {
     CNXFS::create_sys_file(Arc::new(Maps {}), "maps", self_dentry.clone());
 
 
+    CNXFS::create_sys_file(Arc::new(Uptime), "uptime", root_dentry.clone());
     // touch /proc/cpuinfo
     CNXFS::create_sys_file(Arc::new(CpuInfo::new()), "cpuinfo", root_dentry.clone());
     // touch /proc/meminfo
-    CNXFS::create_sys_file(Arc::new(MemInfo::new()), "meminfo", root_dentry.clone());
+    CNXFS::create_sys_file(Arc::new(MemInfo), "meminfo", root_dentry.clone());
     // touch /proc/mounts
     CNXFS::create_sys_file(Arc::new(MountInfo::new()),"mounts", root_dentry.clone());
     // touch /proc/interrupt
@@ -56,4 +57,13 @@ pub fn init_procfs(root_dentry: Arc<dyn Dentry>) {
     // touch /proc/sys/fs/pipe-max-size
     let fs_dentry = CNXFS::create_sys_dir("fs", sb.clone().unwrap(), sys_dentry);
     CNXFS::create_sys_file(Arc::new(PipeMaxSize::new()), "pipe-max-size", fs_dentry);
+}
+struct Uptime;
+
+impl InodeContent for Uptime {
+    fn serialize(&self) -> alloc::string::String {
+        let elapsed = crate::timer::get_current_time_ms() / 10;
+        let idle = crate::executor::idle_centiseconds();
+        alloc::format!("{}.{:02} {}.{:02}\n", elapsed / 100, elapsed % 100, idle / 100, idle % 100)
+    }
 }

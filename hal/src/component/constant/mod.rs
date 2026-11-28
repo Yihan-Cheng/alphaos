@@ -1,7 +1,7 @@
 use core::ops::Range;
 
 pub trait ConstantsHal {
-    const MAX_PROCESSORS: usize = 4;
+    const MAX_PROCESSORS: usize = crate::board::MAX_PROCESSORS;
     const KERNEL_ENTRY_PA: usize;
 
     const KERNEL_ADDR_SPACE: Range<usize>;

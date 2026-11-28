@@ -12,6 +12,31 @@ cd /home/yihan/workspace/kernel-contest/ours/alphaos
 
 预期退出 0。所有下列命令均从此目录执行，实际日志保存于 `tests/results/`，不提交 Git。
 
+## 队友接手检查
+
+在自己的 AlphaOS 工作副本中使用 Linux / Ubuntu WSL 的 Bash。已有修改先按团队习惯提交或保存，再更新主线。
+
+~~~bash
+git switch main
+git pull --ff-only
+make test
+make check
+~~~
+
+前置条件为下节的工具链与依赖。`make test` 成功时显示 3 个宿主测试通过并生成 `kernel-rv`、`kernel-la`；退出码应为 0。
+
+准备好第 3 节的运行盘、固件和 QEMU 后，再检查实际启动。
+
+~~~bash
+make check-runtime
+make smoke ARCH=riscv64
+make smoke ARCH=loongarch64
+~~~
+
+两次冒烟应分别打印对应架构的 PASS。需要手动进入系统时使用 `make run ARCH=riscv64`，按 `Ctrl+A` 再按 `X` 退出 QEMU。上述命令使用运行锁指定的本机资源，近期公开比赛盘的测试结果见 01。
+
+`tests/results/` 保存串口、返回码和配置，Git 默认忽略该目录。报告中的本机日志链接需要对应日志副本。独立克隆时先准备资源再重跑，测试命令与环境以本页为准。最近新增的专项源码是 `tests/guest/fd_access_mode.c` 和 `tests/guest/tcp_stream_end.c`，可在客态回归时使用。
+
 ## 1. 环境与依赖（首次）
 
 需要 Make、Python 3.12+、Rustup、curl、tar/xz、CMake、Make 和两架构 QEMU（本机 x86_64 Linux）。固定 Rust 工具链：
@@ -27,7 +52,7 @@ make prepare-native
 
 预期退出 0；最后出现 `PASS: verified and prepared vendor` 或 `PASS: vendor already prepared from`。脚本检验 rustc `1.86.0-nightly (6067b3631 2025-01-17)`。若外部设置了 stable 的 `RUSTUP_TOOLCHAIN`，先取消该变量。
 
-首次从固定 Chronix commit 下载 vendor，SHA-256 为 `86e0824c2275927f287747299f723283dad4a67e50742da67b4fd591c60a68ed`。之后编译 `--locked --offline`；下载失败时可用同哈希包：`python3 automation/prepare_baseline.py --archive /实际路径/vendor.tar.xz`。
+首次构建从 `third_party/rust-sources.tar.xz` 校验并展开 Rust 源码。Cargo 使用 `--locked --offline`。历史 Chronix 包也可通过 `python3 automation/prepare_baseline.py --archive /实际路径/vendor.tar.xz` 核验导入。
 
 ## 2. 构建与日常检查
 
@@ -40,13 +65,25 @@ make check
 
 | 单独操作 | 命令 / 产物 |
 |---|---|
-| RV64 release | `make kernel-rv` → 根目录 `kernel-rv`，raw binary |
+| RV64 release | `make kernel-rv` → 根目录 `kernel-rv`，ELF，物理入口 `0x80200000` |
 | LA64 release | `make kernel-la` → 根目录 `kernel-la`，ELF |
 | 干净离线重建 | `python3 automation/verify_clean.py --archive .cache/chronix-vendor.tar.xz` |
 
-上述成功退出码为 0；干净重建输出 `PASS: clean dual-architecture build`。调试 ELF 在 `target/baseline/<target>/release/alphaos-kernel`。默认 `net` 开、autotest/SMP 关；C 库由 third_party/lwext4_rust 的 C 源码构建；两架构 musl GCC 包的版本、来源与哈希固定在 config/native-toolchains.lock.json，缓存位于 .cache/native。首次下载需联网；ALPHAOS_OFFLINE=1 只用已核验缓存。
+上述成功退出码为 0；干净重建输出 `PASS: clean dual-architecture build`。调试 ELF 在 `target/baseline/<target>/release/alphaos-kernel`。默认 `net` 开、autotest/SMP 关；C 库由 third_party/lwext4_rust 的 C 源码构建；两架构 musl GCC 包的版本、来源与哈希固定在 config/native-toolchains.lock.json，缓存位于 .cache/native。比赛镜像优先使用 /opt 中已安装的交叉编译器，检查目标三元组并记录工具指纹。其他环境首次安装锁定编译器需要联网。
 
 干净重建导出当前源码到临时目录，使用空 Cargo 缓存/target 和核验过的 archive；完成后删除临时目录，证据留在本仓库。离线模式仅传入已锁定 vendor/native archives，不带旧 C 库和 target；允许复用 Rust 工具链，不代表容器或逐字节重现。
+
+### 希冀截图对应的本地构建
+
+在 Ubuntu WSL 的工作副本根目录运行以下命令。Docker 需要能从 WSL 访问，且本机已拉取截图中的镜像。下面会在当前目录生成两个 ELF 文件。
+
+```bash
+docker run --rm --network none -v "$PWD:/src" -w /src \
+  -e ALPHAOS_OFFLINE=1 zhouzhouyi/os-contest:20260510 make all
+file kernel-rv kernel-la
+```
+
+挂载工作树时容器可能写入由 root 拥有的构建产物。使用空目录导出可见源码、模拟平台过滤、运行原盘并回放串口的完整操作保存在[本机验收记录](../tests/results/20261125-54-matrix/README.md)。
 
 ## 3. 运行资源（首次）
 
@@ -395,3 +432,28 @@ python3 automation/eval_lua.py --arch riscv64 --cpus 2
 python3 automation/eval_lua.py --arch loongarch64 --cpus 2
 ```
 
+## 5.4 实时调度与 LTP 分片
+
+本机已把运行盘、固件、当前和对照内核、驱动保存在 `%LOCALAPPDATA%\AlphaOS\stage54-replay`，由 Windows Docker Desktop 挂载。PowerShell 的完整命令会创建独立结果目录，重新解压并校验输入。[直接复跑](../tests/results/20261123-stage54-rt-ltp/README.md#本机复现)
+
+在已经准备好运行锁、固件、测试盘与对应 kernel-rv、kernel-la 的 Linux 环境中也可直接调用驱动。以下使用本轮诊断容器的工作目录，若在仓库运行则从仓库根目录执行。
+
+```bash
+cd /work/runner
+export PATH=/opt/qemu-bin-10.0.2/bin:$PATH
+python3 automation/eval_rt.py --arch riscv64 --suite cyclictest --cpus 1
+python3 automation/eval_rt.py --arch loongarch64 --libc glibc --suite cyclictest --cpus 1
+```
+
+`--libc` 默认 musl。每场必须有成功结束标记、对应的 1 或 8 个线程及正采样数；查看 result.json 的 cases，逐线程读取 samples、min_us、avg_us、max_us。metrics 保留已有的线程最大值均值。LoongArch64 历史 musl 盘的四场调度参数查询都会失败，驱动应返回 1。glibc 读取盘中同目录原版程序与动态库。正式时延测量独占宿主，使用固定 QEMU 配置并重复测量。
+
+```bash
+cd /work/ltp
+export PATH=/opt/qemu-bin-10.0.2/bin:$PATH
+python3 automation/ltp_shards.py --arch riscv64 loongarch64 --jobs 2 --shards-per-arch 1 \
+  --cases clock_nanosleep01 futex_wait01 futex_wake01 sched_getparam01 sched_getscheduler01
+```
+
+LTP 可执行文件需在客态 `/{riscv,loongarch}/musl/ltp/testcases/bin` 并配有匹配的加载器。此处运行 LTP 20240524 的具名功能用例。`--jobs` 控制同时运行的 QEMU 进程数，`--shards-per-arch` 控制每架构启动多少台客机，`--cpus-per-vm` 和 `--memory-mib` 控制每台客机的资源。每台客机独立使用 snapshot 写层和串口，架构内按用例名分组，每组的用例依次运行。
+
+每次写 `tests/results/<UTC>-ltp-shards/`。总表记录逐项退出码、LTP 的五个计数、整个批次耗时、宿主 CPU 时间及采样到的 QEMU RSS 之和。全批退出 0 允许带 TCONF 的混合结果，具体跳过数保留在 counts.skipped。缺少汇总、超时和未执行项均使全批退出 1。用例超时会结束对应客机，同一分片后续用例记为 NOT_RUN。时延阈值、吞吐和压力用例单独跑，以免宿主争用影响判定。

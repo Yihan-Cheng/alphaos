@@ -43,10 +43,10 @@ impl File for TmpFile {
         self.inner.exclusive_access()
     }
     fn readable(&self) -> bool {
-        true
+        self.flags().readable()
     }
     fn writable(&self) -> bool {
-        true
+        self.flags().writable()
     }
     async fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, SysError> {
         let inode = self.dentry().unwrap().inode().unwrap();

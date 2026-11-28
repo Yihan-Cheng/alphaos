@@ -78,36 +78,29 @@ pub fn get_filesystem(name: &str) -> &'static Arc<dyn FSType> {
 /// init the file system
 pub fn init() {
     register_all_fs();
-    let sdcard_dev_name;
-    let disk_dev_name;
-    #[cfg(target_arch="riscv64")]
-    {
-        sdcard_dev_name = "sda1";
-        disk_dev_name = "sda0";
-    }
-    #[cfg(target_arch="loongarch64")]
-    {
-        sdcard_dev_name = "sda0";
-        disk_dev_name = "sda1";
-    }
-
-    let disk_device = DEVICE_MANAGER.lock()
-            .find_dev_by_name(disk_dev_name, DeviceMajor::Block)
-            .as_blk()
-            .unwrap();
-
+    let mut disks = DEVICE_MANAGER.lock().find_dev_by_major(DeviceMajor::Block);
+    // Preserve the historical two-drive assignment. With one drive, mount it as root.
+    #[cfg(target_arch = "riscv64")]
+    let root_name = "sda0";
+    #[cfg(target_arch = "loongarch64")]
+    let root_name = "sda1";
+    let root_idx = if disks.len() == 1 {
+        0
+    } else {
+        disks.iter().position(|d| d.meta().name == root_name).expect("root disk missing")
+    };
+    let disk_device = disks.remove(root_idx).as_blk().expect("root device must be a disk");
     #[cfg(not(feature = "vf2"))]
-    let sdcard_device = DEVICE_MANAGER.lock()
-            .find_dev_by_name(sdcard_dev_name, DeviceMajor::Block)
-            .as_blk()
-            .unwrap();
+    let sdcard_device = disks.into_iter()
+        .find(|d| d.meta().name == if root_name == "sda0" { "sda1" } else { "sda0" })
+        .and_then(|d| d.as_blk());
 
     // create the ext4 file system using the block device
     let diskfs = get_filesystem(DISK_FS_NAME);
     let diskfs_root = diskfs.mount("/", None, MountFlags::empty(), Some(disk_device)).unwrap();
 
     #[cfg(not(feature = "vf2"))]
-    {
+    if let Some(sdcard_device) = sdcard_device {
         let sdcard = get_filesystem(SDCARD_NAME);
         let sdcard_root = sdcard.mount("sdcard", Some(diskfs_root.clone()), MountFlags::empty(), Some(sdcard_device)).unwrap();
         diskfs_root.add_child(sdcard_root.clone());
@@ -256,13 +249,7 @@ impl OpenFlags {
     /// Do not check validity for simplicity
     /// Return (readable, writable)
     pub fn read_write(&self) -> (bool, bool) {
-        if self.is_empty() {
-            (true, false)
-        } else if self.contains(Self::O_WRONLY) {
-            (false, true)
-        } else {
-            (true, true)
-        }
+        (self.readable(), self.writable())
     }
 }
 

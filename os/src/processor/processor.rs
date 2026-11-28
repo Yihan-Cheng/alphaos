@@ -2,12 +2,10 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicU64, AtomicUsize};
 use crate::sync::mutex::SpinNoIrqLock;
-use crate::task::task::{get_cpu_mask, new_shared, turn_cpu_mask_to_id, Shared, TaskControlBlock, TaskStatus};
+use crate::task::task::{new_shared, Shared, TaskControlBlock, TaskStatus};
 use crate::sync::UPSafeCell;
 use crate::processor::context::EnvContext;
-use alloc::collections::vec_deque::VecDeque;
 use alloc::sync::Arc;
-use async_task::Runnable;
 use hal::instruction::{Instruction, InstructionHal};
 use hal::pagetable::PageTableHal;
 use hal::println;
@@ -17,18 +15,20 @@ use lazy_static::*;
 use log::*;
 use crate::mm::{self, KVMSPACE};
 use hal::board::MAX_PROCESSORS;
-/// A CPU becomes schedulable only after its queue and load tracker are initialized.
+/// Publish a CPU after its local scheduler state is initialized.
 #[cfg(feature = "smp")]
 static ONLINE_PROCESSORS: AtomicUsize = AtomicUsize::new(0);
 #[cfg(feature = "smp")]
 pub fn online_processor_mask() -> usize {
     ONLINE_PROCESSORS.load(core::sync::atomic::Ordering::Acquire)
 }
+#[cfg(not(feature = "smp"))]
+pub fn online_processor_mask() -> usize {
+    1 << Instruction::get_tp()
+}
 pub static mut PROCESSORS: [Processor; MAX_PROCESSORS] = [const { Processor::new() }; MAX_PROCESSORS]; 
 #[cfg(feature = "smp")]
 use super::schedule::TaskLoadTracker;
-#[cfg(feature = "smp")]
-pub type TaskQueue = VecDeque<Runnable>;
 ///Processor management structure
 pub struct Processor {
     id: usize,
@@ -36,17 +36,11 @@ pub struct Processor {
     current: Option<Arc<TaskControlBlock>>,
     env: EnvContext,
     #[cfg(feature = "smp")]
-    /// each processor has its own task queue
-    pub task_queue: Option<Shared<TaskQueue>>,
-    #[cfg(feature = "smp")]
     /// counter to decide whether to schedule
     pub counter: AtomicUsize,
     #[cfg(feature = "smp")]
     /// sche_entity for rq
     pub sche_entity: Option<Shared<TaskLoadTracker>>,
-    #[cfg(feature = "smp")]
-    /// mark whether there is a task need to be migrate
-    pub need_migrate: AtomicUsize,
     /// the cpu timeline
     pub timeline: AtomicU64
 }
@@ -82,14 +76,10 @@ impl Processor {
             current: None,
             env: EnvContext::new(),
             #[cfg(feature = "smp")]
-            task_queue: None,
-            #[cfg(feature = "smp")]
             counter: AtomicUsize::new(0),
             #[cfg(feature = "smp")]
             sche_entity: None,
             timeline: AtomicU64::new(0),
-            #[cfg(feature = "smp")]
-            need_migrate: AtomicUsize::new(0),
         }
     }
     /// Get the id of the current processor
@@ -124,41 +114,12 @@ impl Processor {
         self.env().change_env(env);
     }
     #[cfg(feature = "smp")]
-    /// set task_queue when first initiated
-    pub fn set_task_queue(&mut self) {
-        self.task_queue = Some(new_shared(VecDeque::new()));
-    }
-    #[cfg(feature = "smp")]
-    generate_unwrap_with_methods!(
-        //task_queue: TaskQueue
-        sche_entity: TaskLoadTracker,
-        task_queue: TaskQueue
-    );
-    /// get the num of processor task
-    #[cfg(feature = "smp")]
-    pub fn task_nums(&self) -> AtomicUsize {
-        AtomicUsize::new(self.unwrap_with_task_queue(|q| q.len()))
-    }
+    generate_unwrap_with_methods!(sche_entity: TaskLoadTracker);
     #[cfg(feature = "smp")]
     /// initialize sche entity for rq
     pub fn initial_sche_entity(&mut self){
         self.sche_entity = Some(new_shared(TaskLoadTracker::new()));
     }
-    #[cfg(feature = "smp")]
-    /// get migrate id
-    pub fn migrate_id(&self) -> usize {
-        self.need_migrate.load(core::sync::atomic::Ordering::SeqCst)
-    }
-    #[cfg(feature = "smp")]
-    /// get need_migrate flag
-    pub fn need_migrate_check(&self) -> bool {
-        self.need_migrate.load(core::sync::atomic::Ordering::SeqCst) != self.id()
-    }
-    #[cfg(feature = "smp")]
-    /// set need_migrate flag to true
-    pub fn set_need_migrate(&mut self, need_migrate: usize) {
-        self.need_migrate.store(need_migrate, core::sync::atomic::Ordering::SeqCst);
-    } 
     /// get current cpu timeline 
     pub fn get_current_timeline(&self) -> u64 {
         self.timeline.load(core::sync::atomic::Ordering::SeqCst)
@@ -207,11 +168,6 @@ pub fn switch_to_current_task(processor: &mut Processor, task: &mut Arc<TaskCont
     unsafe{ Instruction::disable_interrupt();}
     unsafe {env.auto_sum();}
     //info!("already in switch");
-    #[cfg(feature = "smp")]
-    if task.cpu_allowed() != 15 && task.cpu_allowed() != get_cpu_mask(processor.id()) {
-        warn!("[switch_to_current_task], set need migrate");
-        processor.set_need_migrate(turn_cpu_mask_to_id(task.cpu_allowed()));
-    }
     processor.set_current(Arc::clone(task));
     #[cfg(feature = "smp")]
     task.set_processor_id(processor.id());
@@ -265,11 +221,7 @@ pub fn set_processor(id:usize) {
     let processor = get_processor(id);
     processor.set_id(id);
     #[cfg(feature = "smp")]
-    processor.set_task_queue();
-    #[cfg(feature = "smp")]
     processor.initial_sche_entity();
-    #[cfg(feature = "smp")]
-    processor.set_need_migrate(id);
     #[cfg(feature = "smp")]
     ONLINE_PROCESSORS.fetch_or(1 << id, core::sync::atomic::Ordering::Release);
     processor as *const _ as usize;

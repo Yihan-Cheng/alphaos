@@ -115,6 +115,24 @@ impl FdTable {
             return Err(SysError::EBADF);
         }
     }
+    /// Resolve a descriptor for reading before touching user buffers or file state.
+    pub fn get_readable_file(&self, fd: usize) -> Result<Arc<dyn File>, SysError> {
+        let file = self.get_file(fd)?;
+        if file.flags().contains(OpenFlags::O_PATH) || !file.readable() {
+            return Err(SysError::EBADF);
+        }
+        Ok(file)
+    }
+
+    /// Resolve a descriptor for writing before touching user buffers or file state.
+    pub fn get_writable_file(&self, fd: usize) -> Result<Arc<dyn File>, SysError> {
+        let file = self.get_file(fd)?;
+        if file.flags().contains(OpenFlags::O_PATH) || !file.writable() {
+            return Err(SysError::EBADF);
+        }
+        Ok(file)
+    }
+
     /// put the file into given fd slot
     pub fn put_file(&mut self, fd: usize, fd_info: FdInfo) -> Result<(), SysError> {
         if fd >= self.fd_table.len() {
@@ -162,8 +180,13 @@ impl FdTable {
     /// new fd will use the given flags
     pub fn dup3(&mut self, old_fd: usize, new_fd: usize, flags: FdFlags) -> Result<usize, SysError> {
         let file = self.get_file(old_fd)?;
+        if new_fd >= self.rlimit.rlim_cur {
+            return Err(SysError::EBADF);
+        }
         if self.fd_table.len() <= new_fd {
-            self.fd_table.resize(new_fd.checked_add(1).ok_or(SysError::EMFILE)?, None);
+            let new_len = new_fd + 1;
+            self.fd_table.try_reserve(new_len - self.fd_table.len()).map_err(|_| SysError::ENOMEM)?;
+            self.fd_table.resize(new_len, None);
         }
         self.fd_table[new_fd] = Some(FdInfo {file, flags});
         Ok(new_fd)

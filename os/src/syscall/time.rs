@@ -313,8 +313,9 @@ pub async fn sys_clock_nanosleep(
 }
 
 async fn sleep_with_remaining(expire: Duration, rem_ptr: usize) -> SysResult {
-    let task = current_task().unwrap();
-    let remaining = suspend_clock_sleep(task, expire).await;
+    // The future may resume on another CPU after its old current slot is cleared.
+    let task = current_task().unwrap().clone();
+    let remaining = suspend_clock_sleep(&task, expire).await;
     if remaining.is_zero() {
         return Ok(0);
     }

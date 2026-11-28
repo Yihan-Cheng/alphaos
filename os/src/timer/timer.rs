@@ -121,57 +121,63 @@ pub struct TimerManager {
     /// lock to ensure thread-safe access. The timers are wrapped in
     /// `Reverse` to maintain a min-heap.
     timers: SpinNoIrqLock<BinaryHeap<Reverse<Timer>>>,
+    // Idle CPUs already read monotonic time. This hint avoids taking the heap
+    // lock until a deadline is due; check() still compares the exact Duration.
+    earliest_us: AtomicU64,
 }
 
 impl TimerManager {
     fn new() -> Self {
         Self {
             timers: SpinNoIrqLock::new(BinaryHeap::new()),
+            earliest_us: AtomicU64::new(u64::MAX),
         }
     }
     /// Return the earliest pending timer expiration time, if any.
     pub fn next_expire(&self) -> Option<Duration> {
         self.timers.lock().peek().map(|t| t.0.expire)
     }
-    /// add a timer for Manager
+    fn update_earliest(&self, timers: &BinaryHeap<Reverse<Timer>>) {
+        let micros = timers.peek().map_or(u64::MAX, |head| {
+            u64::try_from(head.0.expire.as_micros()).unwrap_or(u64::MAX)
+        });
+        self.earliest_us.store(micros, Ordering::Release);
+    }
+
+    fn insert(&self, timer: Timer) -> bool {
+        let mut timers = self.timers.lock();
+        let first = timers.peek().map_or(true, |head| timer.expire < head.0.expire);
+        timers.push(Reverse(timer));
+        if first {
+            self.update_earliest(&timers);
+        }
+        first
+    }
+
     pub fn add_timer(&self, timer: Timer) {
-        log::debug!("add new timer, next expiration {:?}", timer.expire);
-        let new_expire = timer.expire;
-        let is_earliest = {
-            let mut timers = self.timers.lock();
-            let earlier = timers.peek().map_or(true, |top| new_expire < top.0.expire);
-            timers.push(Reverse(timer));
-            earlier
-        };
-        if is_earliest {
+        if self.insert(timer) {
             super::set_next_trigger();
         }
     }
-    /// check for the manager
+
+    pub fn check_idle(&self, now_us: u64) {
+        if now_us >= self.earliest_us.load(Ordering::Acquire) {
+            self.check();
+        }
+    }
+
     pub fn check(&self) {
         loop {
             let mut timers = self.timers.lock();
-            if let Some(timer) = timers.peek() {
-                let current_time = get_current_time_duration();
-                if current_time >= timer.0.expire {
-                    log::trace!("timers len {}", timers.len());
-
-                    // info!(
-                    //     "[Timer Manager] there is a timer expired, current:{:?}, expire:{:?}",
-                    //     current_time,
-                    //     timer.0.expire
-                    // );
-
-                    let timer = timers.pop().unwrap().0;
-                    drop(timers);
-                    if let Some(new_timer) = timer.callback() {
-                        self.timers.lock().push(Reverse(new_timer));
-                    }
-                } else {
-                    break;
-                }
-            } else {
-                break;
+            let Some(head) = timers.peek() else { return };
+            if get_current_time_duration() < head.0.expire {
+                return;
+            }
+            let timer = timers.pop().unwrap().0;
+            self.update_earliest(&timers);
+            drop(timers);
+            if let Some(next) = timer.callback() {
+                self.add_timer(next);
             }
         }
     }

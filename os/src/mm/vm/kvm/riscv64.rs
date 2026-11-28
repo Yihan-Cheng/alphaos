@@ -122,7 +122,7 @@ impl KernVmSpaceHal for KernVmSpace {
         );
 
         ret.push_area(KernVmArea::new(
-                (ekernel as usize).into()..(Constant::MEMORY_END + Constant::KERNEL_ADDR_SPACE.start).into(), 
+                (ekernel as usize).into()..(hal::board::ram_end() + Constant::KERNEL_ADDR_SPACE.start).into(),
                 KernVmAreaType::PhysMem, 
                 MapPerm::R | MapPerm::W,
             ),

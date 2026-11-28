@@ -10,8 +10,7 @@ use crate::{mm::UserPtrRaw, syscall::process, task::{current_task, manager::{PRO
 /// If pid is zero, then the calling process is used. 
 /// The argument cpusetsize is the length (in bytes) of the data pointed to by mask. 
 /// Normally this argument would be specified as sizeof(cpu_set_t).
-/// (TODO) If the process specified by pid is not currently running on one of the CPUs specified in mask, 
-/// then that process is migrated to one of the CPUs specified in mask.
+/// A running thread observes an affinity change before its next return to userspace.
 pub fn sys_sched_setaffinity(pid: usize, cpusetsize: usize, mask_ptr: usize) -> SysResult {
     log::info!("sys_sched_setaffinity: pid {pid} cpusetsize {cpusetsize} mask {:#x}", mask_ptr);
     let cur_task = current_task().unwrap().clone();
@@ -27,16 +26,11 @@ pub fn sys_sched_setaffinity(pid: usize, cpusetsize: usize, mask_ptr: usize) -> 
             return Err(SysError::ESRCH)
         }
     };
-    if !task.is_leader() {
-        // hack the cyclictest
-        // return Err(SysError::ESRCH);
-    }
-    // todo: handle when pid is 0 , which means calling processor is used but now we have opened all the processors
     let mask_ptr = UserPtrRaw::new(mask_ptr as *const CpuMask)
         .ensure_read(&mut cur_task.get_vm_space().lock())
         .ok_or(SysError::EFAULT)?;
     let mask = *mask_ptr.to_ref();
-    let task_cpu_mask = mask.bits() & CpuMask::CPU_ALL.bits();
+    let task_cpu_mask = mask.bits() & crate::processor::processor::online_processor_mask();
     if task_cpu_mask == 0 {
         return Err(SysError::EINVAL);
     }
@@ -73,70 +67,57 @@ pub fn sys_sched_getaffinity(pid: usize, cpusetusize: usize, mask_ptr: usize) ->
             return Err(SysError::ESRCH)
         }
     };
-    if !task.is_leader() {
-        log::warn!("get task {pid} not leader");
-        return Err(SysError::ESRCH);
-    }
-    let cpu_mask = CpuMask::from_bits_truncate(task.cpu_allowed());
+    let cpu_mask = CpuMask::from_bits_truncate(task.cpu_allowed() & crate::processor::processor::online_processor_mask());
     log::debug!("cpu mask {:?}", cpu_mask);
     *mask = cpu_mask;
     Ok(size_of::<CpuMask>() as isize)
 }
-///
-/// Set scheduling policy and parameters for a task (supports SCHED_OTHER/FIFO/RR)
-pub fn sys_sched_setscheduler(pid: usize, policy: i32, param_ptr: usize) -> SysResult {
-    let cur = current_task().unwrap();
-    let target = if pid == 0 {
-        cur.clone()
-    } else {
-        TASK_MANAGER.get_task(pid).ok_or(SysError::ESRCH)?
-    };
-    let sched_priority = if param_ptr != 0 {
-        let p = UserPtrRaw::new(param_ptr as *const i32)
-            .ensure_read(&mut cur.get_vm_space().lock())
-            .ok_or(SysError::EFAULT)?;
-        *p.to_ref()
-    } else {
-        0
-    };
-    let base_policy = policy & 0xff;
-    target.set_sched_policy(base_policy);
-    target.set_rt_priority(sched_priority);
-    log::debug!(
-        "[sys_sched_setscheduler] pid={} policy={} rt_prio={}",
-        target.tid(),
-        base_policy,
-        sched_priority
-    );
-    Ok(0)
-}
-
-/// Get scheduling policy for a task
-pub fn sys_sched_getscheduler(pid: usize) -> SysResult {
-    let cur = current_task().unwrap();
-    let target = if pid == 0 {
-        cur.clone()
-    } else {
-        TASK_MANAGER.get_task(pid).ok_or(SysError::ESRCH)?
-    };
-    Ok(target.sched_policy() as isize)
-}
-
-/// Get scheduling parameters for a task
-pub fn sys_sched_getparam(pid: usize, param_ptr: usize) -> SysResult {
-    let cur = current_task().unwrap();
-    let target = if pid == 0 {
-        cur.clone()
-    } else {
-        TASK_MANAGER.get_task(pid).ok_or(SysError::ESRCH)?
-    };
-    if param_ptr != 0 {
-        let p = UserPtrRaw::new(param_ptr as *mut i32)
-            .ensure_write(&mut cur.get_vm_space().lock())
-            .ok_or(SysError::EFAULT)?;
-        p.write(target.rt_priority());
+fn scheduler_target(tid: i32) -> Result<alloc::sync::Arc<crate::task::task::TaskControlBlock>, SysError> {
+    match tid {
+        0 => Ok(current_task().unwrap().clone()),
+        1.. => TASK_MANAGER.get_task(tid as usize).ok_or(SysError::ESRCH),
+        _ => Err(SysError::EINVAL),
     }
+}
+
+/// Set policy and priority together, or retain the current policy for sched_setparam.
+pub fn sys_sched_setscheduler(tid: i32, policy: Option<i32>, param_ptr: usize) -> SysResult {
+    if param_ptr == 0 {
+        return Err(SysError::EINVAL);
+    }
+    let target = scheduler_target(tid)?;
+    let cur = current_task().unwrap();
+    let p = UserPtrRaw::new(param_ptr as *const i32)
+        .ensure_read(&mut cur.get_vm_space().lock())
+        .ok_or(SysError::EFAULT)?;
+    target.set_scheduling(policy, *p.to_ref())?;
     Ok(0)
+}
+
+pub fn sys_sched_getscheduler(tid: i32) -> SysResult {
+    Ok(scheduler_target(tid)?.sched_policy() as isize)
+}
+
+pub fn sys_sched_getparam(tid: i32, param_ptr: usize) -> SysResult {
+    if param_ptr == 0 {
+        return Err(SysError::EINVAL);
+    }
+    let target = scheduler_target(tid)?;
+    let cur = current_task().unwrap();
+    let p = UserPtrRaw::new(param_ptr as *mut i32)
+        .ensure_write(&mut cur.get_vm_space().lock())
+        .ok_or(SysError::EFAULT)?;
+    p.write(target.rt_priority());
+    Ok(0)
+}
+
+pub fn sys_sched_priority_limit(policy: i32, maximum: bool) -> SysResult {
+    use crate::task::task::{SCHED_FIFO, SCHED_OTHER, SCHED_RR};
+    match policy {
+        SCHED_OTHER => Ok(0),
+        SCHED_FIFO | SCHED_RR => Ok(if maximum { 99 } else { 1 }),
+        _ => Err(SysError::EINVAL),
+    }
 }
 
 const PRIO_PROCESS: usize = 0;
@@ -229,14 +210,16 @@ pub fn sys_get_priority(which: usize, who: usize) -> SysResult {
 }
 
 pub fn sys_getcpu(cpu_ptr: usize, node_ptr: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
-    let cpu_ptr = UserPtrRaw::new(cpu_ptr as *mut u32)
-        .ensure_write(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?;
-    cpu_ptr.write(0);
-    let node_ptr = UserPtrRaw::new(node_ptr as *mut u32)
-        .ensure_write(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?;
-    node_ptr.write(0);
+    let task = current_task().unwrap();
+    let mut vm = task.get_vm_space().lock();
+    if cpu_ptr != 0 {
+        UserPtrRaw::new(cpu_ptr as *mut u32)
+            .ensure_write(&mut vm).ok_or(SysError::EFAULT)?
+            .write(crate::processor::processor::current_processor_id() as u32);
+    }
+    if node_ptr != 0 {
+        UserPtrRaw::new(node_ptr as *mut u32)
+            .ensure_write(&mut vm).ok_or(SysError::EFAULT)?.write(0);
+    }
     Ok(0)
 }

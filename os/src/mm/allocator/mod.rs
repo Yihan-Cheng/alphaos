@@ -3,7 +3,7 @@ mod heap_allocator;
 mod slab_allocator;
 
 #[allow(unused)]
-pub use frame_allocator::{FrameAllocator, init_frame_allocator, frames_alloc, frames_alloc_clean, frames_dealloc};
+pub use frame_allocator::{frame_counts, FrameAllocator, init_frame_allocator, frames_alloc, frames_alloc_clean, frames_dealloc};
 #[allow(unused)]
 pub use heap_allocator::{handle_alloc_error, init_heap, HeapAllocator};
 #[allow(unused)]

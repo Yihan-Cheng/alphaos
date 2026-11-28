@@ -1,39 +1,28 @@
 # AlphaOS
 
-基于固定 Chronix 版本的 Rust 内核，目标 RISC-V64 / LoongArch64。
+基于固定 Chronix 版本的 Rust 内核，支持 RISC-V64 与 LoongArch64。
 
-**当前：评测环境（Docker 镜像 `zhouzhouyi/os-contest:20260510`、QEMU 10.0.2）与 12 组官方测试套件已在工作区完全就绪。工程核心目标锁定为区域赛取得高分，全速开启 11/11—11/30 冲刺冲锋日程表，争取在 12 月之前（11/30 前）交付可参赛高分作品。工作流全面嵌入过程性测试与指标优化闭环。**
+5.4 本次合入 `main`，包含比赛盘自动启动、调度与网络修复、文件访问模式检查。最近实测代码为 `95de0e8`，完整 LTP 和希冀平台验收仍在推进。
 
-新对话接手请从 [前三阶段总结与第四阶段交接](docs/stage-records/README.md#第四阶段新对话交接) 开始；其中包含已确认决定、证据边界、工作要求和可直接使用的接手说明。
+## 队友从这里开始
 
-## 日常入口
-
-1. [00 · 傻瓜文档：开发过程说明](docs/00-傻瓜文档.md)：先看整体位置、为什么走到当前步骤、实际证据和下一判断点；伴随开发持续更新。
-2. [01 · 当前进度与下一步](docs/01-progress-and-plan.md#当前进度与下一步)：做到哪里、你现在需要做什么、下一步是什么。
-3. [04 · 技术决策](docs/04-technical-decisions.md)：每项列出决策名、待定事项、备选与最终决定。D03-01 受控 B、D03-03 O2 已确认；**R05 后端会话固定＋延迟回收**也已确认；先检查原型后定完整交付日期也已确认；**恢复方案1与十项原型合同已确认，见04原后端卡补充**。
-
-看板数据入口：[status.json](docs/dashboard/status.json)。工程运行 `make dashboard` 生成，看板仅展示；当前约40%为工程粗估，严格验收率尚未计算。11/20只保留为原计划日期，非当前交付承诺。维护/发布规则见AGENTS及[02](docs/02-build-and-test.md)。
-
-## 其他资料按需查阅
-
-| 需要时再看 | 入口 |
+| 需要了解什么 | 入口 |
 |---|---|
-| 编译、运行、测试 | [02 · 操作指南](docs/02-build-and-test.md) |
-| 源码分析、候选结构图、参考依据 | [03 · 技术资料](docs/03-architecture-and-research.md) |
-| 报名、正式平台、提交要求 | [05 · 比赛与提交](docs/05-contest-and-submission.md) |
-| 回看阶段成果与复现 | [阶段记录](docs/stage-records/README.md) |
-| 来源/许可、旧资料 | [THIRD_PARTY](THIRD_PARTY.md) · [归档](docs/archive/README.md) |
+| 项目做到哪里、这版改了什么 | [00 · 傻瓜文档](docs/00-傻瓜文档.md) |
+| 最新通过数、剩余问题、接手任务 | [01 · 进度与计划](docs/01-progress-and-plan.md#当前进度与下一步) |
+| 更新代码、编译和 QEMU 试机 | [02 · 队友接手检查](docs/02-build-and-test.md#队友接手检查) |
+| 内核结构与既有设计决定 | [03 · 架构资料](docs/03-architecture-and-research.md) · [04 · 技术决策](docs/04-technical-decisions.md) |
+| 希冀平台及提交要求 | [05 · 比赛与提交](docs/05-contest-and-submission.md) |
 
-## 执行区域
+在已经按 02 准备好工具链的 Linux / WSL 中，从仓库根目录运行。
 
-Linux / WSL Bash；已按 02 准备工具链、依赖和运行资源后：
-
-```bash
-cd /home/yihan/workspace/kernel-contest/ours/alphaos
-make accept-boot
+~~~bash
+make test
 make check
-```
+~~~
 
-成功预期均退出 0：双架构各连续 3 次启动验收通过、项目结构检查 PASS。首次配置和完整命令见 02；其他克隆替换工作目录。
+`make test` 执行 3 个宿主算法测试并编译两个内核，`make check` 校验项目结构与看板。QEMU 冒烟需要额外准备测试盘和固件，完整步骤在 02。程序与平台得分按 01 中的版本和测试范围查看。
 
-源码：`os/` 内核、`hal/` 双架构适配、`utils/` 工具、`user/` 用户程序、`automation/` 构建与验证。第三方归属保留；正式评测尚未接入。
+源码目录为 `os/` 内核、`hal/` 架构适配、`user/` 用户程序、`automation/` 构建与验证、`tests/guest/` 客态回归。
+
+历史资料见 [阶段记录](docs/stage-records/README.md)，来源与许可见 [THIRD_PARTY](THIRD_PARTY.md)，协作规则见 [AGENTS](AGENTS.md)。原始日志与镜像保存在各开发机，Git 仅维护代码、文档和结构化索引。

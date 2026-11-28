@@ -17,7 +17,7 @@ use crate::devices::buffer_cache::BufferCache;
 use crate::devices::pci::{PciDeviceClass, PciDeviceDescriptor};
 use crate::devices::{BlockDevice, DevId, Device, DeviceMajor, DeviceMeta};
 use crate::drivers::dma::VirtioHal;
-use crate::sync::UPSafeCell;
+use crate::sync::mutex::SpinLock;
 use virtio_drivers::device::blk::VirtIOBlk;
 use virtio_drivers::transport::pci::PciTransport;
 use virtio_drivers::transport::{DeviceType, Transport};
@@ -27,7 +27,7 @@ use super::BLK_ID;
 
 pub struct VirtIOPCIBlock {
     meta: DeviceMeta,
-    blk: UPSafeCell<VirtIOBlk<VirtioHal, PciTransport>>,
+    blk: SpinLock<VirtIOBlk<VirtioHal, PciTransport>>,
     buffer_cache: Arc<BufferCache>
 }
 
@@ -35,7 +35,7 @@ impl BlockDevice for VirtIOPCIBlock {
 
     fn size(&self) -> u64 {
         self.blk
-            .exclusive_access()
+            .lock()
             .capacity() * (BLOCK_SIZE as u64)
     }
 
@@ -49,18 +49,18 @@ impl BlockDevice for VirtIOPCIBlock {
     }
     
     fn flush(&self) -> Result<(), crate::syscall::SysError> {
-        self.blk.exclusive_access().flush().map_err(|_| crate::syscall::SysError::EIO)
+        self.blk.lock().flush().map_err(|_| crate::syscall::SysError::EIO)
     }
 
     fn direct_read_block(&self, block_id: usize, buf: &mut [u8]) {
         self.blk
-            .exclusive_access()
+            .lock()
             .read_blocks(block_id, buf)
             .expect("Error when reading VirtIOBlk");
     }
     fn direct_write_block(&self, block_id: usize, buf: &[u8]) {
         self.blk
-            .exclusive_access()
+            .lock()
             .write_blocks(block_id, buf)
             .expect("Error when writing VirtIOBlk");
     }
@@ -89,7 +89,7 @@ impl VirtIOPCIBlock {
     /// start: PCI memory space start addr
     /// size: PCI memory space size
     pub fn new(pci_dev: PciDeviceDescriptor) -> Self {
-        let blk = UPSafeCell::new(
+        let blk = SpinLock::new(
             VirtIOBlk::<VirtioHal, PciTransport>::new(pci_dev.transport.unwrap()).expect("failed to create blk driver"),
         );
         let id = BLK_ID.fetch_add(1, Ordering::AcqRel);

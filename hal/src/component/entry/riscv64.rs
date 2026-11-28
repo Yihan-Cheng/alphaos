@@ -8,7 +8,13 @@ pub struct BootPageTable([u64; Constant::PTES_PER_PAGE]);
 
 pub static mut BOOT_PAGE_TABLE: BootPageTable = {
     let mut arr: [u64; Constant::PTES_PER_PAGE] = [0; Constant::PTES_PER_PAGE];
-    arr[2] = (0x80000 << 10) | 0xcf;
+    let mut slot = 2;
+    while slot < crate::board::BOOT_RAM_LIMIT >> 30 {
+        let leaf = ((slot as u64) << 28) | 0xcf;
+        arr[slot] = leaf;
+        arr[256 + slot] = leaf;
+        slot += 1;
+    }
     arr[256] = (0x00000 << 10) | 0xcf;
     arr[258] = (0x80000 << 10) | 0xcf;
     BootPageTable(arr)
@@ -65,10 +71,11 @@ unsafe extern "C" fn _start(id: usize) -> ! {
     )
 }
 
-pub(crate) fn rust_main(id: usize) {
+pub(crate) fn rust_main(id: usize, dtb: usize) {
     Instruction::set_tp(id);
     if RUNNING_PROCESSOR.fetch_add(1, Ordering::AcqRel) == 0 {
         super::clear_bss();
+        crate::board::discover_ram(dtb);
         crate::console::init();
         print_info();
         let _ = unsafe { super::_main_for_arch(id, true) };

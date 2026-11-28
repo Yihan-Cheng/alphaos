@@ -81,10 +81,10 @@ impl Sock {
         }
     }
     /// set socket non-blocking, 
-    pub fn set_nonblocking(&self){
+    pub fn set_nonblocking(&self, enabled: bool) {
         match self {
-            Sock::TCP(tcp) => tcp.set_nonblocking(),
-            Sock::UDP(udp) => udp.set_nonblocking(),
+            Sock::TCP(tcp) => tcp.set_nonblock(enabled),
+            Sock::UDP(udp) => udp.set_nonblocking(enabled),
             _ => {},
         }
     }
@@ -239,7 +239,7 @@ impl Socket {
             _ => Sock::TCP(TcpSocket::new_v4_without_handle()),
         };
         let fd_flags = if non_block {
-            sk.set_nonblocking();
+            sk.set_nonblocking(true);
             OpenFlags::O_RDWR | OpenFlags::O_NONBLOCK
         }else {
             OpenFlags::O_RDWR
@@ -362,6 +362,12 @@ impl File for Socket {
     #[doc = " If writable"]
     fn writable(&self) -> bool {
         true
+    }
+
+    fn set_flags(&self, flags: OpenFlags) {
+        let mut current = self.file_inner.flags.lock();
+        self.sk.set_nonblocking(flags.contains(OpenFlags::O_NONBLOCK));
+        *current = flags;
     }
 
     #[doc ="Read file to `UserBuffer`"]

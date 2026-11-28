@@ -1,4 +1,4 @@
-use core::{ops::Range, ptr::{null_mut, slice_from_raw_parts}};
+use core::{ops::Range, ptr::slice_from_raw_parts};
 
 use alloc::{sync::Arc, vec::Vec};
 use hal::{addr::{VirtAddr, VirtAddrHal, VirtPageNum, VirtPageNumHal}, constant::{Constant, ConstantsHal}, instruction::{Instruction, InstructionHal}, pagetable::MapPerm, println};
@@ -42,7 +42,8 @@ impl Reader for FileReader {
     }
 
     fn read(&self, offset: usize, len: usize) -> &[u8] {
-        if offset + len <= self.len {
+        if len == 0 { return &[]; }
+        if offset <= self.len && len <= self.len - offset {
             let start = (self.va + offset).floor();
             let end = (self.va + offset + len).ceil();
             let mapped = self.mapped.exclusive_access();
@@ -56,9 +57,7 @@ impl Reader for FileReader {
                 &*slice_from_raw_parts((self.va.0 + offset) as *const u8, len)
             }
         }
-        return unsafe {
-            &*slice_from_raw_parts(null_mut(), 0)
-        };
+        &[]
     }
 }
 

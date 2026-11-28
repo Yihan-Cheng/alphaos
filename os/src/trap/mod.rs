@@ -133,7 +133,11 @@ pub async fn user_trap_handler() -> bool {
             #[cfg(feature = "smp")]
             crate::processor::processor::current_processor().update_load_avg();
             set_next_trigger();
-            yield_now().await;
+            // FIFO threads run until they block, yield, or a higher-priority thread preempts them.
+            // The latter is checked at the common userspace return point.
+            if !current_task().unwrap().is_fifo() {
+                yield_now().await;
+            }
         }
         TrapType::ExternalInterrupt => {
             // println!("ExternalInterrupt");
@@ -228,6 +232,7 @@ fn kernel_trap_handler() {
             // println!("interrupt: supervisor timer");
             IRQ_COUNTER.lock().add_timer_irq_cnt();
             crate::timer::timer::TIMER_MANAGER.check();
+            crate::executor::defer_kernel_tick();
             set_next_trigger();
         }
         TrapType::ExternalInterrupt => {

@@ -55,26 +55,47 @@ pub const INITPROC_PID: usize = 1;
 lazy_static! {
     ///Globle process that init user shell
     pub static ref INITPROC: Arc<TaskControlBlock> = {
-        //info!("trying to open initproc");
-        
-        #[cfg(all(target_arch = "riscv64", feature = "autotest"))]
-        let file = open_file("/sdcard/riscv/autotest", OpenFlags::O_WRONLY).unwrap();
+        #[cfg(target_arch = "riscv64")]
+        const ARCH_DIR: &str = "/sdcard/riscv/";
+        #[cfg(target_arch = "loongarch64")]
+        const ARCH_DIR: &str = "/sdcard/loongarch/";
 
-        #[cfg(all(target_arch = "riscv64", not(feature = "autotest")))]
-        let file = open_file("/sdcard/riscv/initproc", OpenFlags::O_WRONLY).unwrap();
+        #[cfg(feature = "autotest")]
+        let paths = [alloc::format!("{ARCH_DIR}autotest")];
+        #[cfg(not(feature = "autotest"))]
+        let paths = [alloc::format!("{ARCH_DIR}initproc"), "/sbin/init".into(), "/init".into()];
+        for path in paths {
+            if let Some(file) = open_file(&path, OpenFlags::empty()) {
+                if let Ok(reader) = FileReader::new(file.clone()) {
+                    if let Ok(elf) = xmas_elf::ElfFile::new(&reader) {
+                        match TaskControlBlock::new(&elf, Some(file), &path) {
+                            Ok(init) => {
+                                info!("Starting PID 1 from {path}");
+                                return init;
+                            }
+                            Err(err) => warn!("Cannot load init {path}: {err:?}"),
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(all(embedded_contest_init, not(feature = "autotest")))]
+        if ["/musl/busybox", "/busybox", "/bin/busybox", "/glibc/busybox"]
+            .iter().any(|path| open_file(path, OpenFlags::empty()).is_some())
+        {
+            // The ELF parser reads aligned ELF64 headers from the byte slice.
+            #[repr(align(8))]
+            struct AlignedElf<const N: usize>([u8; N]);
+            const SIZE: usize = include_bytes!(env!("ALPHAOS_CONTEST_INIT")).len();
+            static INIT: AlignedElf<SIZE> =
+                AlignedElf(*include_bytes!(env!("ALPHAOS_CONTEST_INIT")));
+            let bytes: &[u8] = &INIT.0;
+            let elf = xmas_elf::ElfFile::new(bytes).expect("invalid embedded contest init");
+            info!("Starting PID 1 from embedded contest init");
+            return TaskControlBlock::new(&elf, None, "/init").expect("cannot load embedded contest init");
+        }
 
-        #[cfg(all(target_arch = "loongarch64", feature = "autotest"))]
-        let file = open_file("/sdcard/loongarch/autotest", OpenFlags::O_WRONLY).unwrap();
-
-        #[cfg(all(target_arch = "loongarch64", not(feature = "autotest")))]
-        let file = open_file("/sdcard/loongarch/initproc", OpenFlags::O_WRONLY).unwrap();
-        
-
-        let reader = FileReader::new(file.clone()).unwrap();
-        let elf = xmas_elf::ElfFile::new(&reader).unwrap();
-        TaskControlBlock::new(&elf, Some(file)).unwrap()
-        // let v = inode.read_all();
-        // TaskControlBlock::new(v.as_slice())
+        panic!("no usable init executable on the mounted disks")
     };
 }
 ///Add init process to the manager

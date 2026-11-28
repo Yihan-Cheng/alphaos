@@ -1,6 +1,6 @@
 use core::{fmt::UpperExp, future::Future, net::SocketAddr, sync::atomic::{AtomicBool, AtomicU8, Ordering}, time::{self, Duration}};
 
-use crate::{ net::addr::LOCAL_IPV4, sync::{mutex::SpinNoIrqLock, UPSafeCell}, syscall::{sys_error::SysError, SysResult}, task::current_task, timer::{ffi::TimeSpec, get_current_time, get_current_time_duration, timed_task::ksleep}, utils::{get_waker, suspend_now, yield_now}};
+use crate::{ net::addr::LOCAL_IPV4, sync::{mutex::SpinNoIrqLock, UPSafeCell}, syscall::{sys_error::SysError, SysResult}, task::current_task, timer::{ffi::TimeVal, get_current_time, timed_task::ksleep}, utils::{get_waker, suspend_now, yield_now, Select2Futures, SelectOutput}};
 
 use super::{addr::{ ZERO_IPV4_ADDR, ZERO_IPV4_ENDPOINT}, get_ephemeral_port, listen_table::ListenTable, socket::{PollState, Sock}, NetPollTimer, SocketSetWrapper, ETH0, LISTEN_TABLE, PORT_END, PORT_START, RCV_SHUTDOWN, SEND_SHUTDOWN, SHUTDOWN_MASK, SHUTRD, SHUTRDWR, SHUTWR, SOCKET_SET, SOCK_RAND_SEED, TCP_TX_BUF_LEN};
 use alloc::vec::Vec;
@@ -57,12 +57,14 @@ pub struct TcpSocket {
     remote_endpoint: UPSafeCell<Option<IpEndpoint>>,
     /// whether in non=blokcing mode
     nonblock_flag: AtomicBool,
+    /// A connected stream delivers a reset error once, then EOF.
+    reset_reported: AtomicBool,
     /// shutdown flag
     shutdown_flag: UPSafeCell<u8>,
     /// reuse addr flag
     reuse_addr_flag: AtomicBool,
     /// timeout flag
-    pub timeout: SpinNoIrqLock<Option<TimeSpec>>,
+    pub timeout: SpinNoIrqLock<Option<TimeVal>>,
 }
 
 unsafe impl Send for TcpSocket {}
@@ -77,6 +79,7 @@ impl TcpSocket {
             local_endpoint: UPSafeCell::const_new(Some(ZERO_IPV4_ENDPOINT)),
             remote_endpoint: UPSafeCell::const_new(Some(ZERO_IPV4_ENDPOINT)),
             nonblock_flag: AtomicBool::new(false),
+            reset_reported: AtomicBool::new(false),
             shutdown_flag: UPSafeCell::const_new(0),
             reuse_addr_flag: AtomicBool::new(false),
             timeout: SpinNoIrqLock::new(None),
@@ -90,6 +93,7 @@ impl TcpSocket {
             local_endpoint: UPSafeCell::const_new(Some(local_endpoint)),
             remote_endpoint: UPSafeCell::const_new(Some(remote_endpoint)),
             nonblock_flag: AtomicBool::new(false),
+            reset_reported: AtomicBool::new(false),
             shutdown_flag: UPSafeCell::const_new(0),
             reuse_addr_flag: AtomicBool::new(false),
             timeout: SpinNoIrqLock::new(None),
@@ -198,11 +202,11 @@ impl TcpSocket {
     }
 
     /// get timeout
-    pub fn get_timeout(&self) -> Option<TimeSpec> {
+    pub fn get_timeout(&self) -> Option<TimeVal> {
         *self.timeout.lock()
     }
     /// set timeout
-    pub fn set_timeout(&self, timeout: Option<TimeSpec>) {
+    pub fn set_timeout(&self, timeout: Option<TimeVal>) {
         *self.timeout.lock() = timeout;
     }
 }
@@ -305,9 +309,6 @@ impl TcpSocket {
         })
     }
     
-    pub fn set_nonblocking(&self) {
-        self.set_nonblock(true);
-    }
     
     pub fn peer_addr(&self) -> SockResult<IpEndpoint> {
         match self.state() {
@@ -374,14 +375,6 @@ impl TcpSocket {
     
     pub async fn recv(&self, data: &mut [u8]) -> SockResult<(usize, IpEndpoint)> {
         let shutdown = self.get_shutdown();
-        let mut has_timeout_flag= (false, get_current_time_duration());
-        match self.get_timeout() {
-            Some(timeout) => {
-                has_timeout_flag.0 = true;
-                has_timeout_flag.1 += timeout.into();
-            }
-            None => {}
-        }
         if shutdown & RCV_SHUTDOWN != 0 {
             log::debug!("[tcp socket] shutdown&RCV_SHUTDOWN != 0, return 0");
             let peer_addr = self.peer_addr()?;
@@ -397,34 +390,33 @@ impl TcpSocket {
             let peer_addr = self.peer_addr()?;
             let handle = self.handle().unwrap();
             let waker = get_waker().await;
-            self.block_on(|| {
+            let receive = self.block_on(|| {
                 SOCKET_SET.with_socket_mut::<tcp::Socket,_,_>(handle, |socket|{
-                    if !socket.is_active() {
-                        // not open 
-                        log::debug!("[TcpSocket::recv] socket recv() failed because handle is not active");
-                        return Err(SysError::ECONNREFUSED);
-                    }else if !socket.may_recv() {
-                        return Ok((0,peer_addr));
-                    }else if socket.recv_queue() > 0 {
-                        //data available
-                        let len = socket.recv_slice(data).map_err(|_|{
-                            log::debug!("socket recv failed becasue of bad state");
-                            SysError::EBADF
-                        })?;
-                        return Ok((len, peer_addr))
-                    }else {
-                        // no more data
-                        // log::info!("[TcpSocket::recv] handle{handle} has no data to recv, register waker and suspend");
-                        if get_current_time_duration() > has_timeout_flag.1 && has_timeout_flag.0 {
-                            return Err(SysError::ETIMEOUT);
-                        }
-                        else {
+                    match socket.recv_slice(data) {
+                        Ok(0) if !data.is_empty() => {
                             socket.register_recv_waker(&waker);
                             Err(SysError::EAGAIN)
-                        }  
+                        }
+                        Ok(bytes) => Ok((bytes, peer_addr)),
+                        Err(tcp::RecvError::Finished) => Ok((0, peer_addr)),
+                        Err(tcp::RecvError::InvalidState) => {
+                            if self.reset_reported.swap(true, Ordering::Relaxed) {
+                                Ok((0, peer_addr))
+                            } else {
+                                Err(SysError::ECONNRESET)
+                            }
+                        }
                     }
                 })
-            }).await
+            });
+            if let Some(timeout) = self.get_timeout().filter(|_| !self.nonblock()) {
+                match Select2Futures::new(receive, ksleep(timeout.into())).await {
+                    SelectOutput::Output1(result) => result,
+                    SelectOutput::Output2(()) => Err(SysError::EAGAIN),
+                }
+            } else {
+                receive.await
+            }
         }
         
     }
