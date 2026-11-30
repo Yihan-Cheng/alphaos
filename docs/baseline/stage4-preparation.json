@@ -1772,16 +1772,16 @@
       "id": "S6",
       "name": "官方测例高分冲刺与首轮提交",
       "status": "IN_PROGRESS",
-      "taskId": "S6-02",
-      "currentTask": "已取得官方盘360秒/架构部分回放；提交首个候选，等待希冀平台完整分数与失败报告",
+      "taskId": "S6-03",
+      "currentTask": "首轮希冀 1484.0344 分，第 30 名；两人分别推进 LTP 与 basic/IOzone",
       "observedAt": "2026-11-30",
       "source": "docs/01-progress-and-plan.md"
     },
     "nextActions": [
       {
-        "id": "s4-03-core-design",
-        "action": "启动小任务 4.3.1—4.3.4：文件、进程、虚存三核心子系统架构设计深化与主干整合，以 official basic 测例评测闭环",
-        "reason": "S4-02缺陷与前置门槛验证已闭环，正式按计划开展三核心主干设计并以官方测例驱动优化",
+        "id": "s6-round2-parallel",
+        "action": "A 线定位 LTP 覆盖断点；B 线分开验证 basic 日志与 IOzone 小 I/O",
+        "reason": "按平台分差排序，每个独立候选与对照提交比较",
         "requiresDecision": false,
         "source": "docs/01-progress-and-plan.md"
       }
