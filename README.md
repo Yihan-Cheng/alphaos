@@ -2,7 +2,7 @@
 
 基于固定 Chronix 版本的 Rust 内核，支持 RISC-V64 与 LoongArch64。
 
-当前以 `main@257a481` 的5.4为基础交付首轮希冀候选：原官方盘、指定20260510容器、串行脚本顺序和真实逐项判分。本轮360秒/架构的部分回放参考值1661.5681，平台成绩尚未取得，详见01及[结构化摘要](docs/baseline/first-submission-results.json)。半个月高分计划见01；完整LTP和希冀平台成绩继续推进。开发远端为GitHub，提交远端为[希冀队伍仓库](https://gitlab.eduxiji.net/T2026106999913040/oskernel2026-alphaos)。
+首轮希冀送测取得 **1484.0344 分**。两人从本轮分析提交分支，分别负责 LTP 与 basic/IOzone。分工、目标和对照方法见 [00 · 傻瓜文档](docs/00-傻瓜文档.md)，逐项成绩见[平台成绩单](docs/baseline/round1-platform.txt)。
 
 ## 队友从这里开始
 
