@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "project": "AlphaOS",
-  "updatedAt": "2026-11-30T16:10:54+08:00",
+  "updatedAt": "2026-11-30T11:23:31+08:00",
   "timezone": "Asia/Shanghai",
   "targetDate": "2026-11-20",
   "targetDateStatus": "HISTORICAL_PLAN_NOT_CURRENT_COMMITMENT",
@@ -13,8 +13,8 @@
     "id": "S6",
     "name": "官方测例高分冲刺与首轮提交",
     "status": "IN_PROGRESS",
-    "taskId": "S6-03",
-    "currentTask": "首轮希冀 1484.0344 分，第 30 名；两人分别推进 LTP 与 basic/IOzone",
+    "taskId": "S6-02",
+    "currentTask": "已取得官方盘360秒/架构部分回放；提交首个候选，等待希冀平台完整分数与失败报告",
     "observedAt": "2026-11-30",
     "source": "docs/01-progress-and-plan.md"
   },
@@ -97,6 +97,19 @@
         },
         "source": [
           "docs/baseline/stage3-capabilities-results.json"
+        ]
+      },
+      {
+        "id": "process-executor-prototype",
+        "name": "恢复执行器/时钟探针（模拟后端）",
+        "status": "UNKNOWN",
+        "perArchitecture": {
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
+        },
+        "source": [
+          "docs/baseline/stage4-preparation.json",
+          "tests/results/20261104T030215.683750Z-s4-executor/result.json"
         ]
       },
       {
@@ -232,6 +245,19 @@
         ]
       },
       {
+        "id": "traps-irq-prototype",
+        "name": "周期IRQ与预留调度提示（模拟后端）",
+        "status": "UNKNOWN",
+        "perArchitecture": {
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
+        },
+        "source": [
+          "docs/baseline/stage4-preparation.json",
+          "tests/results/20261104T030215.683750Z-s4-executor/result.json"
+        ]
+      },
+      {
         "id": "traps-write-fault",
         "name": "文件写异常先通知后授权与锁外重试",
         "status": "NOT_RUN",
@@ -338,6 +364,19 @@
         },
         "source": [
           "docs/baseline/stage3-capabilities-results.json"
+        ]
+      },
+      {
+        "id": "io-pool-prototype",
+        "name": "A完整请求预留池/直接队列/错误取消",
+        "status": "UNKNOWN",
+        "perArchitecture": {
+          "riscv64": "UNKNOWN",
+          "loongarch64": "UNKNOWN"
+        },
+        "source": [
+          "docs/baseline/stage4-preparation.json",
+          "tests/results/20261106T022301.827521Z-s4-device-pool/result.json"
         ]
       },
       {
@@ -791,7 +830,7 @@
           "origin": "ORIGINAL_DESIGN_PROTOTYPE",
           "perArchitecture": {
             "riscv64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "恢复执行器/时钟探针（模拟后端）",
               "source": [
                 {
@@ -804,10 +843,10 @@
               ],
               "observedAt": "2026-11-04",
               "historical": true,
-              "note": null
+              "note": "证据缺失或不可核验: FileNotFoundError"
             },
             "loongarch64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "恢复执行器/时钟探针（模拟后端）",
               "source": [
                 {
@@ -820,17 +859,17 @@
               ],
               "observedAt": "2026-11-04",
               "historical": true,
-              "note": null
+              "note": "证据缺失或不可核验: FileNotFoundError"
             }
           },
-          "status": "PASS",
+          "status": "UNKNOWN",
           "evidencePaths": [
             "docs/baseline/stage4-preparation.json",
             "tests/results/20261104T030215.683750Z-s4-executor/result.json"
           ],
           "observedAt": "2026-11-04",
-          "verifiedAt": "2026-11-04",
-          "note": null
+          "verifiedAt": null,
+          "note": "证据缺失或不可核验: FileNotFoundError"
         },
         {
           "id": "process-threads",
@@ -933,7 +972,7 @@
       "percent": 55,
       "percentKind": "ENGINEERING_ESTIMATE",
       "acceptancePercent": null,
-      "acceptedWeight": 15,
+      "acceptedWeight": 0,
       "plannedWeight": 100,
       "contributionPoints": 5.5
     },
@@ -1431,7 +1470,7 @@
           "origin": "ORIGINAL_DESIGN_PROTOTYPE",
           "perArchitecture": {
             "riscv64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "周期IRQ与预留调度提示（模拟后端）",
               "source": [
                 {
@@ -1444,10 +1483,10 @@
               ],
               "observedAt": "2026-11-04",
               "historical": true,
-              "note": null
+              "note": "证据缺失或不可核验: FileNotFoundError"
             },
             "loongarch64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "周期IRQ与预留调度提示（模拟后端）",
               "source": [
                 {
@@ -1460,17 +1499,17 @@
               ],
               "observedAt": "2026-11-04",
               "historical": true,
-              "note": null
+              "note": "证据缺失或不可核验: FileNotFoundError"
             }
           },
-          "status": "PASS",
+          "status": "UNKNOWN",
           "evidencePaths": [
             "docs/baseline/stage4-preparation.json",
             "tests/results/20261104T030215.683750Z-s4-executor/result.json"
           ],
           "observedAt": "2026-11-04",
-          "verifiedAt": "2026-11-04",
-          "note": null
+          "verifiedAt": null,
+          "note": "证据缺失或不可核验: FileNotFoundError"
         },
         {
           "id": "traps-write-fault",
@@ -1573,7 +1612,7 @@
       "percent": 55,
       "percentKind": "ENGINEERING_ESTIMATE",
       "acceptancePercent": null,
-      "acceptedWeight": 20,
+      "acceptedWeight": 0,
       "plannedWeight": 100,
       "contributionPoints": 4.4
     },
@@ -1965,7 +2004,7 @@
           "origin": "ORIGINAL_DESIGN_PROTOTYPE",
           "perArchitecture": {
             "riscv64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "A完整请求预留池/直接队列/错误取消",
               "source": [
                 {
@@ -1978,10 +2017,10 @@
               ],
               "observedAt": "2026-11-06",
               "historical": true,
-              "note": null
+              "note": "证据缺失或不可核验: FileNotFoundError"
             },
             "loongarch64": {
-              "status": "PASS",
+              "status": "UNKNOWN",
               "scope": "A完整请求预留池/直接队列/错误取消",
               "source": [
                 {
@@ -1994,17 +2033,17 @@
               ],
               "observedAt": "2026-11-06",
               "historical": true,
-              "note": null
+              "note": "证据缺失或不可核验: FileNotFoundError"
             }
           },
-          "status": "PASS",
+          "status": "UNKNOWN",
           "evidencePaths": [
             "docs/baseline/stage4-preparation.json",
             "tests/results/20261106T022301.827521Z-s4-device-pool/result.json"
           ],
           "observedAt": "2026-11-06",
-          "verifiedAt": "2026-11-06",
-          "note": null
+          "verifiedAt": null,
+          "note": "证据缺失或不可核验: FileNotFoundError"
         },
         {
           "id": "io-barrier",
@@ -2107,7 +2146,7 @@
       "percent": 45,
       "percentKind": "ENGINEERING_ESTIMATE",
       "acceptancePercent": null,
-      "acceptedWeight": 35,
+      "acceptedWeight": 0,
       "plannedWeight": 100,
       "contributionPoints": 3.6
     },
@@ -2778,9 +2817,9 @@
   ],
   "nextActions": [
     {
-      "id": "s6-round2-parallel",
-      "action": "A 线定位 LTP 覆盖断点；B 线分开验证 basic 日志与 IOzone 小 I/O",
-      "reason": "按平台分差排序，每个独立候选与对照提交比较",
+      "id": "s4-03-core-design",
+      "action": "启动小任务 4.3.1—4.3.4：文件、进程、虚存三核心子系统架构设计深化与主干整合，以 official basic 测例评测闭环",
+      "reason": "S4-02缺陷与前置门槛验证已闭环，正式按计划开展三核心主干设计并以官方测例驱动优化",
       "requiresDecision": false,
       "source": "docs/01-progress-and-plan.md"
     }
@@ -2852,44 +2891,44 @@
   ],
   "recentChanges": [
     {
-      "observedAt": "2026-11-30T16:10:54+08:00",
+      "observedAt": "2026-11-25T13:25:28+08:00",
       "kind": "EVIDENCE_STATUS_CHANGE",
       "id": "process-executor-prototype",
-      "before": "UNKNOWN",
-      "after": "PASS",
-      "reason": "工程证据状态或验收范围变化"
+      "before": "PASS",
+      "after": "UNKNOWN",
+      "reason": "证据缺失或不可核验: FileNotFoundError"
     },
     {
-      "observedAt": "2026-11-30T16:10:54+08:00",
+      "observedAt": "2026-11-25T13:25:28+08:00",
       "kind": "EVIDENCE_STATUS_CHANGE",
       "id": "traps-irq-prototype",
-      "before": "UNKNOWN",
-      "after": "PASS",
-      "reason": "工程证据状态或验收范围变化"
+      "before": "PASS",
+      "after": "UNKNOWN",
+      "reason": "证据缺失或不可核验: FileNotFoundError"
     },
     {
-      "observedAt": "2026-11-30T16:10:54+08:00",
+      "observedAt": "2026-11-25T13:25:28+08:00",
       "kind": "EVIDENCE_STATUS_CHANGE",
       "id": "io-pool-prototype",
-      "before": "UNKNOWN",
-      "after": "PASS",
-      "reason": "工程证据状态或验收范围变化"
-    },
-    {
-      "observedAt": "2026-11-25T13:25:28+08:00",
-      "kind": "EVIDENCE_STATUS_CHANGE",
-      "id": "process-executor-prototype",
       "before": "PASS",
       "after": "UNKNOWN",
       "reason": "证据缺失或不可核验: FileNotFoundError"
     },
     {
-      "observedAt": "2026-11-25T13:25:28+08:00",
+      "observedAt": "2026-11-11T09:08:57+08:00",
       "kind": "EVIDENCE_STATUS_CHANGE",
-      "id": "traps-irq-prototype",
+      "id": "boot-qemu",
       "before": "PASS",
       "after": "UNKNOWN",
-      "reason": "证据缺失或不可核验: FileNotFoundError"
+      "reason": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
+    },
+    {
+      "observedAt": "2026-11-11T09:08:57+08:00",
+      "kind": "EVIDENCE_STATUS_CHANGE",
+      "id": "boot-build",
+      "before": "PASS",
+      "after": "UNKNOWN",
+      "reason": "生产输入已变化，历史基线不能自动继承PASS/FAIL"
     }
   ],
   "supplementaryMetrics": [
@@ -2932,7 +2971,7 @@
       "pointer": "",
       "observedAt": "2026-11-06",
       "scope": "当前隔离原型与门槛状态",
-      "sha256": "4ef073dec927bb66c056538373f017b8a0e88d42228fb40145fd6c4073f81cc4",
+      "sha256": "859a121f8327778fe9aef246c641780e559f0cc6f6883ad9da97727572decf01",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -2941,7 +2980,7 @@
       "pointer": "/dashboard_context",
       "observedAt": "2026-11-06",
       "scope": "人工对照01与实际执行记录维护的当前事实",
-      "sha256": "4ef073dec927bb66c056538373f017b8a0e88d42228fb40145fd6c4073f81cc4",
+      "sha256": "859a121f8327778fe9aef246c641780e559f0cc6f6883ad9da97727572decf01",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -2967,7 +3006,7 @@
       "path": "docs/baseline/stage3-capabilities-results.json",
       "pointer": "/fresh_extended_validation",
       "observedAt": "2026-10-27",
-      "scope": "extended",
+      "scope": "固定15项extended回归",
       "sha256": "233395984738f95e7707526b2c94f971f1f54781440ad9cc76d43242729a75d2",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
@@ -2977,7 +3016,7 @@
       "pointer": "/kernel_executor",
       "observedAt": "2026-11-04",
       "scope": "executor",
-      "sha256": "4ef073dec927bb66c056538373f017b8a0e88d42228fb40145fd6c4073f81cc4",
+      "sha256": "859a121f8327778fe9aef246c641780e559f0cc6f6883ad9da97727572decf01",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -2986,8 +3025,8 @@
       "pointer": "",
       "observedAt": "2026-11-04",
       "scope": "executor",
-      "sha256": "1a946699f86f750d5f382f9d684cf372aa6b05519f3be2d0f31f9b4b4132ca26",
-      "availableLocally": true,
+      "sha256": null,
+      "availableLocally": false,
       "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
     },
     {
@@ -2995,7 +3034,7 @@
       "pointer": "/gates/riscv64/G-B2",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "4ef073dec927bb66c056538373f017b8a0e88d42228fb40145fd6c4073f81cc4",
+      "sha256": "859a121f8327778fe9aef246c641780e559f0cc6f6883ad9da97727572decf01",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3004,7 +3043,7 @@
       "pointer": "/gates/loongarch64/G-B2",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "4ef073dec927bb66c056538373f017b8a0e88d42228fb40145fd6c4073f81cc4",
+      "sha256": "859a121f8327778fe9aef246c641780e559f0cc6f6883ad9da97727572decf01",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3013,7 +3052,7 @@
       "pointer": "/gates/riscv64/G-B3",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "4ef073dec927bb66c056538373f017b8a0e88d42228fb40145fd6c4073f81cc4",
+      "sha256": "859a121f8327778fe9aef246c641780e559f0cc6f6883ad9da97727572decf01",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3022,7 +3061,7 @@
       "pointer": "/gates/loongarch64/G-B3",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "4ef073dec927bb66c056538373f017b8a0e88d42228fb40145fd6c4073f81cc4",
+      "sha256": "859a121f8327778fe9aef246c641780e559f0cc6f6883ad9da97727572decf01",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3031,7 +3070,7 @@
       "pointer": "/production_bug",
       "observedAt": "2026-10-27",
       "scope": "shared_bug",
-      "sha256": "4ef073dec927bb66c056538373f017b8a0e88d42228fb40145fd6c4073f81cc4",
+      "sha256": "859a121f8327778fe9aef246c641780e559f0cc6f6883ad9da97727572decf01",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3049,7 +3088,7 @@
       "pointer": "/kernel_runtime",
       "observedAt": "2026-11-06",
       "scope": "core_integration",
-      "sha256": "4ef073dec927bb66c056538373f017b8a0e88d42228fb40145fd6c4073f81cc4",
+      "sha256": "859a121f8327778fe9aef246c641780e559f0cc6f6883ad9da97727572decf01",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3058,7 +3097,7 @@
       "pointer": "/controlled_b_e2e/riscv64",
       "observedAt": "2026-11-06",
       "scope": "受控B完整整合端到端验收",
-      "sha256": "4ef073dec927bb66c056538373f017b8a0e88d42228fb40145fd6c4073f81cc4",
+      "sha256": "859a121f8327778fe9aef246c641780e559f0cc6f6883ad9da97727572decf01",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3067,7 +3106,7 @@
       "pointer": "/controlled_b_e2e/loongarch64",
       "observedAt": "2026-11-06",
       "scope": "受控B完整整合端到端验收",
-      "sha256": "4ef073dec927bb66c056538373f017b8a0e88d42228fb40145fd6c4073f81cc4",
+      "sha256": "859a121f8327778fe9aef246c641780e559f0cc6f6883ad9da97727572decf01",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3076,7 +3115,7 @@
       "pointer": "/device_request_pool",
       "observedAt": "2026-11-06",
       "scope": "pool",
-      "sha256": "4ef073dec927bb66c056538373f017b8a0e88d42228fb40145fd6c4073f81cc4",
+      "sha256": "859a121f8327778fe9aef246c641780e559f0cc6f6883ad9da97727572decf01",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3085,8 +3124,8 @@
       "pointer": "",
       "observedAt": "2026-11-06",
       "scope": "pool",
-      "sha256": "4147854d911e5882dcb4d5f6ebc7c7ad380e7b20fd5cb1ef705850b9a8b73b93",
-      "availableLocally": true,
+      "sha256": null,
+      "availableLocally": false,
       "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
     },
     {
@@ -3094,7 +3133,7 @@
       "pointer": "/gates/riscv64/G-B1",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "4ef073dec927bb66c056538373f017b8a0e88d42228fb40145fd6c4073f81cc4",
+      "sha256": "859a121f8327778fe9aef246c641780e559f0cc6f6883ad9da97727572decf01",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3103,7 +3142,7 @@
       "pointer": "/gates/loongarch64/G-B1",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "4ef073dec927bb66c056538373f017b8a0e88d42228fb40145fd6c4073f81cc4",
+      "sha256": "859a121f8327778fe9aef246c641780e559f0cc6f6883ad9da97727572decf01",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3121,26 +3160,8 @@
       "pointer": "",
       "observedAt": "2026-10-27",
       "scope": "extended summary",
-      "sha256": "8248f64f75ea16cd325660152c8534894308e940df926253fe2d443c35dbe21d",
-      "availableLocally": true,
-      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
-    },
-    {
-      "path": "tests/results/20261027T083620.925055Z-smoke-riscv64/result.json",
-      "pointer": "",
-      "observedAt": "2026-10-27",
-      "scope": "固定15项extended回归",
-      "sha256": "a62ed371ddd2baf892038969d064315495a245152d0981035c2d08c894e2ea7f",
-      "availableLocally": true,
-      "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
-    },
-    {
-      "path": "tests/results/20261027T083627.904484Z-smoke-loongarch64/result.json",
-      "pointer": "",
-      "observedAt": "2026-10-27",
-      "scope": "固定15项extended回归",
-      "sha256": "3a50a37b34f72248aa03b5eb0ee2b4a2791b279fac24810a179831d135395b51",
-      "availableLocally": true,
+      "sha256": null,
+      "availableLocally": false,
       "availability": "LOCAL_EVIDENCE_NOT_DISTRIBUTED"
     }
   ],
