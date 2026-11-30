@@ -1,0 +1,319 @@
+{
+  "schema_version": 1,
+  "date": "2026-11-30",
+  "base_commit": "257a48163d09bebec7d11ef6ff002c6dbf2115b0",
+  "scope": "Official release disks in specified container; 360-second partial local replay, not platform grade",
+  "container_digest": "zhouzhouyi/os-contest@sha256:85dec949df7cef41fd03d30c6ad69f952204540e18d2c62bced9d2e262fef12d",
+  "platform_score": null,
+  "platform_status": "NOT_RUN",
+  "architectures": {
+    "riscv64": {
+      "status": "PARTIAL_TIMEOUT",
+      "kernel_sha256": "1766a06a72b342890eb1dfbfd23ec0dd3823ed2e217dc739f4592850c9fb82dc",
+      "evidence": "tests/results/20261130T031434.007731Z-official-release-riscv64/result.json",
+      "evidence_sha256": "479f2dc5b3c9e8a10b63ae01bbf389febe3660a0864c3bd7ec8c1603aa271e31",
+      "kernel_panic": false,
+      "official_disk_unchanged": true,
+      "groups_started": 17,
+      "groups_ended": 16,
+      "groups": {
+        "basic-glibc": {
+          "started": true,
+          "ended": true,
+          "raw_score": 91.0,
+          "passed": 91,
+          "total": 102
+        },
+        "basic-musl": {
+          "started": true,
+          "ended": true,
+          "raw_score": 91.0,
+          "passed": 91,
+          "total": 102
+        },
+        "busybox-glibc": {
+          "started": true,
+          "ended": true,
+          "raw_score": 54.0,
+          "passed": 54,
+          "total": 55
+        },
+        "busybox-musl": {
+          "started": true,
+          "ended": true,
+          "raw_score": 54.0,
+          "passed": 54,
+          "total": 55
+        },
+        "cyclictest-glibc": {
+          "started": false,
+          "ended": false,
+          "raw_score": 0.0
+        },
+        "cyclictest-musl": {
+          "started": false,
+          "ended": false,
+          "raw_score": 0.0
+        },
+        "iozone-glibc": {
+          "started": true,
+          "ended": true,
+          "raw_score": 20.0
+        },
+        "iozone-musl": {
+          "started": true,
+          "ended": true,
+          "raw_score": 20.0
+        },
+        "iperf-glibc": {
+          "started": true,
+          "ended": true,
+          "raw_score": 6.0
+        },
+        "iperf-musl": {
+          "started": true,
+          "ended": true,
+          "raw_score": 6.0
+        },
+        "libcbench-glibc": {
+          "started": true,
+          "ended": true,
+          "raw_score": 33.6857055719363
+        },
+        "libcbench-musl": {
+          "started": true,
+          "ended": true,
+          "raw_score": 28.271209939589568
+        },
+        "libctest-glibc": {
+          "started": true,
+          "ended": true,
+          "raw_score": 173.0,
+          "passed": 173,
+          "total": 220
+        },
+        "libctest-musl": {
+          "started": true,
+          "ended": true,
+          "raw_score": 215.0,
+          "passed": 215,
+          "total": 220
+        },
+        "lmbench-glibc": {
+          "started": false,
+          "ended": false,
+          "raw_score": 0.0
+        },
+        "lmbench-musl": {
+          "started": true,
+          "ended": false,
+          "raw_score": 0.0
+        },
+        "ltp-glibc": {
+          "started": false,
+          "ended": false,
+          "raw_score": 0
+        },
+        "ltp-musl": {
+          "started": false,
+          "ended": false,
+          "raw_score": 0
+        },
+        "lua-glibc": {
+          "started": true,
+          "ended": true,
+          "raw_score": 9.0,
+          "passed": 9,
+          "total": 9
+        },
+        "lua-musl": {
+          "started": true,
+          "ended": true,
+          "raw_score": 9.0,
+          "passed": 9,
+          "total": 9
+        },
+        "netperf-glibc": {
+          "started": true,
+          "ended": true,
+          "raw_score": 6.128265987771261
+        },
+        "netperf-musl": {
+          "started": true,
+          "ended": true,
+          "raw_score": 6.223281873376903
+        }
+      }
+    },
+    "loongarch64": {
+      "status": "PARTIAL_TIMEOUT",
+      "kernel_sha256": "c0e7a862619e836f5964eb0c80850ce71fe14cbbc385103861640a8500fe3dd5",
+      "evidence": "tests/results/20261130T031434.677982Z-official-release-loongarch64/result.json",
+      "evidence_sha256": "4d0c6dc1f409edd39aae4e971500663a437c7b3a311c9b04c86b0db9856c8f8e",
+      "kernel_panic": false,
+      "official_disk_unchanged": true,
+      "groups_started": 17,
+      "groups_ended": 16,
+      "groups": {
+        "basic-glibc": {
+          "started": true,
+          "ended": true,
+          "raw_score": 91.0,
+          "passed": 91,
+          "total": 102
+        },
+        "basic-musl": {
+          "started": true,
+          "ended": true,
+          "raw_score": 91.0,
+          "passed": 91,
+          "total": 102
+        },
+        "busybox-glibc": {
+          "started": true,
+          "ended": true,
+          "raw_score": 54.0,
+          "passed": 54,
+          "total": 55
+        },
+        "busybox-musl": {
+          "started": true,
+          "ended": true,
+          "raw_score": 54.0,
+          "passed": 54,
+          "total": 55
+        },
+        "cyclictest-glibc": {
+          "started": false,
+          "ended": false,
+          "raw_score": 0.0
+        },
+        "cyclictest-musl": {
+          "started": false,
+          "ended": false,
+          "raw_score": 0.0
+        },
+        "iozone-glibc": {
+          "started": true,
+          "ended": true,
+          "raw_score": 20.0
+        },
+        "iozone-musl": {
+          "started": true,
+          "ended": true,
+          "raw_score": 20.0
+        },
+        "iperf-glibc": {
+          "started": true,
+          "ended": true,
+          "raw_score": 6.0
+        },
+        "iperf-musl": {
+          "started": true,
+          "ended": true,
+          "raw_score": 6.0
+        },
+        "libcbench-glibc": {
+          "started": true,
+          "ended": true,
+          "raw_score": 38.11827835492637
+        },
+        "libcbench-musl": {
+          "started": true,
+          "ended": true,
+          "raw_score": 33.06729661444775
+        },
+        "libctest-glibc": {
+          "started": true,
+          "ended": true,
+          "raw_score": 177.0,
+          "passed": 177,
+          "total": 220
+        },
+        "libctest-musl": {
+          "started": true,
+          "ended": true,
+          "raw_score": 217.0,
+          "passed": 217,
+          "total": 220
+        },
+        "lmbench-glibc": {
+          "started": false,
+          "ended": false,
+          "raw_score": 0.0
+        },
+        "lmbench-musl": {
+          "started": true,
+          "ended": false,
+          "raw_score": 0.0
+        },
+        "ltp-glibc": {
+          "started": false,
+          "ended": false,
+          "raw_score": 0
+        },
+        "ltp-musl": {
+          "started": false,
+          "ended": false,
+          "raw_score": 0
+        },
+        "lua-glibc": {
+          "started": true,
+          "ended": true,
+          "raw_score": 9.0,
+          "passed": 9,
+          "total": 9
+        },
+        "lua-musl": {
+          "started": true,
+          "ended": true,
+          "raw_score": 9.0,
+          "passed": 9,
+          "total": 9
+        },
+        "netperf-glibc": {
+          "started": true,
+          "ended": true,
+          "raw_score": 7.21112765620637
+        },
+        "netperf-musl": {
+          "started": true,
+          "ended": true,
+          "raw_score": 6.862903061199908
+        }
+      }
+    }
+  },
+  "combined_group_raw_scores": {
+    "basic-glibc": 182.0,
+    "basic-musl": 182.0,
+    "busybox-glibc": 108.0,
+    "busybox-musl": 108.0,
+    "cyclictest-glibc": 0.0,
+    "cyclictest-musl": 0.0,
+    "iozone-glibc": 40.0,
+    "iozone-musl": 40.0,
+    "iperf-glibc": 12.0,
+    "iperf-musl": 12.0,
+    "libcbench-glibc": 71.80398392686267,
+    "libcbench-musl": 61.338506554037316,
+    "libctest-glibc": 350.0,
+    "libctest-musl": 432.0,
+    "lmbench-glibc": 0.0,
+    "lmbench-musl": 0.0,
+    "ltp-glibc": 0,
+    "ltp-musl": 0,
+    "lua-glibc": 18.0,
+    "lua-musl": 18.0,
+    "netperf-glibc": 13.339393643977631,
+    "netperf-musl": 13.08618493457681
+  },
+  "limitations": [
+    "Both guests ran concurrently on the same host; no performance improvement claim",
+    "360-second window expired in lmbench-musl; remaining groups not covered",
+    "Reference runner version not yet bound to a platform report",
+    "Historical 924 score has different version/scope and is not used as an improvement baseline"
+  ],
+  "preserved_local_work_stash": "40f332e91288aed23fb908717e3259a379907661",
+  "combined_reference_score": 1661.5680690594545
+}

@@ -1,6 +1,6 @@
 {
-  "as_of": "2026-10-24",
-  "scope": "NATIONAL_AND_HISTORICAL_REFERENCE_NOT_CONFIRMED_REGIONAL",
+  "as_of": "2026-11-29",
+  "scope": "REGIONAL_SUITE_BRANCH_AND_CONTAINER_USER_CONFIRMED_RUNNER_PENDING",
   "resources": [
     {
       "name": "runner",
@@ -20,7 +20,51 @@
     }
   ],
   "reference_container": "zhouzhouyi/os-contest:20260510",
-  "container_digest": null,
+  "container_digest": "zhouzhouyi/os-contest@sha256:85dec949df7cef41fd03d30c6ad69f952204540e18d2c62bced9d2e262fef12d",
   "reference_image_release": "pre-20250615",
-  "regional_adoption_confirmed": false
+  "regional_adoption_confirmed": true,
+  "regional_confirmation": {
+    "date": "2026-11-29",
+    "authority": "user-provided regional evaluation instructions",
+    "scope": [
+      "suite repository and pre-2025 branch",
+      "container tag",
+      "toolchain repository",
+      "submission page"
+    ],
+    "contest_page": "https://course.educg.net//pages/contest/contest_submit.jsp?contestID=z0ZUSt-KKQQ&my=false&contestCID=0#contestSubAn",
+    "toolchain_repository": "https://github.com/zhouzhouyi-hub/os-contest-image/",
+    "suite_remote_head_verified": "8b58dd16d26d30f7c74d48d5832d870d3051b703",
+    "runner_adoption_confirmed": false,
+    "disk_image_hash_confirmed": false,
+    "deadline": null
+  },
+  "official_release_images": {
+    "riscv64": {
+      "release": "pre-20250615",
+      "url": "https://github.com/oscomp/testsuits-for-oskernel/releases/download/pre-20250615/sdcard-rv.img.xz",
+      "compressed_sha256": "2b59aee4d26681b2d78a8faa615ac216f723a8ea157544e7867bbc8c77aac087",
+      "compressed_digest_source": "GitHub release asset digest verified 2026-11-30",
+      "uncompressed_sha256": "95973543db6b84a9a5e70f30da466ce292867aff5b689fb14c88dc9406e378b8",
+      "local_path": ".cache/official/sdcard-rv.img",
+      "bytes": 4294967296,
+      "platform_disk_identity": "NOT_YET_CONFIRMED_BY_PLATFORM_REPORT"
+    },
+    "loongarch64": {
+      "release": "pre-20250615",
+      "url": "https://github.com/oscomp/testsuits-for-oskernel/releases/download/pre-20250615/sdcard-la.img.xz",
+      "compressed_sha256": "3cbeae1095d788cd8255e4929bcc6dace96dbe4999b6eaec003ae6fe2cdba42b",
+      "compressed_digest_source": "GitHub release asset digest verified 2026-11-30",
+      "uncompressed_sha256": "1aa79d03cf41e2a80ae4ed43771101c1e67ec8db41c3c20b77792fe6b1b85b50",
+      "local_path": ".cache/official/sdcard-la.img",
+      "bytes": 4294967296,
+      "platform_disk_identity": "NOT_YET_CONFIRMED_BY_PLATFORM_REPORT"
+    }
+  },
+  "container_verification": {
+    "date": "2026-11-30",
+    "manifest_sha256": "85dec949df7cef41fd03d30c6ad69f952204540e18d2c62bced9d2e262fef12d",
+    "method": "Registry manifest matched existing content-addressed blobs; OCI imported into Docker; RepoDigest inspected",
+    "network_download_failures_retained": "tests/results/20261129-contest-first/environment"
+  }
 }

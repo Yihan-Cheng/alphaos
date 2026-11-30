@@ -2,19 +2,51 @@
 
 更新于 2026-11-28。作品 AlphaOS，目标为 2026 中西部与华南区域赛 OS 内核实现赛道。本次已按负责人决定将 5.4 合入主线，完整测试和正式平台验收继续推进。
 
+## 开发、评测与提交仓库
+
+- **开发主仓库**：[GitHub Yihan-Cheng/alphaos](https://github.com/Yihan-Cheng/alphaos)。所有开发、代码评审和版本管理在此进行；本机 `ours/alphaos`。
+- **希冀提交仓库**：[oskernel2026-alphaos](https://gitlab.eduxiji.net/T2026106999913040/oskernel2026-alphaos)。用户于 11/29 确认已创建；命名空间为 `T2026106999913040`。本次公开访问重定向登录页，尚未验证访问权限、默认分支、已有文件和平台测试结果，不再表述为“队伍仓库尚未建立”。
+- `config/project.json` 登记上述来源；报名表完成状态、正式队伍编号字段和赛题提交状态仍需平台回执确认，不能仅由 URL 推断全部手续完成。
+- 后续交付为开发仓库的明确候选提交同步到希冀，并记录 GitHub SHA、希冀 SHA/源树对应、产物 SHA、平台作业号与报告。先读取已有分支再制定同步方式，不覆盖平台仓库的独立内容；本机已添加contest远端并提供受控同步命令；11/30用户重新认证后已核实读取成功，首次候选将同步main。每次推送与平台评测以回执为准。操作见 [02 同步流程](02-build-and-test.md#希冀仓库同步2026-11-29)。
+
+[官方报名及提交指南](sources/kernel-submission-guide.pdf) 与 [来源记录](sources/manifest.json) 保留。指南要求通过平台开通 GitLab，作品 HTTPS 地址填写到赛题提交栏；历史指南不替代最新平台要求。
+
+## 官方测试来源与当前边界
+
+**11/29 用户已提供本届评测说明，确认采用 pre-2025 和 zhouzhouyi/os-contest:20260510。** 本次 `git ls-remote` 核对远端分支仍为本地锁定提交，测试来源疑问已解除。
+
+| 来源 | 已确认内容 | 仍需核实 |
+|---|---|---|
+| [官方测例](https://github.com/oscomp/testsuits-for-oskernel/tree/pre-2025) | `pre-2025@8b58dd16d26d30f7c74d48d5832d870d3051b703`，与本地一致 | 平台实际测试盘SHA及可能的子集/配置 |
+| [工具链和Dockerfile](https://github.com/zhouzhouyi-hub/os-contest-image/) | 用户指定来源；当前Dockerfile使用带LA补丁的QEMU 10.0.2，并安装nightly-2025-01-18 | 源码master与指定容器的精确构建对应 |
+| 官方容器 | `docker pull zhouzhouyi/os-contest:20260510` | digest和实际工具版本；本次本机Docker daemon未运行，inspect失败，未执行pull或新测试 |
+| 本地 runner/judge | `oscomp/autotest-for-oskernel@d1bb3a3c4b27274e196a2648518525c1a304e339` | 用户提供的说明未指定runner提交；平台聚合与权重仍需报告/配置验证 |
+| 全国赛 final-2026 | 本轮不作为目标 | 不引入CAgent/BuildStorm作为新增必做题 |
+
+提交入口为[用户提供的赛题页面](https://course.educg.net//pages/contest/contest_submit.jsp?contestID=z0ZUSt-KKQQ&my=false&contestCID=0#contestSubAn)。用户说明在此填写希冀仓库地址后应送测；自动触发的具体行为尚未以平台回执验证。本次网页工具无法读取该页面，未登录、未填表、未触发评测。
+
+`tests/resources.lock.json` 已确认suite分支与容器的区域赛采用关系，同时单列runner/测试盘/截止日的未知项，保留原始源码与压缩包哈希，不将部分确认扩大为完整合同验收。
+
+
 ## 官方资料与提交流程
 
 [内核赛报名及提交指南](sources/kernel-submission-guide.pdf) 由本届区域赛赛事方发放，用户已确认原文件名中的 2024 是命名意外，按本届官方操作指南使用。[来源及 SHA256](sources/manifest.json) 保留原链接和取得时间。
 
 按指南：完成报名、邀请队友；通过希冀平台开通队伍 GitLab；其他成员可取得个人 GitLab 账号并由队伍加入项目；上传代码后，将项目 HTTPS 地址填入赛题提交栏。指南说明该 GitLab 不支持 SSH Key，clone/push 使用 HTTPS。不要把官方资料仓库地址填作作品地址。
 
-`Yihan-Cheng/alphaos` GitHub 仓库用于团队合作，区域赛代码托管与赛题提交使用队伍的希冀 GitLab 项目。本机分支的 origin 指向 GitHub。队伍的希冀 GitLab HTTPS 地址和队伍编号尚未在 config/project.json 登记。截图右侧选择 GITLAB，输入框只填队伍项目的 HTTPS 仓库地址。
+`Yihan-Cheng/alphaos` GitHub 仓库用于团队合作，区域赛代码托管与赛题提交使用队伍的希冀 GitLab 项目。本机分支的 origin 指向 GitHub。队伍希冀GitLab地址已登记在config/project.json；正式队伍编号字段仍以平台回执为准。截图右侧选择 GITLAB，输入框只填队伍项目的 HTTPS 仓库地址。
 
 [区域赛公开说明](sources/region-introduction-20261019.md) 要求提交源代码和设计实现文档。11 月 30 日是既有冲刺目标，当前验收状态和剩余工作见 01。
 
+## 11/30 用户补充的完整提交说明
+
+已明确：根目录make all生成ELF格式kernel-rv/kernel-la；只提交第三方依赖源码并同内核编译；平台过滤全部隐藏文件/目录，构建必须从非隐藏路径恢复必要配置；单EXT4原盘无分区表，自动扫描并串行执行*_testcode.sh，保留原组标记，结束后关机。HTTPS仓库URL直接填提交框，不支持SSH，阶段截止前公开项目。仓库公开状态和平台评测触发由团队按官方要求操作，不根据本地push推断已公开或已评分。
+
+说明中9.2.1为示例版本，指定20260510镜像实际QEMU10.0.2；本轮以指定镜像为准。题面LA示例的virtio-blk-pci不能接virtio-mmio总线，本地按该设备默认PCI总线启动，明确记录实际命令，等待平台回执核对实际参数。本轮仅运行普通公开测例及读取公开judge，不对评测机做逆向分析。
+
 ## 项目接口与赛题规范
 
-下表结合用户提供的希冀题面和公开初赛资料。题面指定 `zhouzhouyi/os-contest:20260510`，链接用例分支 `pre-2025`，示例 QEMU 版本为 9.2.1。本机该镜像的两套 QEMU 实际均为 10.0.2。照抄题面的 LoongArch PCI 设备与 MMIO 总线组合会在启动前报错，本机用默认 PCI 总线。线上实际超时、参数取值、用例盘哈希及权重未取得。[公开初赛指南](https://github.com/oscomp/testsuits-for-oskernel/blob/pre-2025/README.md) · [本机复评](../tests/results/20261124-stage54-contest-replay/README.md)
+下表结合用户提供的希冀题面和公开初赛资料。题面指定 `zhouzhouyi/os-contest:20260510`，链接用例分支 `pre-2025`，示例 QEMU 版本为 9.2.1。本机该镜像的两套 QEMU 实际均为 10.0.2。照抄题面的 LoongArch PCI 设备与 MMIO 总线组合会在启动前报错，本机用默认 PCI 总线。线上实际超时、参数取值、用例盘哈希及权重未取得。[公开初赛指南](https://github.com/oscomp/testsuits-for-oskernel/blob/pre-2025/README.md) · 本机复评（开发机历史记录：`tests/results/20261124-stage54-contest-replay/README.md`）
 
 | 规范项 | 官方要求 | AlphaOS 适配实现与状态 |
 |---|---|---|

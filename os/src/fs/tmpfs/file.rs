@@ -71,14 +71,14 @@ impl File for TmpFile {
     async fn read(&self, buf: &mut [u8]) -> Result<usize, SysError> {
         let inode = self.dentry().unwrap().inode().unwrap();
         inode.access()?;
-        log::info!("[Tmp file] read start from pos {}", self.pos());
+        log::debug!("[Tmp file] read start from pos {}", self.pos());
         let size = if inode.cache().is_some() {
             inode.cache_read_at(self.pos(), buf).unwrap()
         } else {
             inode.read_at(self.pos(), buf).unwrap()
         };
         self.seek(SeekFrom::Current(size as i64)).expect("seek failed");
-        log::info!("finish, return {size}");
+        log::debug!("finish, return {size}");
         Ok(size)
     }
     async fn write(&self, buf: &[u8]) -> Result<usize, SysError> {

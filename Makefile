@@ -1,4 +1,11 @@
 .DEFAULT_GOAL := all
+.PHONY: submission-check submission-dry-run submission-sync
+submission-check:
+	python3 automation/submission.py check
+submission-dry-run:
+	python3 automation/submission.py dry-run $(if $(BRANCH),--branch "$(BRANCH)")
+submission-sync:
+	python3 automation/submission.py push $(if $(BRANCH),--branch "$(BRANCH)")
 .PHONY: all build kernel-rv kernel-la prepare-baseline test unit run smoke basic basic-all busybox busybox-all official prepare-tests check handoff
 all: build
 build:

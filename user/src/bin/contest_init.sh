@@ -32,21 +32,43 @@ fi
 
 status=0
 count=0
+run_script() {
+    count=$((count + 1))
+    echo "[contest-init] running ${directory%/}/${script#./}"
+    if "$bb" sh "$script"; then
+        :
+    else
+        code=$?
+        echo "[contest-init] ${directory%/}/${script#./} exited $code"
+        status=1
+    fi
+}
+
+# Run the supplied scripts unchanged and sequentially. Long LTP controllers
+# run last. Do not kill only a script shell and leave its test children running.
+for group in basic busybox lua libctest netperf iperf libcbench iozone lmbench unixbench cyclictest ltp; do
+    for directory in / /musl /glibc; do
+        [ -d "$directory" ] || continue
+        cd "$directory" || exit 1
+        export PATH="${directory%/}:/bin:/usr/bin"
+        export LD_LIBRARY_PATH="${directory%/}/lib"
+        script="./${group}_testcode.sh"
+        [ -f "$script" ] || continue
+        run_script
+    done
+done
+# Discover any extra scripts provided by the official disk as well.
 for directory in / /musl /glibc; do
     [ -d "$directory" ] || continue
     cd "$directory" || exit 1
+    export PATH="${directory%/}:/bin:/usr/bin"
     export LD_LIBRARY_PATH="${directory%/}/lib"
     for script in ./*_testcode.sh; do
         [ -f "$script" ] || continue
-        count=$((count + 1))
-        echo "[contest-init] running ${directory%/}/${script#./}"
-        if "$bb" sh "$script"; then
-            :
-        else
-            code=$?
-            echo "[contest-init] ${directory%/}/${script#./} exited $code"
-            status=1
-        fi
+        case "${script#./}" in
+            basic_*|busybox_*|lua_*|libctest_*|libcbench_*|netperf_*|iperf_*|iozone_*|lmbench_*|unixbench_*|cyclictest_*|ltp_*) continue ;;
+        esac
+        run_script
     done
 done
 echo "[contest-init] ran $count scripts"

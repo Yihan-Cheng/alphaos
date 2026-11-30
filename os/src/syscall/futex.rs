@@ -69,7 +69,7 @@ pub async fn sys_futex(
         return Err(SysError::ENOSYS);
     }
 
-    log::info!("[sys_futex] task {}, futexop {:?}", task.tid(), futex_op);
+    log::debug!("[sys_futex] task {}, futexop {:?}", task.tid(), futex_op);
     let key = if is_private {
         FutexHashKey::Private {
             mm: task.get_raw_vm_ptr(),

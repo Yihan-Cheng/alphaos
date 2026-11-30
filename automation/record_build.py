@@ -29,14 +29,16 @@ native = root / f'target/native/{arch}/src/liblwext4.a'
 def git_value(args):
     if not (root / '.git').exists():
         return None
-    return subprocess.check_output(['git', *args], cwd=root, text=True).strip()
+    result = subprocess.run(['git', *args], cwd=root, capture_output=True, text=True)
+    return result.stdout.strip() if result.returncode == 0 else None
 
+git_status = git_value(['status', '--porcelain'])
 result = {'status': 'PASS', 'suite': 'kernel-release-build-v1', 'architecture': arch,
           'target': target, 'features': ['net', 'smp'] if os.environ.get('ALPHAOS_SMP') == '1' else ['net'], 'autotest': False,
           'rustc': subprocess.check_output(['rustc', '--version'], text=True).strip(),
           'cargo': subprocess.check_output(['cargo', '--version'], text=True).strip(),
           'base_head': git_value(['rev-parse', 'HEAD']),
-          'worktree_dirty': bool(git_value(['status', '--porcelain'])) if (root / '.git').exists() else None,
+          'worktree_dirty': bool(git_status) if git_status is not None else None,
           'source_sha256': digest.hexdigest(), 'rustflags': os.environ.get('RUSTFLAGS'),
           'ip': os.environ.get('IP'), 'gateway': os.environ.get('GATEWAY'),
           'elf': str(elf.relative_to(root)), 'elf_sha256': sha(elf),

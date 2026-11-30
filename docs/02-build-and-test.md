@@ -83,7 +83,7 @@ docker run --rm --network none -v "$PWD:/src" -w /src \
 file kernel-rv kernel-la
 ```
 
-挂载工作树时容器可能写入由 root 拥有的构建产物。使用空目录导出可见源码、模拟平台过滤、运行原盘并回放串口的完整操作保存在[本机验收记录](../tests/results/20261125-54-matrix/README.md)。
+挂载工作树时容器可能写入由 root 拥有的构建产物。使用空目录导出可见源码、模拟平台过滤、运行原盘并回放串口的完整操作保存在本机验收记录（开发机历史记录：`tests/results/20261125-54-matrix/README.md`）。
 
 ## 3. 运行资源（首次）
 
@@ -434,7 +434,7 @@ python3 automation/eval_lua.py --arch loongarch64 --cpus 2
 
 ## 5.4 实时调度与 LTP 分片
 
-本机已把运行盘、固件、当前和对照内核、驱动保存在 `%LOCALAPPDATA%\AlphaOS\stage54-replay`，由 Windows Docker Desktop 挂载。PowerShell 的完整命令会创建独立结果目录，重新解压并校验输入。[直接复跑](../tests/results/20261123-stage54-rt-ltp/README.md#本机复现)
+本机已把运行盘、固件、当前和对照内核、驱动保存在 `%LOCALAPPDATA%\AlphaOS\stage54-replay`，由 Windows Docker Desktop 挂载。PowerShell 的完整命令会创建独立结果目录，重新解压并校验输入。直接复跑（开发机历史记录：`tests/results/20261123-stage54-rt-ltp/README.md#本机复现`）
 
 在已经准备好运行锁、固件、测试盘与对应 kernel-rv、kernel-la 的 Linux 环境中也可直接调用驱动。以下使用本轮诊断容器的工作目录，若在仓库运行则从仓库根目录执行。
 
@@ -457,3 +457,62 @@ python3 automation/ltp_shards.py --arch riscv64 loongarch64 --jobs 2 --shards-pe
 LTP 可执行文件需在客态 `/{riscv,loongarch}/musl/ltp/testcases/bin` 并配有匹配的加载器。此处运行 LTP 20240524 的具名功能用例。`--jobs` 控制同时运行的 QEMU 进程数，`--shards-per-arch` 控制每架构启动多少台客机，`--cpus-per-vm` 和 `--memory-mib` 控制每台客机的资源。每台客机独立使用 snapshot 写层和串口，架构内按用例名分组，每组的用例依次运行。
 
 每次写 `tests/results/<UTC>-ltp-shards/`。总表记录逐项退出码、LTP 的五个计数、整个批次耗时、宿主 CPU 时间及采样到的 QEMU RSS 之和。全批退出 0 允许带 TCONF 的混合结果，具体跳过数保留在 counts.skipped。缺少汇总、超时和未执行项均使全批退出 1。用例超时会结束对应客机，同一分片后续用例记为 NOT_RUN。时延阈值、吞吐和压力用例单独跑，以免宿主争用影响判定。
+
+
+## 希冀仓库同步（2026-11-29）
+
+GitHub `origin` 为开发远端；希冀 `contest` 为提交远端。本机已配置默认push仍走origin；Git remote属于本机配置，新的克隆需要执行：
+
+```bash
+git remote add contest https://gitlab.eduxiji.net/T2026106999913040/oskernel2026-alphaos.git
+git config remote.pushDefault origin
+git config push.default simple
+make submission-check
+```
+
+若contest已经存在，先核对地址再调整，不重复add。`submission-check`仅只读列出默认分支/分支提交，退出0表示读取成功，不表示写权限或平台测试成功。11/29首次检查因缺HTTPS凭据失败；用户认证后，读取全部引用退出0且为空，push至main的dry-run退出0。尚未实际创建分支，平台评测分支仍须核对。
+
+本机已存在credential helper，本轮予以保留，未读取或显示凭据。请通过本机凭据管理器配置此GitLab主机后，在用户本机终端验证：
+
+```bash
+git ls-remote --symref contest HEAD
+```
+
+按Git提示输入账号及平台允许的HTTPS密码/访问令牌，不在聊天、URL、命令参数或项目文件中写凭据。如现有helper不支持此主机，可在本机配置Git内存credential cache或系统安全凭据管理器；不要使用明文凭据文件。助手调用的检查禁止交互提示，因此应先在用户终端完成认证。
+
+候选版先完成相关测试和提交，工作树清洁，再将实际评测分支名填入BRANCH：
+
+```bash
+make submission-dry-run BRANCH=实际评测分支
+make submission-sync BRANCH=实际评测分支
+```
+
+工具校验远端地址、工作树、目标历史和推送预演，仅快进推送HEAD的精确SHA，不自动commit/merge、不force、不mirror。远端有独立提交时停止，先审查再整合。初次空仓库/新分支必须确认目标后显式执行 `python3 automation/submission.py push --branch 实际评测分支 --allow-new-branch`。
+
+推送后再次读取远端SHA，结果写入 `tests/results/*-contest-sync/result.json`，含源提交/树、目标分支、推送前后提交；失败/验证中断也保留状态。脚本不运行测试、不填赛题网页、不把push当作平台送测成功。网页提交仓库URL后，取得作业号/分数/原始日志并关联这份回执；期间远端若又变更，须以平台实际拉取的SHA核对。
+
+本轮验证：临时本地bare仓库真实执行读检查、新分支守卫、脏树拒绝、dry-run不改变远端、快进推送/回执及远端分叉拒绝，全部通过；真实希冀读访问仍阻塞于认证，未实际推送或送测。
+
+
+## S6 首轮候选的官方本地验证
+
+本轮只以未改动的 `pre-20250615` 官方发布盘作为客态测例，来源、压缩与解压SHA见 `tests/resources.lock.json`。Docker固定为 `zhouzhouyi/os-contest@sha256:85dec949df7cef41fd03d30c6ad69f952204540e18d2c62bced9d2e262fef12d`；容器实测两架构QEMU均为10.0.2、Rust为nightly-2025-01-18。不会把旧重组盘、诊断适配、自建stress或宿主单测混入比赛成绩。
+
+从仓库根目录准备官方盘到锁中local_path，并运行 `make prepare-tests` 取得原版judge后，在指定镜像执行：
+
+```bash
+sudo docker run --rm --network none -v "$PWD:/work" -w /work zhouzhouyi/os-contest:20260510 python3 automation/eval_official.py --arch riscv64 --timeout 360 --container-digest zhouzhouyi/os-contest@sha256:85dec949df7cef41fd03d30c6ad69f952204540e18d2c62bced9d2e262fef12d
+```
+
+LA改为 `--arch loongarch64`。360秒是本轮有限采集窗口，未自然结束即标PARTIAL_TIMEOUT；完整采集默认3600秒。脚本核对原盘SHA和原版judge内容，使用snapshot保护盘，保存原串口、每组起止状态、逐项评分、错误与缺失项。两架构合并时先按组求原始分，再按参考runner对LTP组应用映射；逐架构数值不可直接相加当作平台总分。平台权重仍以线上报告为准。
+
+参赛init对原脚本自然串行执行，将LTP放在最后。曾试验的逐组BusyBox timeout会遗留子进程，因此已撤销，不包含在候选版；旧试验只保留诊断记录。仅将4处tmpfs/futex高频INFO改DEBUG，官方程序输出与错误日志保留。
+
+断网、无vendor/编译缓存、过滤隐藏Cargo目录的构建已经执行；可见config/cargo-vendor.toml负责恢复配置。构建记录在不可访问的.git工作树路径下也能生成，未知Git元信息记null，不能使源码构建失败。make test的3项宿主测试只作为工程检查。
+
+
+## 目录与空间维护（11/30 用户授权）
+
+源码固定在os/hal/user/utils；automation是执行工具；tests/external及.cache/official保存锁定的官方资源；tests/results只保存原始日志、JSON和必要的小型证据。历史实验的派生img/qcow2、私有副本target编译缓存已经清理，原型源码与文本证据保留。旧结果引用的派生盘需要重新生成才能复验，不能假称磁盘证据仍在。
+
+官方资源和已安装指定容器保留，重复下载分片、临时OCI导入包删除。旧本机未提交工作完整保存在stash 40f332e91288aed23fb908717e3259a379907661，包含VF2探索和已被5.4替代的适配草案；不要直接整包apply覆盖当前主线，需要时逐文件比较取回。后续避免在每份结果目录复制全套源码、vendor、target与完整测试盘，优先共享只读官方底盘和临时snapshot层，运行结束只保留日志/结构化结果。

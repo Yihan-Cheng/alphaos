@@ -58,7 +58,7 @@ impl Inode for TmpInode {
 
     fn cache_read_at(self: Arc<Self>, offset: usize, buf: &mut [u8]) -> Result<usize, i32> {
         let size = self.inner.size();
-        log::info!("cur size: {}, buf size: {}", size, buf.len());
+        log::debug!("cur size: {}, buf size: {}", size, buf.len());
         // if offset >= size {
         //     log::debug!("[Tmp Inode]: read_page_at: reach EOF, offset: {} size: {}", offset, size);
         //     return Ok(0);

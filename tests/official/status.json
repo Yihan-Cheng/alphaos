@@ -1,14 +1,18 @@
 {
   "status": "AVAILABLE",
-  "as_of": "2026-11-09",
+  "as_of": "2026-11-30",
   "submission_guide": "AVAILABLE",
-  "regional_evaluation_contract": "CONFIRMED",
+  "regional_evaluation_contract": "PARTIAL_SUITE_AND_CONTAINER_CONFIRMED",
   "regional_suite_revision": "8b58dd16d26d30f7c74d48d5832d870d3051b703",
   "regional_suite_repository": "https://github.com/oscomp/testsuits-for-oskernel",
   "regional_suite_branch": "pre-2025",
   "regional_image": "zhouzhouyi/os-contest:20260510",
   "toolchain_image_repo": "https://github.com/zhouzhouyi-hub/os-contest-image",
-  "note": "用户已确认并更新 2026 评测镜像 (zhouzhouyi/os-contest:20260510) 与预选赛测试用例 (pre-2025)。环境与镜像已拉取准备完毕。",
+  "note": "用户明确确认pre-2025及20260510容器；本轮原官方release盘/指定容器完成有限采集，公开judge回放1661.5681，非平台成绩。未覆盖完整lmbench、UnixBench、cyclictest和LTP；平台时限/权重/测试盘身份待回执核实。",
   "readiness_command": "make official-check",
-  "configuration_template": "config/regional-evaluation.example.json"
+  "configuration_template": "config/regional-evaluation.example.json",
+  "contest_page": "https://course.educg.net//pages/contest/contest_submit.jsp?contestID=z0ZUSt-KKQQ&my=false&contestCID=0#contestSubAn",
+  "official_result": "NOT_RUN",
+  "local_candidate_summary": "docs/baseline/first-submission-results.json",
+  "local_result": "PARTIAL_TIMEOUT_360_SECONDS_PER_ARCHITECTURE"
 }

@@ -3,8 +3,8 @@
   "repository_name": "alphaos",
   "track": "2026 中西部与华南区域赛 · OS内核实现",
   "team_id": null,
-  "registration_status": "NOT_REGISTERED",
-  "submission_remote": null,
+  "registration_status": "SUBMISSION_REPOSITORY_CREATED_USER_CONFIRMED",
+  "submission_remote": "https://gitlab.eduxiji.net/T2026106999913040/oskernel2026-alphaos",
   "collaboration_remote": "https://github.com/Yihan-Cheng/alphaos",
   "verified_rustc": "1.86.0-nightly (6067b3631 2025-01-17)",
   "implemented_architectures": [
@@ -19,5 +19,12 @@
     "riscv64": "QEMU single-core user-mode smoke 3/3",
     "loongarch64": "QEMU single-core user-mode smoke 3/3"
   },
-  "license_review": "THIRD_PARTY.md"
+  "license_review": "THIRD_PARTY.md",
+  "submission_repository_confirmed_at": "2026-11-29",
+  "submission_access_status": "AUTHENTICATED_REMOTE_CONFIGURED",
+  "submission_namespace": "T2026106999913040",
+  "contest_page": "https://course.educg.net//pages/contest/contest_submit.jsp?contestID=z0ZUSt-KKQQ&my=false&contestCID=0#contestSubAn",
+  "submission_method": "USER_REPORTED_REPOSITORY_URL_FORM_PENDING_PLATFORM_VERIFICATION",
+  "submission_git_remote": "contest",
+  "submission_target_branch": "main"
 }
