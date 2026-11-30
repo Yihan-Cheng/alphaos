@@ -26,7 +26,14 @@
 
 **收益指标。** 首轮按 glibc-LA/RV、musl-LA/RV 顺序为 0/0、105/106。第一个覆盖目标是两种 libc 在两个架构均有成绩且保持串行；阶段期望为每种 libc 跨架构各 2000 原始分，合计约 447.16，较首轮增 409.40；各 5000 时约增 702.61。某一侧较弱时分别计算，不用平均值替代。每轮保存候选及对照 SHA、平台报告、四列原始分、有效用例范围、逐例新增或回退断言和耗时。同环境局部诊断只用于解释原因，成绩取自平台。若连续运行仍在同一处中断，先交付可复现边界再扩展子系统改动。
 
-本次立项仅做了官方发布盘的只读检查和判分器、测例源码核对，尚无新增运行成绩。可用 debugfs 读取两张盘的 `/{musl,glibc}/ltp_testcode.sh` 和同目录的 `ltp/testcases/bin`；辅助程序源码位于锁定 suite 的 `ltp-full-20240524/testcases/kernel/controllers/cgroup_fj/cgroup_fj_proc.c`。
+<a id="ltp-candidate-1"></a>
+
+**A 线第一批实测（11/30，代码 f5a663b）。** 使用指定镜像、未修改的官方盘、原判分器。双架构定位用启动脚本各运行 45 秒：先执行官方 glibc/musl 的 access01～04 和 close01；后者四组皆退出 0，前者四组皆报 getpwnam(nobody) 失败。随后独立启动 musl/cgroup_fj_proc，两台客机都等到外部时限。其源码明确等待 SIGUSR1；线上串口截断，无法追认平台实际终止原因。
+
+1. 运行控制改用官方盘的 runtest/syscalls 清单，明确只选具名、无额外参数、已覆盖的普通系统调用。两个 libc 都执行原二进制并输出真实状态和原程序 Summary。现阶段每组 84 个，其他 LTP 用例未执行。把这一批排在 Lua 后、长基准之前。盘上缺失账户库时建立 root/nobody 与相应组；保留已有账户文件。
+2. 目标 inode 权限检查统一到 faccessat2，旧 faccessat 依照三参 ABI 传 flags=0；按真实或有效 UID/GID 选权限位，检查读写执行和普通文件的 root 执行条件。补账户后、改权限前，四组 access01 都是 107/199；改后四组均为 181/199。剩余失败包括父目录搜索权限；access02 日志还显示相对符号链接 ENOENT。补充组、能力和完整路径遍历仍有缺口。creat07 涉及执行中文件的 ETXTBSY 和子进程清理，本批保留为独立诊断。
+3. 正常启动的正式候选使用官方盘 snapshot，两个架构各 1 核、1 GiB、175 秒窗口。LTP 四组均取得 END，各 84 个有判分记录；glibc 两架构各 512，musl 各 508，折算 282.8478。本轮 basic 四组各 91、BusyBox 各 54、Lua 各 9；两个架构均完成 libctest，在 iozone-musl 遇到 175 秒采集上限；无 kernel panic，原盘校验不变。[结构化结果](baseline/round2-ltp-local.json)。双架构并行采集，仅报告功能判分；全程总分、后续所有组和最终关机须另验。观察窗口内的结果仅作为本地对照。
+4. 希冀回报到达后，按四列、LTP 折算、非 LTP 各组、总分与首轮对照。相对 37.7552 的本地参考差约 245.09。保存证据到 tests/results/round2-ltp-boundary 及两个 20261130T094227 开头的 official-release 目录。
 
 ## 首轮提交前的本地验证（11/30）
 
