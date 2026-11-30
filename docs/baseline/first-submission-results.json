@@ -4,8 +4,8 @@
   "base_commit": "257a48163d09bebec7d11ef6ff002c6dbf2115b0",
   "scope": "Official release disks in specified container; 360-second partial local replay, not platform grade",
   "container_digest": "zhouzhouyi/os-contest@sha256:85dec949df7cef41fd03d30c6ad69f952204540e18d2c62bced9d2e262fef12d",
-  "platform_score": 1484.0344346538338,
-  "platform_status": "Accpted",
+  "platform_score": null,
+  "platform_status": "NOT_RUN",
   "architectures": {
     "riscv64": {
       "status": "PARTIAL_TIMEOUT",
@@ -315,19 +315,5 @@
     "Historical 924 score has different version/scope and is not used as an improvement baseline"
   ],
   "preserved_local_work_stash": "40f332e91288aed23fb908717e3259a379907661",
-  "combined_reference_score": 1661.5680690594545,
-  "platform_round": {
-    "submitted_commit": "eccb92e4dc0d44a06639884c1ff03a0d25712cdd",
-    "platform_report_commit": null,
-    "submitted_at": "2026-11-30T11:28:28+08:00",
-    "rank_at_snapshot": 30,
-    "scorecard": "docs/baseline/round1-platform.txt",
-    "leaderboard": "docs/baseline/round1-ranking.txt",
-    "local_evidence_sha256": {
-      "LoongArch输出.txt": "8a63e6c975f2befb19212156a26bfba98018c3dce6bde3bb5bfdfbedcd06edc8",
-      "Riscv输出.txt": "1bc9ed57b2f3b3b1cb177a93e3b7ea7c717becf89bb878a9390ef575171b5fb1",
-      "排行榜.txt": "630638324dde607fa397620901885178ab9e2ebd4d9976a76ad60a53f91fa946",
-      "结果.txt": "1d97e36c04c07f004d8e06819b190872356f242f25d4334924ae3523243fb0a5"
-    }
-  }
+  "combined_reference_score": 1661.5680690594545
 }
