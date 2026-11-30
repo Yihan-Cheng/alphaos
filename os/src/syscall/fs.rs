@@ -1398,48 +1398,43 @@ pub const R_OK: i32 = 4;
 /// syscall: faccessat
 /// access() checks whether the calling process can access the file
 /// pathname.  If pathname is a symbolic link, it is dereferenced.
-/// TODO: now do nothing
-pub fn sys_faccessat(dirfd: isize, pathname: *const u8, _mode: usize, flags: i32) -> SysResult {
-    let at_flags = AtFlags::from_bits_truncate(flags);
-    let task = current_task().unwrap();
-    let path = user_path_to_string(
-            UserPtrRaw::new(pathname), 
-            &mut task.get_vm_space().lock()
-    )?;
-    log::debug!("[faccessat] path {:?}",path);
-    let task = current_task().unwrap().clone();
-    let dentry = at_helper(task, dirfd, pathname, at_flags)?;
-    if dentry.is_negative() {
-        log::debug!("[faccessat] dentry is negative");
-        return Err(SysError::ENOENT);
-    }
-    Ok(0)
-}
-
-// Test access permitted for effective IDs, not real IDs.
 pub const AT_EACCESS: i32 = 0x200;
-/// 
-pub fn sys_faccessat2(dirfd: isize, pathname: *const u8, mode: i32, flags: i32) -> SysResult {
-    if flags != 0 && flags & !(AT_EACCESS | (AtFlags::AT_EMPTY_PATH | AtFlags::AT_SYMLINK_NOFOLLOW).bits()) != 0 
-    {
-        return Err(SysError::EINVAL);
-    }
-    if mode != F_OK && mode & !(X_OK | W_OK | R_OK) != 0
-    {
-        return Err(SysError::EINVAL);
-    }
-    let task = current_task().unwrap().clone();
-    let path = user_path_to_string(
-            UserPtrRaw::new(pathname), 
-            &mut task.get_vm_space().lock()
-    )?;
 
-    let at_flags = AtFlags::from_bits_truncate(flags);
-    log::debug!("path {} at_flags: {:?}", path, at_flags);
+pub fn sys_faccessat2(dirfd: isize, pathname: *const u8, mode: i32, flags: i32) -> SysResult {
+    let lookup_flags = AtFlags::AT_EMPTY_PATH | AtFlags::AT_SYMLINK_NOFOLLOW;
+    if flags & !(AT_EACCESS | lookup_flags.bits()) != 0 || mode & !(R_OK | W_OK | X_OK) != 0 {
+        return Err(SysError::EINVAL);
+    }
     let task = current_task().unwrap().clone();
-    let dentry = at_helper(task, dirfd, pathname, at_flags)?;
-    if dentry.is_negative() {
-        return Err(SysError::ENOENT);
+    let (uid, gid) = if flags & AT_EACCESS != 0 {
+        (task.euid(), task.egid())
+    } else {
+        (task.ruid(), task.rgid())
+    };
+    let dentry = at_helper(task, dirfd, pathname, AtFlags::from_bits_truncate(flags) & lookup_flags)?;
+    let inode = dentry.inode().ok_or(SysError::ENOENT)?;
+    if mode == F_OK {
+        return Ok(0);
+    }
+
+    let metadata = inode.inode_inner();
+    let permissions = metadata.mode();
+    if uid == 0 {
+        if mode & X_OK != 0 && permissions.get_type() == InodeMode::FILE && permissions.bits() & 0o111 == 0 {
+            return Err(SysError::EACCES);
+        }
+        return Ok(0);
+    }
+    let shift = if uid as u32 == metadata.uid() {
+        6
+    } else if gid as u32 == metadata.gid() {
+        3
+    } else {
+        0
+    };
+    let allowed = (permissions.bits() >> shift) & 7;
+    if allowed & mode as u32 != mode as u32 {
+        return Err(SysError::EACCES);
     }
     Ok(0)
 }
