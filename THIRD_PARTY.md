@@ -25,7 +25,7 @@
 
 - 工程：包名/banner 标明 Chronix 派生；统一 Cargo workspace、固定工具链、构建入口、依赖及资源锁、验证工具与操作说明。
 - 平台：修复 LA64 链接/物理入口和用户程序链接脚本，构建两架构 initproc 派生测试盘。
-- C 依赖：重写 build.rs 使用固定 musl GCC/CMake 从源码构建；修复 wrapper 的 file_cache_flush CString 错误路径释放。
+- C 依赖：重写 build.rs 使用固定 musl GCC/CMake 从源码构建；修复 wrapper 的 file_cache_flush CString 错误路径释放；2026-12-01 调整 `src/file.rs::file_rename`，仅在底层改名成功后更新包装对象路径，保留原作者与许可。
 - 功能：补 fsync/fdatasync 的 FD/类型校验、ext4 脏页与块设备 flush；修复部分副核初始化、在线 CPU 选择和串口同步。双核仍未稳定，不代表全部 syscall 已验。
 - 验证：实际用户态交互、独立启动重复验收、有限 ABI/压力、隔离盘跨启动持久化与输入审计；架构/研究见 [03](docs/03-architecture-and-research.md)。
 

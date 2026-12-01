@@ -533,3 +533,9 @@ python3 automation/check_ext4_cache.py --arch la --kernel kernel-la \
 ```
 
 预期每次退出 0，`end` 为 34/0，三个 `persisted.exact` 为 true，最终 `pass` 为 true。目录保留 serial.log、result.json 和三个合成文件的磁盘读回副本；临时镜像自动移除。性能实验必须单客机串行，避免与编译或其他客机重叠；本轮环境、源码指纹、原盘和专用 IOzone 派生盘的范围分别记录在结果索引中。
+
+## B 线 rename 与 FD 回归
+
+`automation/check_ext4_rename.py` 与上节相同地接收 `--arch`、`--kernel`、`--cc`、`--out`，例如把上节命令的脚本名替换为 `check_ext4_rename.py`，结果目录换成 `tests/results/ext4-rename-rv` / `ext4-rename-la`。使用同样工具依赖和独立临时盘；预期退出 0，64 个唯一检查全部出现且通过，14 个文件的磁盘内容精确匹配。脚本核对缺失/重复输出，保留 serial.log、result.json 和读回文件。
+
+覆盖源 FD 在 rename 后的读写、dup、fstat、ftruncate、fsync、原路径重建、同路径/同 inode 无操作、NOREPLACE、错误 flags、类型错误、替换脏目标和非空目录。当前忙目标替换/忙文件 unlink 返回 EBUSY 的检查属于数据保护策略，并非已实现 POSIX 打开文件删除/替换。此策略会保守拒绝仍有其他 Arc 引用的对象，不表示精确打开数或 SMP 原子性。原版公开盘回归单独执行，不把本专项通过数当比赛得分。

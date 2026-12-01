@@ -265,5 +265,390 @@
     "judge_revision": "d1bb3a3c4b27274e196a2648518525c1a304e339",
     "evidence": "tests/results/round2-b/iozone",
     "exploratory": "rv-basic-1 and earlier io prototype are retained but not the final comparison"
+  },
+  "rename_followup": {
+    "base_head": "6811e4cc43aff04f8572b50ca7c08522498cbfa2",
+    "status": "local branch commit; integration regression and publication pending",
+    "build": "tests/results/round2-b/build/rename-v3",
+    "host_tests": 3,
+    "architectures": {
+      "rv": {
+        "kernel_sha256": "60d2c6d4405a055b57c8057d7ffc44bd8ecbf4600c578ac89e2b32df532367c2",
+        "rename": {
+          "checks": 64,
+          "end": [
+            [
+              "64",
+              "0"
+            ]
+          ],
+          "persisted": {
+            "renamed": {
+              "exact": true,
+              "bytes": 6
+            },
+            "source": {
+              "exact": true,
+              "bytes": 5
+            },
+            "same": {
+              "exact": true,
+              "bytes": 4
+            },
+            "nr-dest": {
+              "exact": true,
+              "bytes": 9
+            },
+            "nr-source": {
+              "exact": true,
+              "bytes": 4
+            },
+            "flag-a": {
+              "exact": true,
+              "bytes": 4
+            },
+            "flag-b": {
+              "exact": true,
+              "bytes": 5
+            },
+            "type-file": {
+              "exact": true,
+              "bytes": 5
+            },
+            "replace-dst": {
+              "exact": true,
+              "bytes": 6
+            },
+            "busy-dst": {
+              "exact": true,
+              "bytes": 3
+            },
+            "unlink-busy": {
+              "exact": true,
+              "bytes": 5
+            },
+            "hard-old": {
+              "exact": true,
+              "bytes": 6
+            },
+            "hard-new": {
+              "exact": true,
+              "bytes": 6
+            },
+            "dir-to/leaf": {
+              "exact": true,
+              "bytes": 4
+            }
+          },
+          "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.18)",
+          "evidence": "tests/results/round2-b/rename-v3/rv"
+        },
+        "cache": {
+          "end": [
+            [
+              "34",
+              "0"
+            ]
+          ],
+          "persisted": {
+            "durable": {
+              "exact": true,
+              "bytes": 5
+            },
+            "data": {
+              "exact": true,
+              "bytes": 8193
+            },
+            "seed": {
+              "exact": true,
+              "bytes": 8192
+            }
+          }
+        },
+        "official_prefix": {
+          "groups": {
+            "basic-musl": {
+              "passed": 102,
+              "total": 102,
+              "score": 102
+            },
+            "basic-glibc": {
+              "passed": 102,
+              "total": 102,
+              "score": 102
+            },
+            "busybox-musl": {
+              "passed": 54,
+              "total": 55,
+              "score": 54
+            },
+            "busybox-glibc": {
+              "passed": 54,
+              "total": 55,
+              "score": 54
+            },
+            "lua-musl": {
+              "passed": 9,
+              "total": 9,
+              "score": 9
+            },
+            "lua-glibc": {
+              "passed": 9,
+              "total": 9,
+              "score": 9
+            },
+            "libctest-musl": {
+              "passed": 215,
+              "total": 220,
+              "score": 215
+            },
+            "libctest-glibc": {
+              "passed": 173,
+              "total": 220,
+              "score": 173
+            }
+          },
+          "stop": "ALL_8_TARGET_GROUP_END_MARKERS",
+          "terminated_by_host": true
+        },
+        "control": {
+          "end": [],
+          "panic": false,
+          "observed_checks": 63,
+          "failed_checks": [
+            "old-fd-fstat",
+            "old-fd-pread",
+            "old-fd-read",
+            "old-fd-write",
+            "old-fd-pwrite",
+            "old-fd-ftruncate",
+            "old-fd-fsync",
+            "dup-fd-same-object",
+            "new-path-same-object",
+            "old-fd-isolated-from-recreated-path",
+            "same-path-preserved",
+            "noreplace-missing-target",
+            "noreplace-moved-data",
+            "noreplace-failure-preserves-both",
+            "exchange-rejected",
+            "exchange-preserves-both",
+            "whiteout-rejected",
+            "whiteout-preserves-source",
+            "whiteout-target-absent",
+            "open-target-busy",
+            "open-target-paths-preserved",
+            "open-target-fds-preserved",
+            "closed-target-retry",
+            "closed-target-retry-source-fd",
+            "closed-target-retry-fsync",
+            "unlink-open-busy",
+            "unlink-busy-name-preserved",
+            "unlink-busy-fd-preserved",
+            "unlink-after-close",
+            "hardlink-old-name-preserved",
+            "nonempty-directory-rejected",
+            "nonempty-directory-source-preserved"
+          ],
+          "evidence": "tests/results/round2-b/rename-control-v4/rv"
+        }
+      },
+      "la": {
+        "kernel_sha256": "5a2a7ce4c342798d3250d1abc2565ccaca5403affa4bbfcbb1c245dbf618141c",
+        "rename": {
+          "checks": 64,
+          "end": [
+            [
+              "64",
+              "0"
+            ]
+          ],
+          "persisted": {
+            "renamed": {
+              "exact": true,
+              "bytes": 6
+            },
+            "source": {
+              "exact": true,
+              "bytes": 5
+            },
+            "same": {
+              "exact": true,
+              "bytes": 4
+            },
+            "nr-dest": {
+              "exact": true,
+              "bytes": 9
+            },
+            "nr-source": {
+              "exact": true,
+              "bytes": 4
+            },
+            "flag-a": {
+              "exact": true,
+              "bytes": 4
+            },
+            "flag-b": {
+              "exact": true,
+              "bytes": 5
+            },
+            "type-file": {
+              "exact": true,
+              "bytes": 5
+            },
+            "replace-dst": {
+              "exact": true,
+              "bytes": 6
+            },
+            "busy-dst": {
+              "exact": true,
+              "bytes": 3
+            },
+            "unlink-busy": {
+              "exact": true,
+              "bytes": 5
+            },
+            "hard-old": {
+              "exact": true,
+              "bytes": 6
+            },
+            "hard-new": {
+              "exact": true,
+              "bytes": 6
+            },
+            "dir-to/leaf": {
+              "exact": true,
+              "bytes": 4
+            }
+          },
+          "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.18)",
+          "evidence": "tests/results/round2-b/rename-v3/la"
+        },
+        "cache": {
+          "end": [
+            [
+              "34",
+              "0"
+            ]
+          ],
+          "persisted": {
+            "durable": {
+              "exact": true,
+              "bytes": 5
+            },
+            "data": {
+              "exact": true,
+              "bytes": 8193
+            },
+            "seed": {
+              "exact": true,
+              "bytes": 8192
+            }
+          }
+        },
+        "official_prefix": {
+          "groups": {
+            "basic-musl": {
+              "passed": 102,
+              "total": 102,
+              "score": 102
+            },
+            "basic-glibc": {
+              "passed": 102,
+              "total": 102,
+              "score": 102
+            },
+            "busybox-musl": {
+              "passed": 54,
+              "total": 55,
+              "score": 54
+            },
+            "busybox-glibc": {
+              "passed": 54,
+              "total": 55,
+              "score": 54
+            },
+            "lua-musl": {
+              "passed": 9,
+              "total": 9,
+              "score": 9
+            },
+            "lua-glibc": {
+              "passed": 9,
+              "total": 9,
+              "score": 9
+            },
+            "libctest-musl": {
+              "passed": 217,
+              "total": 220,
+              "score": 217
+            },
+            "libctest-glibc": {
+              "passed": 177,
+              "total": 220,
+              "score": 177
+            }
+          },
+          "stop": "ALL_8_TARGET_GROUP_END_MARKERS",
+          "terminated_by_host": true
+        },
+        "control": {
+          "end": [],
+          "panic": false,
+          "observed_checks": 63,
+          "failed_checks": [
+            "old-fd-fstat",
+            "old-fd-pread",
+            "old-fd-read",
+            "old-fd-write",
+            "old-fd-pwrite",
+            "old-fd-ftruncate",
+            "old-fd-fsync",
+            "dup-fd-same-object",
+            "new-path-same-object",
+            "old-fd-isolated-from-recreated-path",
+            "same-path-preserved",
+            "noreplace-missing-target",
+            "noreplace-moved-data",
+            "noreplace-failure-preserves-both",
+            "exchange-rejected",
+            "exchange-preserves-both",
+            "whiteout-rejected",
+            "whiteout-preserves-source",
+            "whiteout-target-absent",
+            "open-target-busy",
+            "open-target-paths-preserved",
+            "open-target-fds-preserved",
+            "closed-target-retry",
+            "closed-target-retry-source-fd",
+            "closed-target-retry-fsync",
+            "unlink-open-busy",
+            "unlink-busy-name-preserved",
+            "unlink-busy-fd-preserved",
+            "unlink-after-close",
+            "hardlink-old-name-preserved",
+            "nonempty-directory-rejected",
+            "nonempty-directory-source-preserved"
+          ],
+          "evidence": "tests/results/round2-b/rename-control-v4/la"
+        }
+      }
+    },
+    "source_sha256": {
+      "os/src/fs/ext4/file.rs": "9ff10150d20f519d1d13cd19e5b428da46d7f5d03a29b67980bfdcfa4e366902",
+      "os/src/fs/ext4/inode.rs": "32dd2e252f22a4bd7a719c4dfa498ee1ab506823d5e273668578a1a1cc03b5ac",
+      "os/src/syscall/fs.rs": "fb27eedeeffda02299aa061213cf4b1ce0284b67b28b8b3edd0d6b7058de7cb0",
+      "third_party/lwext4_rust/src/file.rs": "8bee8cac334641dbd8576eaa2d28ca8f1a42f8fe7c18323606345fd389bed461",
+      "automation/check_ext4_rename.py": "426eb2c152359f8185c3f821e22f28e82a109038b4f9d39141cb177caf2ea413",
+      "tests/guest/ext4_rename.c": "412c2037c1afc3a9e1c2ee909da5d3b151f2258a6bedac86dd24919e22eb3e95"
+    },
+    "iozone": "NOT_RERUN; previous scores belong to 6811e4c",
+    "platform": "NOT_SUBMITTED",
+    "limitations": [
+      "Open/aliased unlink or replacement targets conservatively return EBUSY, not full POSIX lifecycle support",
+      "Arc count is not an exact open count or SMP atomic protection",
+      "Replacement remove-then-rename failure atomicity not solved",
+      "Moved directory descendant paths not repaired",
+      "Full official disk and SMP not accepted"
+    ]
   }
 }

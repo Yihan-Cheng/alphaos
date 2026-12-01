@@ -669,17 +669,28 @@ impl Inode for Ext4Inode {
                     _ => unimplemented!(),
                 };
             }
-            let _ = match new_mode {
+            if new_mode == InodeMode::DIR && new.ls().iter().any(|name| name != "." && name != "..") {
+                return Err(SysError::ENOTEMPTY);
+            }
+            // The backend immediately frees replaced inodes. Until it has an
+            // open-inode lifetime protocol, conservatively reject targets held
+            // beyond their dentry and this call (open files or other aliases).
+            if Arc::strong_count(&new) > 2 {
+                return Err(SysError::EBUSY);
+            }
+            match new_mode {
                 InodeMode::FILE => file.file_remove(target),
                 InodeMode::DIR => file.dir_rm(target),
                 _ => unimplemented!(),
-            };
+            }.map_err(SysError::from_i32)?;
+            // The removed target must not flush stale pages into the reused path.
+            new.clean_cached();
         }
-        let _ = match old_mode {
+        match old_mode {
             InodeMode::FILE => file.file_rename(old_path, target),
             InodeMode::DIR => file.dir_mv(old_path, target),
             _ => unimplemented!(),
-        };
+        }.map_err(SysError::from_i32)?;
         Ok(())
     }
 

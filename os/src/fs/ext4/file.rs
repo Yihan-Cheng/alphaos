@@ -45,6 +45,8 @@ pub struct Ext4File {
     readable: bool,
     writable: bool,
     inner: UPSafeCell<FileInner>,
+    // Open descriptions retain the file independently of pathname changes.
+    opened_inode: Arc<dyn Inode>,
 }
 
 unsafe impl Send for Ext4File {}
@@ -53,7 +55,9 @@ unsafe impl Sync for Ext4File {}
 impl Ext4File {
     /// Construct an Ext4File from a dentry
     pub fn new(readable: bool, writable: bool, dentry: Arc<dyn Dentry>) -> Self {
+        let opened_inode = dentry.inode().expect("opening a negative ext4 dentry");
         Self {
+            opened_inode,
             readable,
             writable,
             inner: UPSafeCell::new(FileInner { 
@@ -66,7 +70,7 @@ impl Ext4File {
 
     /// Read all data inside a inode into vector
     pub fn read_all(&self) -> Vec<u8> {
-        let inode = self.dentry().unwrap().inode().unwrap();
+        let inode = self.opened_inode.clone();
         let mut buffer = [0u8; PAGE_SIZE];
         let mut v: Vec<u8> = Vec::new();
         loop {
@@ -86,6 +90,9 @@ impl File for Ext4File {
     fn file_inner(&self) -> &FileInner {
         self.inner.exclusive_access()
     }
+    fn inode(&self) -> Result<Arc<dyn Inode>, SysError> {
+        Ok(self.opened_inode.clone())
+    }
     fn readable(&self) -> bool {
         self.readable
     }
@@ -98,9 +105,9 @@ impl File for Ext4File {
     }
 
     async fn read(&self, buf: &mut [u8]) -> Result<usize, SysError> {
-        let inode = self.dentry().unwrap().inode().unwrap();
+        let inode = self.opened_inode.clone();
 
-        let size = inode.cache_read_at(self.pos(), buf).unwrap();
+        let size = inode.cache_read_at(self.pos(), buf).map_err(SysError::from_i32)?;
         self.seek(SeekFrom::Current(size as i64)).expect("seek failed");
         Ok(size)
     }
@@ -109,21 +116,21 @@ impl File for Ext4File {
             self.set_pos(self.size());
         }
         let pos = self.pos();
-        let inode = self.dentry().unwrap().inode().unwrap();
-        let size = inode.cache_write_at(pos, buf).unwrap();
+        let inode = self.opened_inode.clone();
+        let size = inode.cache_write_at(pos, buf).map_err(SysError::from_i32)?;
         self.set_pos(pos + size);
         Ok(size)
     }
 
     async fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, SysError> {
-        let inode = self.dentry().unwrap().inode().unwrap();
-        let size = inode.cache_read_at(offset, buf).unwrap();
+        let inode = self.opened_inode.clone();
+        let size = inode.cache_read_at(offset, buf).map_err(SysError::from_i32)?;
         Ok(size)
     }
     
     async fn write_at(&self, offset: usize, buf: &[u8]) -> Result<usize, SysError> {
-        let inode = self.dentry().unwrap().inode().unwrap();
-        let size = inode.cache_write_at(offset, buf).unwrap();
+        let inode = self.opened_inode.clone();
+        let size = inode.cache_write_at(offset, buf).map_err(SysError::from_i32)?;
         Ok(size)
     }
 }

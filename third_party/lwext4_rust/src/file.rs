@@ -140,9 +140,6 @@ impl Ext4File {
         let c_path = CString::new(path).expect("CString::new failed");
         let c_path_raw = c_path.clone().into_raw();
 
-        if self.file_path == c_path {
-            self.file_path = CString::new(new_path).expect("CString::new failed when change self path");
-        }
 
         let c_new_path = CString::new(new_path).expect("CString::new failed");
         let c_new_path = c_new_path.into_raw();
@@ -154,6 +151,9 @@ impl Ext4File {
         if r != EOK as i32 {
             error!("ext4_frename error: rc = {}", r);
             return Err(r);
+        }
+        if self.file_path == c_path {
+            self.file_path = CString::new(new_path).expect("CString::new failed when change self path");
         }
         Ok(EOK as usize)
     }

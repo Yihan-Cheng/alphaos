@@ -293,9 +293,17 @@ pub fn sys_fstatat(dirfd: isize, pathname: *const u8, stat_buf: usize, flags: i3
     let at_flags = AtFlags::from_bits_truncate(flags);
     let o_flags = OpenFlags::from_bits_truncate(flags);
     let task = current_task().unwrap().clone();
-    let dentry = at_helper(task.clone(), dirfd, pathname, at_flags)?;
-    log::debug!("fstatat dirfd {}, path {}, at_flags {:?}, oflags {:?}", dirfd, dentry.path(), at_flags, o_flags);
-    let inode = dentry.inode().ok_or(SysError::ENOENT)?;
+    let path = user_path_to_string(UserPtrRaw::new(pathname), &mut task.get_vm_space().lock())?;
+    let inode = if path.is_empty() && at_flags.contains(AtFlags::AT_EMPTY_PATH)
+        && dirfd as i32 != AtFlags::AT_FDCWD.bits()
+    {
+        // Empty-path metadata queries refer to the opened object, which
+        // remains valid after its original dentry is detached.
+        task.with_fd_table(|t| t.get_file(dirfd as usize))?.inode()?
+    } else {
+        at_helper1(task.clone(), dirfd, &path, at_flags)?.inode().ok_or(SysError::ENOENT)?
+    };
+    log::debug!("fstatat dirfd {}, path {}, at_flags {:?}, oflags {:?}", dirfd, path, at_flags, o_flags);
     // debug_assert!(dentry.is_negative() == false);
     inode.clone().access()?;
     let stat = inode.getattr();
@@ -448,11 +456,14 @@ pub fn sys_statx(dirfd: isize, pathname: *const u8, flags: i32, mask: u32, statx
 
     log::debug!("[sys_statx]: statx dirfd: {}, path: {}, at_flags {:?}, open_flags: {:?}", dirfd, path, at_flags, open_flags);
 
-    let dentry = at_helper(task.clone(), dirfd, pathname, at_flags)?;
-    if dentry.state() == DentryState::NEGATIVE && dentry.inode().is_none() {
-        return Err(SysError::ENOENT);
-    }
-    let inode = dentry.inode().unwrap();
+    let inode = if path.is_empty() && at_flags.contains(AtFlags::AT_EMPTY_PATH)
+        && dirfd as i32 != AtFlags::AT_FDCWD.bits()
+    {
+        // LoongArch musl fstat uses statx with AT_EMPTY_PATH.
+        task.with_fd_table(|t| t.get_file(dirfd as usize))?.inode()?
+    } else {
+        at_helper1(task.clone(), dirfd, &path, at_flags)?.inode().ok_or(SysError::ENOENT)?
+    };
     let statx_ptr = statx_buf.0 as *mut Xstat;
     let statx = inode.getxattr(mask);
     unsafe {
@@ -557,15 +568,18 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
         }
     }
 
-    // should clear inode first to drop inode (flush datas to disk)
-    dentry.clear_inode();
-    inode.clean_cached();
-    drop(inode);
-    // use parent inode to remove the inode in the fs
+    // This path-based backend immediately frees unlinked files. Refuse open
+    // or aliased objects until backend lifetime retention is implemented.
+    if Arc::strong_count(&inode) > 2 {
+        return Err(SysError::EBUSY);
+    }
+    // Do not invalidate the namespace/cache when backend removal fails.
     let name = dentry.name();
     let parent = dentry.parent().unwrap();
     parent.inode().unwrap().remove(&name, inode_mode)
         .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
+    dentry.clear_inode();
+    inode.clean_cached();
     parent.remove_child(&name);
 
     Ok(0)
@@ -1461,11 +1475,19 @@ pub fn sys_renameat2(old_dirfd: isize, old_path: *const u8, new_dirfd: isize, ne
     let new_path = user_path_to_string(UserPtrRaw::new(new_path), &mut task.vm_space.lock())?;
     log::debug!(" rename {} -> {}, using flags {:?}", old_path, new_path, flags);
 
+    // These operations are not implemented by this backend. Never turn them
+    // into an ordinary destructive rename while reporting success.
     if flags.contains(RenameFlags::RENAME_EXCHANGE)
-            && (flags.contains(RenameFlags::RENAME_NOREPLACE)
-                || flags.contains(RenameFlags::RENAME_WHITEOUT))
+        || flags.contains(RenameFlags::RENAME_WHITEOUT)
     {
-        return Err(SysError::EINVAL);
+        return Err(SysError::EOPNOTSUPP);
+    }
+    let old_inode = old_dentry.inode().ok_or(SysError::ENOENT)?;
+    if flags.contains(RenameFlags::RENAME_NOREPLACE) && !new_dentry.is_negative() {
+        return Err(SysError::EEXIST);
+    }
+    if Arc::ptr_eq(&old_dentry, &new_dentry) || old_dentry.path() == new_dentry.path() {
+        return Ok(0);
     }
     // the new dentry can not be the descendant of the old dentry
     let mut parent_opt = new_dentry.parent();
@@ -1476,14 +1498,19 @@ pub fn sys_renameat2(old_dirfd: isize, old_path: *const u8, new_dirfd: isize, ne
         parent_opt = parent.parent();
     }
 
-    if new_dentry.state() == DentryState::NEGATIVE && flags.contains(RenameFlags::RENAME_EXCHANGE) {
-        return Err(SysError::ENOENT);
-    } else if flags.contains(RenameFlags::RENAME_NOREPLACE) {
-        return Err(SysError::EEXIST);
+    let target_parent = new_dentry.parent().ok_or(SysError::EBUSY)?;
+    let parent_inode = target_parent.inode().ok_or(SysError::ENOENT)?;
+    let source_fs = old_inode.inode_inner().super_block.as_ref().and_then(|s| s.upgrade())
+        .ok_or(SysError::EXDEV)?;
+    let target_fs = parent_inode.inode_inner().super_block.as_ref().and_then(|s| s.upgrade())
+        .ok_or(SysError::EXDEV)?;
+    if !Arc::ptr_eq(&source_fs, &target_fs) {
+        return Err(SysError::EXDEV);
     }
-
-    let old_inode = old_dentry.inode().ok_or(SysError::ENOENT)?;
     let new_inode = new_dentry.inode();
+    if new_inode.as_ref().map_or(false, |inode| Arc::ptr_eq(inode, &old_inode)) {
+        return Ok(0);
+    }
     log::debug!("old inode size {}", old_inode.getattr().st_size);
     old_inode.rename(&new_dentry.path(), new_inode)?;
     new_dentry.set_inode(old_inode.clone());
@@ -1492,14 +1519,7 @@ pub fn sys_renameat2(old_dirfd: isize, old_path: *const u8, new_dirfd: isize, ne
 
     log::debug!("old dentry {}, old inode size {}; new dentry {}, new inode size {}", old_dentry.path(), old_inode.getattr().st_size, new_dentry.path(), new_dentry.inode().map(|i| i.getattr().st_size).unwrap_or(0));
 
-    // warning: due to lwext4 unsupport for RENAME_EXCHANGE
-    if flags.contains(RenameFlags::RENAME_EXCHANGE) {
-        if let Some(inode) = new_dentry.inode() {
-            old_dentry.set_inode(inode);
-        }
-    } else {
-        old_dentry.clear_inode();
-    }
+    old_dentry.clear_inode();
     Ok(0)
 }
 
@@ -1511,8 +1531,7 @@ pub fn sys_ftruncate(fildes: usize, length: usize) -> SysResult {
     }
     log::info!("[sys_ftruncate] fd {} truncate size to {}", fildes, length);
     let file = task.with_fd_table(|f| f.get_file(fildes))?;
-    let dentry = file.dentry().ok_or(SysError::EINVAL)?;
-    dentry.inode().ok_or(SysError::EINVAL)?.truncate(length)?;
+    file.inode()?.truncate(length)?;
     Ok(0)
 }
 
