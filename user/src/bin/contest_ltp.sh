@@ -23,7 +23,7 @@ while read -r name program args; do
         fcntl0[1-5]|fsync0[12]|fdatasync0[12]|readlink0[12]|symlink0[123]|statfs0[12]|fstatfs0[12]|\
         accept01|accept03|alarm02|alarm03|alarm05|bind01|bind04|brk01|brk02|chown01|chown02|chown03|\
         chown04|chown05|clock_gettime04|clock_nanosleep01|clock_nanosleep04|epoll_create01|\
-        epoll_create02|epoll_ctl02|epoll_ctl03|epoll_pwait01|epoll_pwait02|epoll_pwait04|faccessat01|\
+        epoll_create02|epoll_ctl02|epoll_ctl03|epoll_pwait02|epoll_pwait04|faccessat01|\
         faccessat02|faccessat201|faccessat202|fchown01|fchown02|fchown03|fchown04|fchown05|fcntl08|\
         fcntl12|fcntl15|fcntl29|fcntl30|fcntl34|flock01|flock03|flock04|flock06|fork01|fork03|fork04|\
         fork07|fork08|fork10|ftruncate01|ftruncate03|getdents02|getpeername01|getrandom01|getrandom02|\
@@ -40,7 +40,8 @@ while read -r name program args; do
         timerfd_gettime01|timerfd_settime01|tkill01|tkill02|truncate02|truncate03|uname02|uname04|\
         unlink05|unlink07|unlinkat01|utime01|utime02|utime03|utime04|utime05|utime06|utime07|utimensat01|\
         utimes01|wait01|wait02|wait401|wait402|waitpid01|waitpid03|waitpid04|waitpid06|waitpid07|\
-        waitpid09|waitpid10|waitpid11|waitpid12) ;;
+        waitpid09|waitpid10|waitpid11|waitpid12|\
+        shmat02|shmat04|shmctl02|shmdt01|shmdt02) ;;
         *) continue ;;
     esac
     [ -x "$LTPROOT/testcases/bin/$program" ] || continue

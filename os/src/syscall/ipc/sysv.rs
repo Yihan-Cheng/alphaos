@@ -91,8 +91,9 @@ pub fn sys_shmat(shmid: i32, mut shmaddr: VirtAddr, shmflg: i32) -> SysResult {
     if let Some(shm) = sysv::SHM_MANAGER.get(shmid as usize) {
         let task = current_task().unwrap();
         let mut vm = task.get_vm_space().lock();
+        let size = shm.shmid_ds.lock().segsz;
         let ret = vm.alloc_anon_area(
-            shmaddr, shm.shmid_ds.lock().segsz, perm, 
+            shmaddr, size, perm,
             MmapFlags::MAP_SHARED, 
             Some(shm.clone())
         )?;
@@ -115,7 +116,10 @@ pub fn sys_shmdt(shmaddr: VirtAddr) -> SysResult {
     if let Some(vma) = vm_space.get_area_ref(shmaddr) {
         if let UserVmFile::Shm(shm) = vma.file.clone() {
             assert!(vma.map_flags.contains(MapFlags::SHARED));
-            let len = vma.range_va.clone().count();
+            if vma.range_va.start != shmaddr || shm.shmid_ds.lock().nattch == 0 {
+                return Err(SysError::EINVAL);
+            }
+            let len = vma.range_va.end.0 - vma.range_va.start.0;
             vm_space.unmap(shmaddr, len)?;
             shm.shmid_ds.lock().detach(task.pid());
             return Ok(0);

@@ -138,28 +138,32 @@ impl ShmManager {
         }
     }
     pub fn alloc(&self, size: usize, pid: usize) -> Option<Arc<ShmObj>> {
+        let mut files = self.files.lock();
         let id = self.id_alloc.lock().alloc()?;
         let shm = Arc::new(ShmObj::new(id, size, pid));
-        self.files.lock().insert(id, shm.clone());
+        files.insert(id, shm.clone());
         Some(shm)
     }
+
     pub fn alloc_at(&self, size: usize, pid: usize, id: usize) -> Option<Arc<ShmObj>> {
         if id == 0 {
             return self.alloc(size, pid);
         }
-        if let Some(file) = self.files.lock().get(&id).cloned() {
-            Some(file)
-        } else {
-            self.id_alloc.lock().alloc_at(id)?;
-            let shm = Arc::new(ShmObj::new(id, size, pid));
-            self.files.lock().insert(id, shm.clone());
-            Some(shm)
+        let mut files = self.files.lock();
+        if let Some(file) = files.get(&id) {
+            return Some(file.clone());
         }
+        self.id_alloc.lock().alloc_at(id)?;
+        let shm = Arc::new(ShmObj::new(id, size, pid));
+        files.insert(id, shm.clone());
+        Some(shm)
     }
-    ///
+
     pub fn remove(&self, id: usize) -> Option<Arc<ShmObj>> {
-        let _ = SHM_MANAGER.id_alloc.lock().dealloc(id);
-        self.files.lock().remove(&id)
+        let mut files = self.files.lock();
+        let shm = files.remove(&id)?;
+        let _ = self.id_alloc.lock().dealloc(id);
+        Some(shm)
     }
 }
 
