@@ -608,39 +608,34 @@ pub fn sys_symlinkat(old_path_ptr: *const u8, new_dirfd: isize, new_path_ptr: *c
     Ok(0)
 }
 
-/// Modify the permissions of a file or directory relative to a certain
-/// directory or location
-pub fn sys_fchmodat(dirfd: isize, pathname: *const u8, mode: u32, flags: i32) -> SysResult {
-    let task = current_task().unwrap().clone();
-    let mode = InodeMode::from_bits_truncate(mode);
-    let at_flags = AtFlags::from_bits_truncate(flags);
-    let path = UserPtrRaw::new(pathname)
-        .cstr_slice(&mut task.vm_space.lock())?
-        .to_str()
-        .unwrap()
-        .to_string();
-    log::info!("[sys_fchmodat] task {} change {} mode to {:?}, flags", task.tid(), path, mode);
-    let dentry = at_helper(task, dirfd, pathname, at_flags)?;
-    if dentry.is_negative() && dentry.inode().is_none() {
-        return Err(SysError::ENOENT);
+fn chmod_inode(inode: &dyn crate::fs::vfs::Inode, uid: i32, mode: u32) -> SysResult {
+    let metadata = inode.inode_inner();
+    if uid != 0 && uid as u32 != metadata.uid() {
+        return Err(SysError::EPERM);
     }
-    let inode = dentry.inode().unwrap();
-    let inode_type = inode.inode_type();
-    inode.inode_inner().set_mode(mode | inode_type);
+    let permissions = InodeMode::from_bits_truncate(mode & 0o7777);
+    metadata.set_mode(inode.inode_type() | permissions);
     Ok(0)
 }
 
-/// The fchmod() function shall be equivalent to chmod() except that
-/// the file whose permissions are changed is specified by the file
-/// descriptor fildes.
-pub fn sys_fchmod(fd: isize, mode: u32) -> SysResult {
+/// Modify the permissions of a file relative to a directory descriptor.
+pub fn sys_fchmodat(dirfd: isize, pathname: *const u8, mode: u32, flags: i32) -> SysResult {
     let task = current_task().unwrap().clone();
-    let file = task.with_fd_table(|t| t.get_file(fd as usize))?;
-    let mode = InodeMode::from_bits_truncate(mode);
-    let inode = file.inode().unwrap();
-    let inode_type = inode.inode_type();
-    inode.inode_inner().set_mode(mode | inode_type);
-    Ok(0)
+    let uid = task.euid();
+    let dentry = at_helper(task, dirfd, pathname, AtFlags::from_bits_truncate(flags))?;
+    if dentry.is_negative() {
+        return Err(SysError::ENOENT);
+    }
+    let inode = dentry.inode().ok_or(SysError::ENOENT)?;
+    chmod_inode(inode.as_ref(), uid, mode)
+}
+
+/// Modify the permissions of an open file.
+pub fn sys_fchmod(fd: isize, mode: u32) -> SysResult {
+    let task = current_task().unwrap();
+    let file = task.with_fd_table(|table| table.get_file(fd as usize))?;
+    let inode = file.inode()?;
+    chmod_inode(inode.as_ref(), task.euid(), mode)
 }
 
 /// change the owner and group of a file
