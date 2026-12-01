@@ -1,0 +1,911 @@
+最后一次提交时间：2026-11-30 18:13:18
+
+Accpted
+
+评测完成
+开始时间：2026-11-30 18:13:36.212670+08:00
+
+结束时间：2026-11-30 19:01:36.653815+08:00
+
+总分：1720.1777571637856
+
+得分详情
+测试点	glibc-la	glibc-rv	musl-la	musl-rv	总分
+basic	91	91	91	91	364
+busybox	54	54	54	54	216
+cyclictest	4.0	4.0	0.0	4.013237976558126	12.013237976558127
+iozone	20.0	20.0	20.0	20.0	80.0
+iperf	6.0	6.0	6.0	6.0	24.0
+libcbench	31.961815100365563	28.8678640850866	29.603808959863297	27.29506804014401	117.72855618545947
+libctest	-	-	216	215	431
+lmbench	32.39977418288338	28.373797552128025	40.54605940894224	34.57423447073465	135.8938656146883
+ltp	512	512	508	508	2040
+lua	9	9	9	9	36
+netperf	5.419625317826818	5.060277202945281	5.182957445918239	5.03139958828344	20.69425955497378
+总分	765.7812146010757	758.3019388401599	979.3328258147237	973.9139400757201	1720.1777571637856
+basic-glibc
+测试点	rv	la	总分
+pass	all	score	pass	all	score
+test_brk	3	3	3	3	3	3	6
+test_chdir	1	3	1	1	3	1	2
+test_clone	4	4	4	4	4	4	8
+test_close	2	2	2	2	2	2	4
+test_dup	2	2	2	2	2	2	4
+test_dup2	2	2	2	2	2	2	4
+test_execve	1	3	1	1	3	1	2
+test_exit	2	2	2	2	2	2	4
+test_fork	3	3	3	3	3	3	6
+test_fstat	3	3	3	3	3	3	6
+test_getcwd	2	2	2	2	2	2	4
+test_getdents	5	5	5	5	5	5	10
+test_getpid	3	3	3	3	3	3	6
+test_getppid	2	2	2	2	2	2	4
+test_gettimeofday	3	3	3	3	3	3	6
+test_mkdir	3	3	3	3	3	3	6
+test_mmap	3	3	3	3	3	3	6
+test_mount	2	5	2	2	5	2	4
+test_munmap	4	4	4	4	4	4	8
+test_open	3	3	3	3	3	3	6
+test_openat	4	4	4	4	4	4	8
+test_pipe	4	4	4	4	4	4	8
+test_read	3	3	3	3	3	3	6
+test_sleep	2	2	2	2	2	2	4
+test_times	6	6	6	6	6	6	12
+test_umount	2	5	2	2	5	2	4
+test_uname	2	2	2	2	2	2	4
+test_unlink	1	2	1	1	2	1	2
+test_wait	4	4	4	4	4	4	8
+test_waitpid	4	4	4	4	4	4	8
+test_write	2	2	2	2	2	2	4
+test_yield	4	4	4	4	4	4	8
+总分			91			91	182
+
+basic-musl
+测试点	rv	la	总分
+pass	all	score	pass	all	score
+test_brk	3	3	3	3	3	3	6
+test_chdir	1	3	1	1	3	1	2
+test_clone	4	4	4	4	4	4	8
+test_close	2	2	2	2	2	2	4
+test_dup	2	2	2	2	2	2	4
+test_dup2	2	2	2	2	2	2	4
+test_execve	1	3	1	1	3	1	2
+test_exit	2	2	2	2	2	2	4
+test_fork	3	3	3	3	3	3	6
+test_fstat	3	3	3	3	3	3	6
+test_getcwd	2	2	2	2	2	2	4
+test_getdents	5	5	5	5	5	5	10
+test_getpid	3	3	3	3	3	3	6
+test_getppid	2	2	2	2	2	2	4
+test_gettimeofday	3	3	3	3	3	3	6
+test_mkdir	3	3	3	3	3	3	6
+test_mmap	3	3	3	3	3	3	6
+test_mount	2	5	2	2	5	2	4
+test_munmap	4	4	4	4	4	4	8
+test_open	3	3	3	3	3	3	6
+test_openat	4	4	4	4	4	4	8
+test_pipe	4	4	4	4	4	4	8
+test_read	3	3	3	3	3	3	6
+test_sleep	2	2	2	2	2	2	4
+test_times	6	6	6	6	6	6	12
+test_umount	2	5	2	2	5	2	4
+test_uname	2	2	2	2	2	2	4
+test_unlink	1	2	1	1	2	1	2
+test_wait	4	4	4	4	4	4	8
+test_waitpid	4	4	4	4	4	4	8
+test_write	2	2	2	2	2	2	4
+test_yield	4	4	4	4	4	4	8
+总分			91			91	182
+
+busybox-glibc
+测试点	rv	la	总分
+pass	all	score	pass	all	score
+busybox [ -f test.txt ]	1	1	1	1	1	1	2
+busybox ash -c exit	1	1	1	1	1	1	2
+busybox basename /aaa/bbb	1	1	1	1	1	1	2
+busybox cal	1	1	1	1	1	1	2
+busybox cat test.txt	1	1	1	1	1	1	2
+busybox clear	1	1	1	1	1	1	2
+busybox cp busybox_cmd.txt busybox_cmd.bak	1	1	1	1	1	1	2
+busybox cut -c 3 test.txt	1	1	1	1	1	1	2
+busybox date	1	1	1	1	1	1	2
+busybox df	1	1	1	1	1	1	2
+busybox dirname /aaa/bbb	1	1	1	1	1	1	2
+busybox dmesg	1	1	1	1	1	1	2
+busybox du	1	1	1	1	1	1	2
+busybox echo "#### file opration test"	1	1	1	1	1	1	2
+busybox echo "#### independent command test"	1	1	1	1	1	1	2
+busybox echo "1111111" >> test.txt	1	1	1	1	1	1	2
+busybox echo "2222222" >> test.txt	1	1	1	1	1	1	2
+busybox echo "aaaaaaa" >> test.txt	1	1	1	1	1	1	2
+busybox echo "bbbbbbb" >> test.txt	1	1	1	1	1	1	2
+busybox echo "ccccccc" >> test.txt	1	1	1	1	1	1	2
+busybox echo "hello world" > test.txt	1	1	1	1	1	1	2
+busybox expr 1 + 1	1	1	1	1	1	1	2
+busybox false	1	1	1	1	1	1	2
+busybox find -name "busybox_cmd.txt"	1	1	1	1	1	1	2
+busybox free	1	1	1	1	1	1	2
+busybox grep hello busybox_cmd.txt	1	1	1	1	1	1	2
+busybox head test.txt	1	1	1	1	1	1	2
+busybox hexdump -C test.txt	1	1	1	1	1	1	2
+busybox hwclock	1	1	1	1	1	1	2
+busybox kill 10	0	1	0	0	1	0	0
+busybox ls	1	1	1	1	1	1	2
+busybox md5sum test.txt	1	1	1	1	1	1	2
+busybox mkdir test_dir	1	1	1	1	1	1	2
+busybox more test.txt	1	1	1	1	1	1	2
+busybox mv test_dir test	1	1	1	1	1	1	2
+busybox od test.txt	1	1	1	1	1	1	2
+busybox printf "abcn"	1	1	1	1	1	1	2
+busybox ps	1	1	1	1	1	1	2
+busybox pwd	1	1	1	1	1	1	2
+busybox rm busybox_cmd.bak	1	1	1	1	1	1	2
+busybox rm test.txt	1	1	1	1	1	1	2
+busybox rmdir test	1	1	1	1	1	1	2
+busybox sh -c 'sleep 5' & ./busybox kill $!	1	1	1	1	1	1	2
+busybox sh -c exit	1	1	1	1	1	1	2
+busybox sleep 1	1	1	1	1	1	1	2
+busybox sort test.txt | ./busybox uniq	1	1	1	1	1	1	2
+busybox stat test.txt	1	1	1	1	1	1	2
+busybox strings test.txt	1	1	1	1	1	1	2
+busybox tail test.txt	1	1	1	1	1	1	2
+busybox touch test.txt	1	1	1	1	1	1	2
+busybox true	1	1	1	1	1	1	2
+busybox uname	1	1	1	1	1	1	2
+busybox uptime	1	1	1	1	1	1	2
+busybox wc test.txt	1	1	1	1	1	1	2
+busybox which ls	1	1	1	1	1	1	2
+总分			54			54	108
+
+busybox-musl
+测试点	rv	la	总分
+pass	all	score	pass	all	score
+busybox [ -f test.txt ]	1	1	1	1	1	1	2
+busybox ash -c exit	1	1	1	1	1	1	2
+busybox basename /aaa/bbb	1	1	1	1	1	1	2
+busybox cal	1	1	1	1	1	1	2
+busybox cat test.txt	1	1	1	1	1	1	2
+busybox clear	1	1	1	1	1	1	2
+busybox cp busybox_cmd.txt busybox_cmd.bak	1	1	1	1	1	1	2
+busybox cut -c 3 test.txt	1	1	1	1	1	1	2
+busybox date	1	1	1	1	1	1	2
+busybox df	1	1	1	1	1	1	2
+busybox dirname /aaa/bbb	1	1	1	1	1	1	2
+busybox dmesg	1	1	1	1	1	1	2
+busybox du	1	1	1	1	1	1	2
+busybox echo "#### file opration test"	1	1	1	1	1	1	2
+busybox echo "#### independent command test"	1	1	1	1	1	1	2
+busybox echo "1111111" >> test.txt	1	1	1	1	1	1	2
+busybox echo "2222222" >> test.txt	1	1	1	1	1	1	2
+busybox echo "aaaaaaa" >> test.txt	1	1	1	1	1	1	2
+busybox echo "bbbbbbb" >> test.txt	1	1	1	1	1	1	2
+busybox echo "ccccccc" >> test.txt	1	1	1	1	1	1	2
+busybox echo "hello world" > test.txt	1	1	1	1	1	1	2
+busybox expr 1 + 1	1	1	1	1	1	1	2
+busybox false	1	1	1	1	1	1	2
+busybox find -name "busybox_cmd.txt"	1	1	1	1	1	1	2
+busybox free	1	1	1	1	1	1	2
+busybox grep hello busybox_cmd.txt	1	1	1	1	1	1	2
+busybox head test.txt	1	1	1	1	1	1	2
+busybox hexdump -C test.txt	1	1	1	1	1	1	2
+busybox hwclock	1	1	1	1	1	1	2
+busybox kill 10	0	1	0	0	1	0	0
+busybox ls	1	1	1	1	1	1	2
+busybox md5sum test.txt	1	1	1	1	1	1	2
+busybox mkdir test_dir	1	1	1	1	1	1	2
+busybox more test.txt	1	1	1	1	1	1	2
+busybox mv test_dir test	1	1	1	1	1	1	2
+busybox od test.txt	1	1	1	1	1	1	2
+busybox printf "abcn"	1	1	1	1	1	1	2
+busybox ps	1	1	1	1	1	1	2
+busybox pwd	1	1	1	1	1	1	2
+busybox rm busybox_cmd.bak	1	1	1	1	1	1	2
+busybox rm test.txt	1	1	1	1	1	1	2
+busybox rmdir test	1	1	1	1	1	1	2
+busybox sh -c 'sleep 5' & ./busybox kill $!	1	1	1	1	1	1	2
+busybox sh -c exit	1	1	1	1	1	1	2
+busybox sleep 1	1	1	1	1	1	1	2
+busybox sort test.txt | ./busybox uniq	1	1	1	1	1	1	2
+busybox stat test.txt	1	1	1	1	1	1	2
+busybox strings test.txt	1	1	1	1	1	1	2
+busybox tail test.txt	1	1	1	1	1	1	2
+busybox touch test.txt	1	1	1	1	1	1	2
+busybox true	1	1	1	1	1	1	2
+busybox uname	1	1	1	1	1	1	2
+busybox uptime	1	1	1	1	1	1	2
+busybox wc test.txt	1	1	1	1	1	1	2
+busybox which ls	1	1	1	1	1	1	2
+总分			54			54	108
+
+cyclictest-glibc
+测试点	rv	la	总分
+baseline	score	baseline	score
+cyclictest NO_STRESS_P1 (microseconds)	1862.0	1.0	1862.0	1.0	2.0
+cyclictest NO_STRESS_P8 (microseconds)	1558.125	1.0	1558.125	1.0	2.0
+cyclictest STRESS_P1 (microseconds)	1310.0	1.0	1310.0	1.0	2.0
+cyclictest STRESS_P8 (microseconds)	13842.75	1.0	13842.75	1.0	2.0
+总分		4.0		4.0	8.0
+
+cyclictest-musl
+测试点	rv	la	总分
+baseline	score	baseline	score
+cyclictest NO_STRESS_P1 (microseconds)	1862.0	1.0	1862.0	0.0	1.0
+cyclictest NO_STRESS_P8 (microseconds)	1558.125	1.0	1558.125	0.0	1.0
+cyclictest STRESS_P1 (microseconds)	1310.0	1.0	1310.0	0.0	1.0
+cyclictest STRESS_P8 (microseconds)	13842.75	1.013237976558126	13842.75	0.0	1.013237976558126
+总分		4.013237976558126		0.0	4.013237976558126
+
+iozone-glibc
+测试点	rv	la	总分
+result	baseline	score	result	baseline	score
+iozone fwrite/fread 4 freaders (kb/sec)	1822.52	7123.18	1.0	2257.93	7123.18	1.0	2.0
+iozone fwrite/fread 4 fwriters (kb/sec)	1476.14	3204.25	1.0	1345.93	3204.25	1.0	2.0
+iozone pwrite/pread 4 pread readers (kb/sec)	1518.32	14183.61	1.0	1944.58	14183.61	1.0	2.0
+iozone pwrite/pread 4 pwrite writers (kb/sec)	1060.17	3724.0	1.0	1932.0	3724.0	1.0	2.0
+iozone pwritev/preadv 4 initial writers (kb/sec)	1683.3	3609.25	1.0	1465.88	3609.25	1.0	2.0
+iozone pwritev/preadv 4 rewriters (kb/sec)	1471.69	8305.9	1.0	1928.58	8305.9	1.0	2.0
+iozone random-read 4 initial writers (kb/sec)	1417.78	3401.72	1.0	1906.73	3401.72	1.0	2.0
+iozone random-read 4 random readers (kb/sec)	1188.31	11082.03	1.0	1441.21	11082.03	1.0	2.0
+iozone random-read 4 random writers (kb/sec)	1615.45	7140.81	1.0	1154.77	7140.81	1.0	2.0
+iozone random-read 4 rewriters (kb/sec)	1535.12	7196.32	1.0	1226.72	7196.32	1.0	2.0
+iozone read-backwards 4 initial writers (kb/sec)	1774.78	3331.39	1.0	1816.42	3331.39	1.0	2.0
+iozone read-backwards 4 reverse readers (kb/sec)	1673.99	10743.42	1.0	1909.78	10743.42	1.0	2.0
+iozone read-backwards 4 rewriters (kb/sec)	1888.99	4906.05	1.0	1292.4	4906.05	1.0	2.0
+iozone stride-read 4 initial writers (kb/sec)	1387.77	3468.09	1.0	1763.12	3468.09	1.0	2.0
+iozone stride-read 4 rewriters (kb/sec)	1283.51	7004.64	1.0	1946.8	7004.64	1.0	2.0
+iozone stride-read 4 stride readers (kb/sec)	1675.72	11848.11	1.0	1380.39	11848.11	1.0	2.0
+iozone write/read 4 initial writers (kb/sec)	1443.65	3524.04	1.0	1803.36	3524.04	1.0	2.0
+iozone write/read 4 re-readers (kb/sec)	1727.23	13064.75	1.0	1927.76	13064.75	1.0	2.0
+iozone write/read 4 readers (kb/sec)	1796.14	13135.64	1.0	1180.29	13135.64	1.0	2.0
+iozone write/read 4 rewriters (kb/sec)	1785.9	7471.07	1.0	1502.22	7471.07	1.0	2.0
+总分			20.0			20.0	40.0
+
+iozone-musl
+测试点	rv	la	总分
+result	baseline	score	result	baseline	score
+iozone fwrite/fread 4 freaders (kb/sec)	933.69	7123.18	1.0	1155.75	7123.18	1.0	2.0
+iozone fwrite/fread 4 fwriters (kb/sec)	1685.22	3204.25	1.0	1847.29	3204.25	1.0	2.0
+iozone pwrite/pread 4 pread readers (kb/sec)	1683.8	14183.61	1.0	1931.22	14183.61	1.0	2.0
+iozone pwrite/pread 4 pwrite writers (kb/sec)	1714.63	3724.0	1.0	1858.39	3724.0	1.0	2.0
+iozone pwritev/preadv 4 initial writers (kb/sec)	1479.35	3609.25	1.0	1087.01	3609.25	1.0	2.0
+iozone pwritev/preadv 4 rewriters (kb/sec)	1660.84	8305.9	1.0	1625.13	8305.9	1.0	2.0
+iozone random-read 4 initial writers (kb/sec)	1595.43	3401.72	1.0	1912.35	3401.72	1.0	2.0
+iozone random-read 4 random readers (kb/sec)	1185.54	11082.03	1.0	2059.37	11082.03	1.0	2.0
+iozone random-read 4 random writers (kb/sec)	1408.82	7140.81	1.0	1771.11	7140.81	1.0	2.0
+iozone random-read 4 rewriters (kb/sec)	1644.62	7196.32	1.0	1217.55	7196.32	1.0	2.0
+iozone read-backwards 4 initial writers (kb/sec)	1440.12	3331.39	1.0	1352.42	3331.39	1.0	2.0
+iozone read-backwards 4 reverse readers (kb/sec)	1642.97	10743.42	1.0	1822.21	10743.42	1.0	2.0
+iozone read-backwards 4 rewriters (kb/sec)	1862.34	4906.05	1.0	764.89	4906.05	1.0	2.0
+iozone stride-read 4 initial writers (kb/sec)	1918.24	3468.09	1.0	1453.98	3468.09	1.0	2.0
+iozone stride-read 4 rewriters (kb/sec)	1829.26	7004.64	1.0	1270.31	7004.64	1.0	2.0
+iozone stride-read 4 stride readers (kb/sec)	774.24	11848.11	1.0	1593.8	11848.11	1.0	2.0
+iozone write/read 4 initial writers (kb/sec)	1799.13	3524.04	1.0	2065.68	3524.04	1.0	2.0
+iozone write/read 4 re-readers (kb/sec)	1795.2	13064.75	1.0	1211.83	13064.75	1.0	2.0
+iozone write/read 4 readers (kb/sec)	1919.4	13135.64	1.0	2269.46	13135.64	1.0	2.0
+iozone write/read 4 rewriters (kb/sec)	1597.43	7471.07	1.0	1837.16	7471.07	1.0	2.0
+总分			20.0			20.0	40.0
+
+iperf-glibc
+测试点	rv	la	总分
+baseline	score	baseline	score
+iperf BASIC_TCP (Mbits/sec)	796.0	1.0	796.0	1.0	2.0
+iperf BASIC_UDP (Mbits/sec)	393.0	1.0	393.0	1.0	2.0
+iperf PARALLEL_TCP (Mbits/sec)	1310.72	1.0	1310.72	1.0	2.0
+iperf PARALLEL_UDP (Mbits/sec)	442.0	1.0	442.0	1.0	2.0
+iperf REVERSE_TCP (Mbits/sec)	792.0	1.0	792.0	1.0	2.0
+iperf REVERSE_UDP (Mbits/sec)	381.0	1.0	381.0	1.0	2.0
+总分		6.0		6.0	12.0
+
+iperf-musl
+测试点	rv	la	总分
+baseline	score	baseline	score
+iperf BASIC_TCP (Mbits/sec)	796.0	1.0	796.0	1.0	2.0
+iperf BASIC_UDP (Mbits/sec)	393.0	1.0	393.0	1.0	2.0
+iperf PARALLEL_TCP (Mbits/sec)	1310.72	1.0	1310.72	1.0	2.0
+iperf PARALLEL_UDP (Mbits/sec)	442.0	1.0	442.0	1.0	2.0
+iperf REVERSE_TCP (Mbits/sec)	792.0	1.0	792.0	1.0	2.0
+iperf REVERSE_UDP (Mbits/sec)	381.0	1.0	381.0	1.0	2.0
+总分		6.0		6.0	12.0
+
+libcbench-glibc
+测试点	rv	la	总分
+baseline	score	baseline	score
+libc-bench b_malloc_big1 (0) (seconds)	0.118578071	1.0	0.118578071	1.0	2.0
+libc-bench b_malloc_big2 (0) (seconds)	0.107088632	1.0	0.107088632	1.0	2.0
+libc-bench b_malloc_bubble (0) (seconds)	0.36015349	1.0	0.36015349	1.0	2.0
+libc-bench b_malloc_sparse (0) (seconds)	0.384919462	1.0	0.384919462	1.0	2.0
+libc-bench b_malloc_thread_local (0) (seconds)	0.096989785	1.0	0.096989785	1.0	2.0
+libc-bench b_malloc_thread_stress (0) (seconds)	0.09632549	1.0	0.09632549	1.0	2.0
+libc-bench b_malloc_tiny1 (0) (seconds)	0.014186324	1.0	0.014186324	1.288248315772289	2.288248315772289
+libc-bench b_malloc_tiny2 (0) (seconds)	0.010810043	1.0	0.010810043	1.1416343117229044	2.141634311722904
+libc-bench b_pthread_create_serial1 (0) (seconds)	0.892420718	1.0	0.892420718	1.9958878251860577	2.995887825186058
+libc-bench b_pthread_createjoin_serial1 (0) (seconds)	1.284791557	1.0	1.284791557	1.9908171874762717	2.9908171874762717
+libc-bench b_pthread_createjoin_serial2 (0) (seconds)	1.006433722	1.0	1.006433722	1.0	2.0
+libc-bench b_pthread_uselesslock (0) (seconds)	0.080551368	1.0	0.080551368	1.0	2.0
+libc-bench b_regex_compile ("(a|b|c)*d*b") (seconds)	0.088259223	1.2153998455209605	0.088259223	1.1550518182105454	2.370451663731506
+libc-bench b_regex_search ("(a|b|c)*d*b") (seconds)	0.083251251	1.807781867446052	0.083251251	1.750272461371181	3.5580543288172333
+libc-bench b_regex_search ("a{25}b") (seconds)	0.286712251	1.0	0.286712251	1.0	2.0
+libc-bench b_stdio_putcgetc (0) (seconds)	0.767822967	1.0	0.767822967	1.0	2.0
+libc-bench b_stdio_putcgetc_unlocked (0) (seconds)	0.765147171	1.0	0.765147171	1.1096251207337993	2.1096251207337993
+libc-bench b_string_memset (0) (seconds)	0.025313365	1.351034522672114	0.025313365	1.4738222279021378	2.824856750574252
+libc-bench b_string_strchr (0) (seconds)	0.012811332	1.0	0.012811332	1.0	2.0
+libc-bench b_string_strlen (0) (seconds)	0.013459429	1.0	0.013459429	1.0	2.0
+libc-bench b_string_strstr ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac") (seconds)	0.013963025	1.0	0.013963025	1.0	2.0
+libc-bench b_string_strstr ("aaaaaaaaaaaaaaaaaaaaaaaaac") (seconds)	0.011749838	1.0	0.011749838	1.0	2.0
+libc-bench b_string_strstr ("aaaaaaaaaaaaaacccccccccccc") (seconds)	0.011944437	1.0	0.011944437	1.0	2.0
+libc-bench b_string_strstr ("abcdefghijklmnopqrstuvwxyz") (seconds)	0.011402239	1.0	0.011402239	1.0	2.0
+libc-bench b_string_strstr ("azbycxdwevfugthsirjqkplomn") (seconds)	0.020868089	1.0	0.020868089	1.0	2.0
+libc-bench b_utf8_bigbuf (0) (seconds)	0.036977802	1.0	0.036977802	1.2556304455305374	2.2556304455305374
+libc-bench b_utf8_onebyone (0) (seconds)	0.109599811	1.4936478494474776	0.109599811	1.8008253864598363	3.294473235907314
+总分		28.8678640850866		31.961815100365563	60.829679185452164
+
+libcbench-musl
+测试点	rv	la	总分
+baseline	score	baseline	score
+libc-bench b_malloc_big1 (0) (seconds)	0.118578071	1.0	0.118578071	1.0	2.0
+libc-bench b_malloc_big2 (0) (seconds)	0.107088632	1.0	0.107088632	1.0	2.0
+libc-bench b_malloc_bubble (0) (seconds)	0.36015349	1.0	0.36015349	1.0	2.0
+libc-bench b_malloc_sparse (0) (seconds)	0.384919462	1.0	0.384919462	1.0	2.0
+libc-bench b_malloc_thread_local (0) (seconds)	0.096989785	1.0	0.096989785	1.0	2.0
+libc-bench b_malloc_thread_stress (0) (seconds)	0.09632549	1.0	0.09632549	1.0	2.0
+libc-bench b_malloc_tiny1 (0) (seconds)	0.014186324	1.0	0.014186324	1.0	2.0
+libc-bench b_malloc_tiny2 (0) (seconds)	0.010810043	1.0	0.010810043	1.0	2.0
+libc-bench b_pthread_create_serial1 (0) (seconds)	0.892420718	1.0	0.892420718	1.9979830925440258	2.997983092544026
+libc-bench b_pthread_createjoin_serial1 (0) (seconds)	1.284791557	1.0	1.284791557	1.9915439979809892	2.9915439979809895
+libc-bench b_pthread_createjoin_serial2 (0) (seconds)	1.006433722	1.0	1.006433722	1.0	2.0
+libc-bench b_pthread_uselesslock (0) (seconds)	0.080551368	1.0	0.080551368	1.0	2.0
+libc-bench b_regex_compile ("(a|b|c)*d*b") (seconds)	0.088259223	1.0	0.088259223	1.0	2.0
+libc-bench b_regex_search ("(a|b|c)*d*b") (seconds)	0.083251251	1.0	0.083251251	1.0	2.0
+libc-bench b_regex_search ("a{25}b") (seconds)	0.286712251	1.0	0.286712251	1.0	2.0
+libc-bench b_stdio_putcgetc (0) (seconds)	0.767822967	1.0	0.767822967	1.1986854047828972	2.198685404782897
+libc-bench b_stdio_putcgetc_unlocked (0) (seconds)	0.765147171	1.0	0.765147171	1.0	2.0
+libc-bench b_string_memset (0) (seconds)	0.025313365	1.295068040144011	0.025313365	1.4155964645553842	2.710664504699395
+libc-bench b_string_strchr (0) (seconds)	0.012811332	1.0	0.012811332	1.0	2.0
+libc-bench b_string_strlen (0) (seconds)	0.013459429	1.0	0.013459429	1.0	2.0
+libc-bench b_string_strstr ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac") (seconds)	0.013963025	1.0	0.013963025	1.0	2.0
+libc-bench b_string_strstr ("aaaaaaaaaaaaaaaaaaaaaaaaac") (seconds)	0.011749838	1.0	0.011749838	1.0	2.0
+libc-bench b_string_strstr ("aaaaaaaaaaaaaacccccccccccc") (seconds)	0.011944437	1.0	0.011944437	1.0	2.0
+libc-bench b_string_strstr ("abcdefghijklmnopqrstuvwxyz") (seconds)	0.011402239	1.0	0.011402239	1.0	2.0
+libc-bench b_string_strstr ("azbycxdwevfugthsirjqkplomn") (seconds)	0.020868089	1.0	0.020868089	1.0	2.0
+libc-bench b_utf8_bigbuf (0) (seconds)	0.036977802	1.0	0.036977802	1.0	2.0
+libc-bench b_utf8_onebyone (0) (seconds)	0.109599811	1.0	0.109599811	1.0	2.0
+总分		27.29506804014401		29.603808959863297	56.89887700000731
+
+libctest-musl
+测试点	rv	la	总分
+pass	score	pass	score
+libctest dynamic argv	1	1	0	0	1
+libctest dynamic basename	1	1	1	1	2
+libctest dynamic clocale_mbfuncs	1	1	1	1	2
+libctest dynamic clock_gettime	1	1	1	1	2
+libctest dynamic crypt	0	0	0	0	0
+libctest dynamic daemon_failure	1	1	1	1	2
+libctest dynamic dirname	1	1	1	1	2
+libctest dynamic dlopen	1	1	1	1	2
+libctest dynamic dn_expand_empty	1	1	1	1	2
+libctest dynamic dn_expand_ptr_0	1	1	1	1	2
+libctest dynamic env	1	1	1	1	2
+libctest dynamic fdopen	1	1	1	1	2
+libctest dynamic fflush_exit	1	1	1	1	2
+libctest dynamic fgets_eof	1	1	1	1	2
+libctest dynamic fgetwc_buffering	1	1	1	1	2
+libctest dynamic fnmatch	1	1	1	1	2
+libctest dynamic fpclassify_invalid_ld80	1	1	1	1	2
+libctest dynamic fscanf	1	1	1	1	2
+libctest dynamic ftello_unflushed_append	1	1	1	1	2
+libctest dynamic fwscanf	1	1	1	1	2
+libctest dynamic getpwnam_r_crash	1	1	1	1	2
+libctest dynamic getpwnam_r_errno	1	1	1	1	2
+libctest dynamic iconv_open	1	1	1	1	2
+libctest dynamic iconv_roundtrips	1	1	1	1	2
+libctest dynamic inet_ntop_v4mapped	1	1	1	1	2
+libctest dynamic inet_pton	1	1	1	1	2
+libctest dynamic inet_pton_empty_last_field	1	1	1	1	2
+libctest dynamic iswspace_null	1	1	1	1	2
+libctest dynamic lrand48_signextend	1	1	1	1	2
+libctest dynamic lseek_large	1	1	1	1	2
+libctest dynamic malloc_0	1	1	1	1	2
+libctest dynamic mbc	1	1	1	1	2
+libctest dynamic mbsrtowcs_overflow	1	1	1	1	2
+libctest dynamic memmem_oob	1	1	1	1	2
+libctest dynamic memmem_oob_read	1	1	1	1	2
+libctest dynamic memstream	1	1	1	1	2
+libctest dynamic mkdtemp_failure	1	1	1	1	2
+libctest dynamic mkstemp_failure	1	1	1	1	2
+libctest dynamic printf_1e9_oob	1	1	1	1	2
+libctest dynamic printf_fmt_g_round	1	1	1	1	2
+libctest dynamic printf_fmt_g_zeros	1	1	1	1	2
+libctest dynamic printf_fmt_n	1	1	1	1	2
+libctest dynamic pthread_cancel	0	0	1	1	1
+libctest dynamic pthread_cancel_points	1	1	1	1	2
+libctest dynamic pthread_cond	1	1	1	1	2
+libctest dynamic pthread_cond_smasher	1	1	1	1	2
+libctest dynamic pthread_condattr_setclock	1	1	1	1	2
+libctest dynamic pthread_exit_cancel	1	1	1	1	2
+libctest dynamic pthread_once_deadlock	1	1	1	1	2
+libctest dynamic pthread_robust_detach	1	1	1	1	2
+libctest dynamic pthread_rwlock_ebusy	1	1	1	1	2
+libctest dynamic pthread_tsd	1	1	1	1	2
+libctest dynamic putenv_doublefree	1	1	1	1	2
+libctest dynamic qsort	1	1	1	1	2
+libctest dynamic random	1	1	1	1	2
+libctest dynamic regex_backref_0	1	1	1	1	2
+libctest dynamic regex_bracket_icase	1	1	1	1	2
+libctest dynamic regex_ere_backref	1	1	1	1	2
+libctest dynamic regex_escaped_high_byte	1	1	1	1	2
+libctest dynamic regex_negated_range	1	1	1	1	2
+libctest dynamic regexec_nosub	1	1	1	1	2
+libctest dynamic rewind_clear_error	1	1	1	1	2
+libctest dynamic rlimit_open_files	1	1	1	1	2
+libctest dynamic scanf_bytes_consumed	1	1	1	1	2
+libctest dynamic scanf_match_literal_eof	1	1	1	1	2
+libctest dynamic scanf_nullbyte_char	1	1	1	1	2
+libctest dynamic search_hsearch	1	1	1	1	2
+libctest dynamic search_insque	1	1	1	1	2
+libctest dynamic search_lsearch	1	1	1	1	2
+libctest dynamic search_tsearch	1	1	1	1	2
+libctest dynamic sem_init	1	1	1	1	2
+libctest dynamic setjmp	1	1	1	1	2
+libctest dynamic setvbuf_unget	1	1	1	1	2
+libctest dynamic sigprocmask_internal	1	1	1	1	2
+libctest dynamic snprintf	1	1	1	1	2
+libctest dynamic socket	1	1	1	1	2
+libctest dynamic sscanf	1	1	1	1	2
+libctest dynamic sscanf_eof	1	1	1	1	2
+libctest dynamic sscanf_long	1	1	1	1	2
+libctest dynamic stat	1	1	1	1	2
+libctest dynamic statvfs	1	1	1	1	2
+libctest dynamic strftime	1	1	1	1	2
+libctest dynamic string	1	1	1	1	2
+libctest dynamic string_memcpy	1	1	1	1	2
+libctest dynamic string_memmem	1	1	1	1	2
+libctest dynamic string_memset	1	1	1	1	2
+libctest dynamic string_strchr	1	1	1	1	2
+libctest dynamic string_strcspn	1	1	1	1	2
+libctest dynamic string_strstr	1	1	1	1	2
+libctest dynamic strptime	1	1	1	1	2
+libctest dynamic strtod	1	1	1	1	2
+libctest dynamic strtod_simple	1	1	1	1	2
+libctest dynamic strtof	1	1	1	1	2
+libctest dynamic strtol	1	1	1	1	2
+libctest dynamic strtold	1	1	1	1	2
+libctest dynamic strverscmp	1	1	1	1	2
+libctest dynamic swprintf	1	1	1	1	2
+libctest dynamic syscall_sign_extend	1	1	1	1	2
+libctest dynamic tgmath	1	1	1	1	2
+libctest dynamic time	1	1	1	1	2
+libctest dynamic tls_get_new_dtv	1	1	1	1	2
+libctest dynamic tls_init	1	1	1	1	2
+libctest dynamic tls_local_exec	1	1	1	1	2
+libctest dynamic udiv	1	1	1	1	2
+libctest dynamic ungetc	1	1	1	1	2
+libctest dynamic uselocale_0	1	1	1	1	2
+libctest dynamic utime	1	1	1	1	2
+libctest dynamic wcsncpy_read_overflow	1	1	1	1	2
+libctest dynamic wcsstr	1	1	1	1	2
+libctest dynamic wcsstr_false_negative	1	1	1	1	2
+libctest dynamic wcstol	1	1	1	1	2
+libctest static argv	1	1	1	1	2
+libctest static basename	1	1	1	1	2
+libctest static clocale_mbfuncs	1	1	1	1	2
+libctest static clock_gettime	1	1	1	1	2
+libctest static crypt	0	0	0	0	0
+libctest static daemon_failure	1	1	1	1	2
+libctest static dirname	1	1	1	1	2
+libctest static dn_expand_empty	1	1	1	1	2
+libctest static dn_expand_ptr_0	1	1	1	1	2
+libctest static env	1	1	1	1	2
+libctest static fdopen	1	1	1	1	2
+libctest static fflush_exit	1	1	1	1	2
+libctest static fgets_eof	1	1	1	1	2
+libctest static fgetwc_buffering	1	1	1	1	2
+libctest static fnmatch	1	1	1	1	2
+libctest static fpclassify_invalid_ld80	1	1	1	1	2
+libctest static fscanf	1	1	1	1	2
+libctest static ftello_unflushed_append	1	1	1	1	2
+libctest static fwscanf	1	1	1	1	2
+libctest static getpwnam_r_crash	1	1	1	1	2
+libctest static getpwnam_r_errno	1	1	1	1	2
+libctest static iconv_open	1	1	1	1	2
+libctest static iconv_roundtrips	1	1	1	1	2
+libctest static inet_ntop_v4mapped	1	1	1	1	2
+libctest static inet_pton	1	1	1	1	2
+libctest static inet_pton_empty_last_field	1	1	1	1	2
+libctest static iswspace_null	1	1	1	1	2
+libctest static lrand48_signextend	1	1	1	1	2
+libctest static lseek_large	1	1	1	1	2
+libctest static malloc_0	1	1	1	1	2
+libctest static mbc	1	1	1	1	2
+libctest static mbsrtowcs_overflow	1	1	1	1	2
+libctest static memmem_oob	1	1	1	1	2
+libctest static memmem_oob_read	1	1	1	1	2
+libctest static memstream	1	1	1	1	2
+libctest static mkdtemp_failure	1	1	1	1	2
+libctest static mkstemp_failure	1	1	1	1	2
+libctest static pleval	0	0	0	0	0
+libctest static printf_1e9_oob	1	1	1	1	2
+libctest static printf_fmt_g_round	1	1	1	1	2
+libctest static printf_fmt_g_zeros	1	1	1	1	2
+libctest static printf_fmt_n	1	1	1	1	2
+libctest static pthread_cancel	0	0	1	1	1
+libctest static pthread_cancel_points	1	1	1	1	2
+libctest static pthread_cancel_sem_wait	1	1	1	1	2
+libctest static pthread_cond	1	1	1	1	2
+libctest static pthread_cond_smasher	1	1	1	1	2
+libctest static pthread_condattr_setclock	1	1	1	1	2
+libctest static pthread_exit_cancel	1	1	1	1	2
+libctest static pthread_once_deadlock	1	1	1	1	2
+libctest static pthread_robust_detach	1	1	1	1	2
+libctest static pthread_rwlock_ebusy	1	1	1	1	2
+libctest static pthread_tsd	1	1	1	1	2
+libctest static putenv_doublefree	1	1	1	1	2
+libctest static qsort	1	1	1	1	2
+libctest static random	1	1	1	1	2
+libctest static regex_backref_0	1	1	1	1	2
+libctest static regex_bracket_icase	1	1	1	1	2
+libctest static regex_ere_backref	1	1	1	1	2
+libctest static regex_escaped_high_byte	1	1	1	1	2
+libctest static regex_negated_range	1	1	1	1	2
+libctest static regexec_nosub	1	1	1	1	2
+libctest static rewind_clear_error	1	1	1	1	2
+libctest static rlimit_open_files	1	1	1	1	2
+libctest static scanf_bytes_consumed	1	1	1	1	2
+libctest static scanf_match_literal_eof	1	1	1	1	2
+libctest static scanf_nullbyte_char	1	1	1	1	2
+libctest static search_hsearch	1	1	1	1	2
+libctest static search_insque	1	1	1	1	2
+libctest static search_lsearch	1	1	1	1	2
+libctest static search_tsearch	1	1	1	1	2
+libctest static setjmp	1	1	1	1	2
+libctest static setvbuf_unget	1	1	1	1	2
+libctest static sigprocmask_internal	1	1	1	1	2
+libctest static snprintf	1	1	1	1	2
+libctest static socket	1	1	1	1	2
+libctest static sscanf	1	1	1	1	2
+libctest static sscanf_eof	1	1	1	1	2
+libctest static sscanf_long	1	1	1	1	2
+libctest static stat	1	1	1	1	2
+libctest static statvfs	1	1	1	1	2
+libctest static strftime	1	1	1	1	2
+libctest static string	1	1	1	1	2
+libctest static string_memcpy	1	1	1	1	2
+libctest static string_memmem	1	1	1	1	2
+libctest static string_memset	1	1	1	1	2
+libctest static string_strchr	1	1	1	1	2
+libctest static string_strcspn	1	1	1	1	2
+libctest static string_strstr	1	1	1	1	2
+libctest static strptime	1	1	1	1	2
+libctest static strtod	1	1	1	1	2
+libctest static strtod_simple	1	1	1	1	2
+libctest static strtof	1	1	1	1	2
+libctest static strtol	1	1	1	1	2
+libctest static strtold	1	1	1	1	2
+libctest static strverscmp	1	1	1	1	2
+libctest static swprintf	1	1	1	1	2
+libctest static syscall_sign_extend	1	1	1	1	2
+libctest static tgmath	1	1	1	1	2
+libctest static time	1	1	1	1	2
+libctest static tls_align	1	1	1	1	2
+libctest static udiv	1	1	1	1	2
+libctest static ungetc	1	1	1	1	2
+libctest static uselocale_0	1	1	1	1	2
+libctest static utime	1	1	1	1	2
+libctest static wcsncpy_read_overflow	1	1	1	1	2
+libctest static wcsstr	1	1	1	1	2
+libctest static wcsstr_false_negative	1	1	1	1	2
+libctest static wcstol	1	1	1	1	2
+总分		215		216	431
+
+lmbench-glibc
+测试点	rv	la	总分
+baseline	score	baseline	score
+lmbench Pagefaults on /var/tmp/XXX:(microseconds)	978.2374643	1.9316710896491476	978.2374643	1.9556960333439972	3.887367122993145
+lmbench Pipe bandwidth:(MB/sec)	127.244	1.2546626054358012	127.244	1.4962229788581836	2.750885584293985
+lmbench Pipe latency:(microseconds)	141.9106	1.0	141.9106	1.0	2.0
+lmbench Process fork+/bin/sh -c:(microseconds)	920010.2	1.968756868130375	920010.2	1.9927261676011854	3.9614830357315602
+lmbench Process fork+execve:(microseconds)	2004.3333	1.0	2004.3333	1.0	2.0
+lmbench Process fork+exit:(microseconds)	4409.188	1.2808451578839462	4409.188	1.5873389839580438	2.86818414184199
+lmbench Select on 100 fd's:(microseconds)	56.05561	1.0	56.05561	1.0	2.0
+lmbench Signal handler installation:(microseconds)	18.84948	1.3612768097581471	18.84948	1.5741208776051117	2.935397687363259
+lmbench Signal handler overhead:(microseconds)	25.89064	1.0	25.89064	1.6562966384762987	2.6562966384762987
+lmbench Simple fstat:(microseconds)	29.54674	1.3559323295903372	29.54674	1.6698654403159199	3.025797769906257
+lmbench Simple open/close:(microseconds)	501.2352	1.2371154300416252	501.2352	1.794138161086851	3.0312535911284764
+lmbench Simple read:(microseconds)	16.8192	1.0	16.8192	1.2392919996194824	2.2392919996194824
+lmbench Simple stat:(microseconds)	425.2565	1.291944273632502	425.2565	1.7670283699367322	3.058972643569234
+lmbench Simple syscall:(microseconds)	9.25013	1.1403904593773277	9.25013	1.3804735717227758	2.5208640311001034
+lmbench Simple write:(microseconds)	16.87553	1.0	16.87553	1.5337924201491746	2.5337924201491746
+lmbench bw_file_rd io_only	71703.7	1.0	71703.7	1.0	2.0
+lmbench bw_file_rd open2close	2637.494	1.0	2637.494	1.0	2.0
+lmbench bw_mmap_rd mmap_only	1037.403	1.7057413458592872	1037.403	1.8038898655929223	3.5096312114522092
+lmbench bw_mmap_rd open2close	187.0208	1.0	187.0208	1.0	2.0
+lmbench context switch 16:(microseconds)	40.77077	0.0	40.77077	0.0	0.0
+lmbench context switch 24:(microseconds)	43.86385	0.0	43.86385	0.0	0.0
+lmbench context switch 2:(microseconds)	41.24	1.0	41.24	1.0	2.0
+lmbench context switch 32:(microseconds)	47.74923	0.0	47.74923	0.0	0.0
+lmbench context switch 4:(microseconds)	41.58071	1.0	41.58071	1.0	2.0
+lmbench context switch 64:(microseconds)	8703.026	0.0	8703.026	0.0	0.0
+lmbench context switch 8:(microseconds)	41.04231	1.0	41.04231	1.0	2.0
+lmbench context switch 96:(microseconds)	2952.14	0.0	2952.14	0.0	0.0
+lmbench fs latency 0k create	24573	0.0	24573	0.0	0.0
+lmbench fs latency 0k remove	30703	0.0	30703	0.0	0.0
+lmbench fs latency 10k create	11723	0.0	11723	0.0	0.0
+lmbench fs latency 10k remove	23688	0.0	23688	0.0	0.0
+lmbench fs latency 1k create	15130	0.0	15130	0.0	0.0
+lmbench fs latency 1k remove	255558	0.0	255558	0.0	0.0
+lmbench fs latency 4k create	13265	0.0	13265	0.0	0.0
+lmbench fs latency 4k remove	126595	0.0	126595	0.0	0.0
+lmbench lat_mmap:(microseconds)	4109.0	1.8454611827695304	4109.0	1.948892674616695	3.794353857386225
+总分		28.373797552128025		32.39977418288338	60.7735717350114
+
+lmbench-musl
+测试点	rv	la	总分
+baseline	score	baseline	score
+lmbench Pagefaults on /var/tmp/XXX:(microseconds)	978.2374643	1.9082078705048835	978.2374643	1.9534798025420503	3.8616876730469336
+lmbench Pipe bandwidth:(MB/sec)	127.244	1.0	127.244	1.4458737969777467	2.4458737969777467
+lmbench Pipe latency:(microseconds)	141.9106	1.0	141.9106	1.0	2.0
+lmbench Process fork+/bin/sh -c:(microseconds)	920010.2	1.9733720343535321	920010.2	1.9858724392403475	3.9592444735938797
+lmbench Process fork+execve:(microseconds)	2004.3333	1.0	2004.3333	1.0	2.0
+lmbench Process fork+exit:(microseconds)	4409.188	1.7031766393267875	4409.188	1.7674401726576412	3.4706168119844287
+lmbench Select on 100 fd's:(microseconds)	56.05561	1.0	56.05561	1.0	2.0
+lmbench Signal handler installation:(microseconds)	18.84948	1.0726110216303049	18.84948	1.6591364854627288	2.7317475070930337
+lmbench Signal handler overhead:(microseconds)	25.89064	1.0	25.89064	1.6528397907506343	2.652839790750634
+lmbench Simple fstat:(microseconds)	29.54674	1.1219268183224276	29.54674	1.6673947785779413	2.789321596900369
+lmbench Simple open/close:(microseconds)	501.2352	1.3479051351541154	501.2352	1.546869413800148	2.8947745489542633
+lmbench Simple read:(microseconds)	16.8192	1.0	16.8192	1.3658973078386605	2.3658973078386607
+lmbench Simple stat:(microseconds)	425.2565	1.0	425.2565	1.6688469194474393	2.6688469194474393
+lmbench Simple syscall:(microseconds)	9.25013	1.0	9.25013	1.534255194251324	2.5342551942513243
+lmbench Simple write:(microseconds)	16.87553	1.0	16.87553	1.624728823331771	2.624728823331771
+lmbench bw_file_rd io_only	71703.7	1.0	71703.7	1.0	2.0
+lmbench bw_file_rd open2close	2637.494	1.0	2637.494	1.0	2.0
+lmbench bw_mmap_rd mmap_only	1037.403	1.5818609431680772	1037.403	1.7281823326887704	3.310043275856848
+lmbench bw_mmap_rd open2close	187.0208	1.0	187.0208	1.0	2.0
+lmbench context switch 16:(microseconds)	40.77077	0.0	40.77077	0.0	0.0
+lmbench context switch 24:(microseconds)	43.86385	0.0	43.86385	0.0	0.0
+lmbench context switch 2:(microseconds)	41.24	1.0	41.24	1.0	2.0
+lmbench context switch 32:(microseconds)	47.74923	0.0	47.74923	0.0	0.0
+lmbench context switch 4:(microseconds)	41.58071	1.0	41.58071	1.0	2.0
+lmbench context switch 64:(microseconds)	8703.026	0.0	8703.026	0.0	0.0
+lmbench context switch 8:(microseconds)	41.04231	0.0	41.04231	1.0	1.0
+lmbench context switch 96:(microseconds)	2952.14	0.0	2952.14	0.0	0.0
+lmbench fs latency 0k create	24573	1.0	24573	1.0	2.0
+lmbench fs latency 0k remove	30703	1.0	30703	1.0	2.0
+lmbench fs latency 10k create	11723	1.0	11723	1.0	2.0
+lmbench fs latency 10k remove	23688	1.0	23688	1.0	2.0
+lmbench fs latency 1k create	15130	1.0	15130	1.0	2.0
+lmbench fs latency 1k remove	255558	1.0	255558	1.0	2.0
+lmbench fs latency 4k create	13265	1.0	13265	1.0	2.0
+lmbench fs latency 4k remove	126595	1.0	126595	1.0	2.0
+lmbench lat_mmap:(microseconds)	4109.0	1.8651740082745194	4109.0	1.9452421513750304	3.8104161596495496
+总分		34.57423447073465		40.54605940894224	75.12029387967688
+
+ltp-glibc
+测试点	rv	la	总分
+pass	all	score	pass	all	score
+access01	181	199	181	181	199	181	362
+access02	8	16	8	8	16	8	16
+access03	8	8	8	8	8	8	16
+access04	8	13	8	8	13	8	16
+chdir01	13	18	13	13	18	13	26
+chdir04	2	3	2	2	3	2	4
+chmod01	32	32	32	32	32	32	64
+chmod03	4	4	4	4	4	4	8
+chmod05	0	1	0	0	1	0	0
+chmod06	5	10	5	5	10	5	10
+chmod07	0	1	0	0	1	0	0
+close01	3	3	3	3	3	3	6
+close02	1	1	1	1	1	1	2
+creat01	6	6	6	6	6	6	12
+creat03	1	1	1	1	1	1	2
+creat04	0	2	0	0	2	0	0
+creat05	1	1	1	1	1	1	2
+creat09	4	10	4	4	10	4	8
+dup01	2	2	2	2	2	2	4
+dup02	2	2	2	2	2	2	4
+dup03	1	1	1	1	1	1	2
+dup04	2	2	2	2	2	2	4
+dup05	0	1	0	0	1	0	0
+dup06	1	1	1	1	1	1	2
+dup201	4	4	4	4	4	4	8
+dup202	6	6	6	6	6	6	12
+dup203	4	4	4	4	4	4	8
+dup204	4	4	4	4	4	4	8
+dup205	1	1	1	1	1	1	2
+dup206	1	1	1	1	1	1	2
+fchmod01	8	8	8	8	8	8	16
+fchmod02	0	1	0	0	1	0	0
+fchmod03	1	1	1	1	1	1	2
+fchmod04	1	1	1	1	1	1	2
+fchmod05	0	1	0	0	1	0	0
+fchmod06	1	4	1	1	4	1	2
+fstat02	5	6	5	5	6	5	10
+fstat03	2	2	2	2	2	2	4
+getcwd01	5	5	5	5	5	5	10
+getcwd02	3	3	3	3	3	3	6
+getcwd03	0	1	0	0	1	0	0
+getcwd04	0	0	0	0	0	0	0
+getegid01	0	1	0	0	1	0	0
+getegid02	1	1	1	1	1	1	2
+geteuid01	1	1	1	1	1	1	2
+geteuid02	1	2	1	1	2	1	2
+getgid01	1	1	1	1	1	1	2
+getgid03	1	1	1	1	1	1	2
+getpid01	100	100	100	100	100	100	200
+getpid02	2	2	2	2	2	2	4
+getppid01	1	1	1	1	1	1	2
+getppid02	1	1	1	1	1	1	2
+getuid01	1	1	1	1	1	1	2
+getuid03	1	2	1	1	2	1	2
+lseek01	4	4	4	4	4	4	8
+lseek02	0	1	0	0	1	0	0
+lseek07	2	2	2	2	2	2	4
+lstat01	0	3	0	0	3	0	0
+lstat02	4	6	4	4	6	4	8
+pread01	1	1	1	1	1	1	2
+pread02	3	3	3	3	3	3	6
+pwrite01	1	1	1	1	1	1	2
+pwrite02	3	5	3	3	5	3	6
+read01	1	1	1	1	1	1	2
+read02	0	1	0	0	1	0	0
+read03	0	3	0	0	3	0	0
+readv01	10	10	10	10	10	10	20
+readv02	3	5	3	3	5	3	6
+rename01	0	4	0	0	4	0	0
+rename03	2	10	2	2	10	2	4
+rename04	0	3	0	0	3	0	0
+rename05	0	3	0	0	3	0	0
+rename06	1	3	1	1	3	1	2
+rmdir01	1	1	1	1	1	1	2
+rmdir02	6	10	6	6	10	6	12
+rmdir03	0	2	0	0	2	0	0
+stat01	10	12	10	10	12	10	20
+stat02	2	2	2	2	2	2	4
+stat03	4	6	4	4	6	4	8
+time01	2	2	2	2	2	2	4
+times01	1	1	1	1	1	1	2
+uname01	2	2	2	2	2	2	4
+write01	1	1	1	1	1	1	2
+writev01	6	6	6	6	6	6	12
+总分			512			512	1024
+
+ltp-musl
+测试点	rv	la	总分
+pass	all	score	pass	all	score
+access01	181	199	181	181	199	181	362
+access02	8	16	8	8	16	8	16
+access03	8	8	8	8	8	8	16
+access04	8	13	8	8	13	8	16
+chdir01	13	18	13	13	18	13	26
+chdir04	2	3	2	2	3	2	4
+chmod01	32	32	32	32	32	32	64
+chmod03	4	4	4	4	4	4	8
+chmod05	0	1	0	0	1	0	0
+chmod06	5	10	5	5	10	5	10
+chmod07	0	1	0	0	1	0	0
+close01	3	3	3	3	3	3	6
+close02	1	1	1	1	1	1	2
+creat01	6	6	6	6	6	6	12
+creat03	1	1	1	1	1	1	2
+creat04	0	2	0	0	2	0	0
+creat05	1	1	1	1	1	1	2
+creat09	0	2	0	0	2	0	0
+dup01	2	2	2	2	2	2	4
+dup02	2	2	2	2	2	2	4
+dup03	1	1	1	1	1	1	2
+dup04	2	2	2	2	2	2	4
+dup05	0	1	0	0	1	0	0
+dup06	1	1	1	1	1	1	2
+dup201	4	4	4	4	4	4	8
+dup202	6	6	6	6	6	6	12
+dup203	4	4	4	4	4	4	8
+dup204	4	4	4	4	4	4	8
+dup205	1	1	1	1	1	1	2
+dup206	1	1	1	1	1	1	2
+fchmod01	8	8	8	8	8	8	16
+fchmod02	0	1	0	0	1	0	0
+fchmod03	1	1	1	1	1	1	2
+fchmod04	1	1	1	1	1	1	2
+fchmod05	0	1	0	0	1	0	0
+fchmod06	1	4	1	1	4	1	2
+fstat02	5	6	5	5	6	5	10
+fstat03	2	2	2	2	2	2	4
+getcwd01	5	5	5	5	5	5	10
+getcwd02	3	3	3	3	3	3	6
+getcwd03	0	1	0	0	1	0	0
+getcwd04	0	0	0	0	0	0	0
+getegid01	0	1	0	0	1	0	0
+getegid02	1	1	1	1	1	1	2
+geteuid01	1	1	1	1	1	1	2
+geteuid02	1	2	1	1	2	1	2
+getgid01	1	1	1	1	1	1	2
+getgid03	1	1	1	1	1	1	2
+getpid01	100	100	100	100	100	100	200
+getpid02	2	2	2	2	2	2	4
+getppid01	1	1	1	1	1	1	2
+getppid02	1	1	1	1	1	1	2
+getuid01	1	1	1	1	1	1	2
+getuid03	1	2	1	1	2	1	2
+lseek01	4	4	4	4	4	4	8
+lseek02	0	1	0	0	1	0	0
+lseek07	2	2	2	2	2	2	4
+lstat01	0	3	0	0	3	0	0
+lstat02	4	6	4	4	6	4	8
+pread01	1	1	1	1	1	1	2
+pread02	3	3	3	3	3	3	6
+pwrite01	1	1	1	1	1	1	2
+pwrite02	3	5	3	3	5	3	6
+read01	1	1	1	1	1	1	2
+read02	0	1	0	0	1	0	0
+read03	0	3	0	0	3	0	0
+readv01	10	10	10	10	10	10	20
+readv02	3	5	3	3	5	3	6
+rename01	0	4	0	0	4	0	0
+rename03	2	10	2	2	10	2	4
+rename04	0	3	0	0	3	0	0
+rename05	0	3	0	0	3	0	0
+rename06	1	3	1	1	3	1	2
+rmdir01	1	1	1	1	1	1	2
+rmdir02	6	10	6	6	10	6	12
+rmdir03	0	2	0	0	2	0	0
+stat01	10	12	10	10	12	10	20
+stat02	2	2	2	2	2	2	4
+stat03	4	6	4	4	6	4	8
+time01	2	2	2	2	2	2	4
+times01	1	1	1	1	1	1	2
+uname01	2	2	2	2	2	2	4
+write01	1	1	1	1	1	1	2
+writev01	6	6	6	6	6	6	12
+总分			508			508	1016
+
+lua-glibc
+测试点	rv	la	总分
+pass	all	score	pass	all	score
+lua date.lua	1	1	1	1	1	1	2
+lua file_io.lua	1	1	1	1	1	1	2
+lua max_min.lua	1	1	1	1	1	1	2
+lua random.lua	1	1	1	1	1	1	2
+lua remove.lua	1	1	1	1	1	1	2
+lua round_num.lua	1	1	1	1	1	1	2
+lua sin30.lua	1	1	1	1	1	1	2
+lua sort.lua	1	1	1	1	1	1	2
+lua strings.lua	1	1	1	1	1	1	2
+总分			9			9	18
+
+lua-musl
+测试点	rv	la	总分
+pass	all	score	pass	all	score
+lua date.lua	1	1	1	1	1	1	2
+lua file_io.lua	1	1	1	1	1	1	2
+lua max_min.lua	1	1	1	1	1	1	2
+lua random.lua	1	1	1	1	1	1	2
+lua remove.lua	1	1	1	1	1	1	2
+lua round_num.lua	1	1	1	1	1	1	2
+lua sin30.lua	1	1	1	1	1	1	2
+lua sort.lua	1	1	1	1	1	1	2
+lua strings.lua	1	1	1	1	1	1	2
+总分			9			9	18
+
+netperf-glibc
+测试点	rv	la	总分
+baseline	score	baseline	score
+netperf TCP_CRR (Trans. Rate/sec)	390.53	1.0602772029452812	390.53	1.2581257954826086	2.3184029984278895
+netperf TCP_RR (Trans. Rate/sec)	2017.98	1.0	2017.98	1.0855586621291557	2.0855586621291557
+netperf TCP_STREAM (Throughput 10^6bits/sec)	79.75	1.0	79.75	1.0	2.0
+netperf UDP_RR (Trans. Rate/sec)	2070.62	1.0	2070.62	1.0	2.0
+netperf UDP_STREAM (Trans. Rate/sec)	27.5	1.0	27.5	1.0759408602150538	2.075940860215054
+总分		5.060277202945281		5.419625317826818	10.479902520772098
+
+netperf-musl
+测试点	rv	la	总分
+baseline	score	baseline	score
+netperf TCP_CRR (Trans. Rate/sec)	390.53	1.0313995882834397	390.53	1.1829574459182393	2.214357034201679
+netperf TCP_RR (Trans. Rate/sec)	2017.98	1.0	2017.98	1.0	2.0
+netperf TCP_STREAM (Throughput 10^6bits/sec)	79.75	1.0	79.75	1.0	2.0
+netperf UDP_RR (Trans. Rate/sec)	2070.62	1.0	2070.62	1.0	2.0
+netperf UDP_STREAM (Trans. Rate/sec)	27.5	1.0	27.5	1.0	2.0
+总分		5.03139958828344		5.182957445918239	10.21435703420168
+
+下载Riscv输出 下载LoongArch输出
+
+START TIME▼
+编译输出▼
+QEMU CMD▼

@@ -584,18 +584,27 @@ pub fn sys_symlinkat(old_path_ptr: *const u8, new_dirfd: isize, new_path_ptr: *c
         return Err(SysError::ENOENT);
     }
     log::info!("[sys_symlinkat] task {}, sym-link old path {} to new path {}, fd {new_dirfd}", task.tid(), old_path, new_path);
-    let new_dentry = at_helper(task, new_dirfd, new_path_ptr, AtFlags::AT_SYMLINK_NOFOLLOW)?;
-    let new_path = new_dentry.path();
-    let parent = new_dentry.parent().unwrap().inode().unwrap();
-    // let old_path = old_dentry.path();
-    let new_inode = parent.symlink(&old_path, &new_path)?;
-    if new_dentry.inode().is_some() && !new_dentry.is_negative() {
-        return Err(SysError::EEXIST);
-    } else {
-        log::info!("create a new symlink, path {}", new_dentry.path());
-        new_dentry.set_inode(new_inode.clone());
+    let (parent_path, name) = match new_path.rsplit_once('/') {
+        Some(("", name)) => ("/", name),
+        Some(parts) => parts,
+        None => (".", new_path.as_str()),
+    };
+    if name.is_empty() || name == "." || name == ".." {
+        let existing = at_helper1(task, new_dirfd, &new_path, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+        return Err(if existing.is_negative() { SysError::ENOENT } else { SysError::EEXIST });
     }
-    // global_update_dentry(&new_path, new_inode)?;
+    let parent = at_helper1(task, new_dirfd, parent_path, AtFlags::empty())?;
+    let directory = parent.inode().ok_or(SysError::ENOENT)?;
+    if directory.inode_type() != InodeMode::DIR {
+        return Err(SysError::ENOTDIR);
+    }
+    let link = parent.clone().walk(name)?;
+    if !link.is_negative() {
+        return Err(SysError::EEXIST);
+    }
+    let inode = directory.symlink(&old_path, &link.path())?;
+    link.set_inode(inode);
+    parent.add_child(link);
     Ok(0)
 }
 

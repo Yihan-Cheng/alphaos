@@ -277,9 +277,9 @@ impl dyn Dentry {
                     new_path = path;
                 } else {
                     let parent = current.parent().unwrap().path();
-                    new_path = rel_path_to_abs(&parent, &path).unwrap();
+                    new_path = rel_path_to_abs(&parent, &path).ok_or(SysError::ENOENT)?;
                 }
-                let new_dentry = global_find_dentry(&new_path).unwrap();
+                let new_dentry = global_find_dentry(&new_path)?;
                 current = new_dentry;
             } else {
                 return Ok(current)
