@@ -86,6 +86,13 @@ impl PageCache {
             for page_idx in remove_page_idxs {
                 pages.remove(&page_idx);
             }
+            // A later extension must not expose bytes discarded by truncate.
+            let tail = tsize % super::page::PAGE_SIZE;
+            if tail != 0 {
+                if let Some(page) = pages.get(&(tsize - tail)) {
+                    page.zero_tail(tail);
+                }
+            }
             self.end.store(tsize, Ordering::Release);
         }
     }

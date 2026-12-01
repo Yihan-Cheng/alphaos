@@ -1,0 +1,269 @@
+{
+  "date": "2026-12-01",
+  "base_head": "f21089999f87687525cc835aae09c695323691e1",
+  "branch": "round2-basic-io",
+  "integration": "local branch commit; not pushed or submitted to platform",
+  "platform_new_score": null,
+  "container": "zhouzhouyi/os-contest@sha256:85dec949df7cef41fd03d30c6ad69f952204540e18d2c62bced9d2e262fef12d",
+  "source_sha256": {
+    "os/src/fs/ext4/inode.rs": "0db7ff25e6861344c835451f5e4a461964def1bf9efb32716cff75a4c4c9e3b4",
+    "os/src/fs/page/cache.rs": "7d23d5e9c5f463760e6b130755776a92ca0f8d5ca453ffc9f3d82c8616deb888",
+    "os/src/fs/page/page.rs": "2a036e21f3dc738ae1f505824e6a37fd949ba5311492138cd2d3e0e28142bb0e",
+    "os/src/mm/vm/uvm.rs": "9a02f2fe97b6293bf8944d29dd533f8b3ff75b286e4c41a1e030acfb8b8f4f22",
+    "os/src/syscall/fs.rs": "ec927054dd7a54223efa7e4f490dd00fdf81bf34ccb46598b8b6ecb732378280",
+    "os/src/task/fs.rs": "eff42dd0ecc53b5d87ed3663a23bc8627af6f2fe4c5a72c2dad78da3cb3eb31b",
+    "automation/check_ext4_cache.py": "6a92fe952e6d4aea4c91c8184530d78f01decdc5371894fb24e749b555f699ce",
+    "tests/guest/ext4_cache_truncate.c": "3cb6e24ba032380800ec7304636be7c92a18a179bea3ae6df67101ac82635259"
+  },
+  "kernel_sha256": {
+    "rv": "866e0a00afd86645a33ea675fdcce6858bc402f1c2dac7660cbfbc4ff77cdb76",
+    "la": "34becf3ad259dd8c26070c251167c984777641619f3ddf9ea2e332003683b5e9"
+  },
+  "build": {
+    "host_tests": 3,
+    "rv": "PASS",
+    "la": "PASS",
+    "evidence": "tests/results/round2-b/build/io-final"
+  },
+  "basic": {
+    "rv": {
+      "groups": {
+        "basic-musl": {
+          "passed": 102,
+          "total": 102,
+          "score": 102
+        },
+        "basic-glibc": {
+          "passed": 102,
+          "total": 102,
+          "score": 102
+        },
+        "busybox-musl": {
+          "passed": 54,
+          "total": 55,
+          "score": 54
+        },
+        "busybox-glibc": {
+          "passed": 54,
+          "total": 55,
+          "score": 54
+        },
+        "lua-musl": {
+          "passed": 9,
+          "total": 9,
+          "score": 9
+        },
+        "lua-glibc": {
+          "passed": 9,
+          "total": 9,
+          "score": 9
+        },
+        "libctest-musl": {
+          "passed": 215,
+          "total": 220,
+          "score": 215
+        },
+        "libctest-glibc": {
+          "passed": 173,
+          "total": 220,
+          "score": 173
+        }
+      },
+      "stop": "ALL_8_TARGET_GROUP_END_MARKERS",
+      "terminated_by_host": true,
+      "evidence": "tests/results/round2-b/basic/io-final-rv"
+    },
+    "la": {
+      "groups": {
+        "basic-musl": {
+          "passed": 102,
+          "total": 102,
+          "score": 102
+        },
+        "basic-glibc": {
+          "passed": 102,
+          "total": 102,
+          "score": 102
+        },
+        "busybox-musl": {
+          "passed": 54,
+          "total": 55,
+          "score": 54
+        },
+        "busybox-glibc": {
+          "passed": 54,
+          "total": 55,
+          "score": 54
+        },
+        "lua-musl": {
+          "passed": 9,
+          "total": 9,
+          "score": 9
+        },
+        "lua-glibc": {
+          "passed": 9,
+          "total": 9,
+          "score": 9
+        },
+        "libctest-musl": {
+          "passed": 217,
+          "total": 220,
+          "score": 217
+        },
+        "libctest-glibc": {
+          "passed": 177,
+          "total": 220,
+          "score": 177
+        }
+      },
+      "stop": "ALL_8_TARGET_GROUP_END_MARKERS",
+      "terminated_by_host": true,
+      "evidence": "tests/results/round2-b/basic/io-final-la"
+    }
+  },
+  "cache_regression": {
+    "rv": {
+      "candidate": [
+        [
+          "34",
+          "0"
+        ]
+      ],
+      "control": [
+        [
+          "34",
+          "5"
+        ]
+      ],
+      "persisted": {
+        "durable": {
+          "exact": true,
+          "bytes": 5
+        },
+        "data": {
+          "exact": true,
+          "bytes": 8193
+        },
+        "seed": {
+          "exact": true,
+          "bytes": 8192
+        }
+      },
+      "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.18)",
+      "evidence": "tests/results/round2-b/portable-probe-final/rv"
+    },
+    "la": {
+      "candidate": [
+        [
+          "34",
+          "0"
+        ]
+      ],
+      "control": [
+        [
+          "34",
+          "5"
+        ]
+      ],
+      "persisted": {
+        "durable": {
+          "exact": true,
+          "bytes": 5
+        },
+        "data": {
+          "exact": true,
+          "bytes": 8193
+        },
+        "seed": {
+          "exact": true,
+          "bytes": 8192
+        }
+      },
+      "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.18)",
+      "evidence": "tests/results/round2-b/portable-probe-final/la"
+    }
+  },
+  "namespace": {
+    "rv": {
+      "namespace-open": "PASS",
+      "namespace-write": "PASS",
+      "rename": "PASS",
+      "rename-open-fd-data": "FAIL",
+      "rename-open-new-name": "PASS",
+      "rename-second-fd-data": "PASS",
+      "unlink": "PASS",
+      "unlink-open-fd-data": "FAIL",
+      "unlink-open-fd-write": "FAIL"
+    },
+    "la": {
+      "namespace-open": "PASS",
+      "namespace-write": "PASS",
+      "rename": "PASS",
+      "rename-open-fd-data": "FAIL",
+      "rename-open-new-name": "PASS",
+      "rename-second-fd-data": "PASS",
+      "unlink": "PASS",
+      "unlink-open-fd-data": "FAIL",
+      "unlink-open-fd-write": "FAIL"
+    }
+  },
+  "iozone": {
+    "rv": {
+      "status": "COMPLETE",
+      "qemu_exit": 0,
+      "runner_wait": 0,
+      "control_file": "rv-basic-2-both.json",
+      "candidate_file": "rv-io-final-2-both.json",
+      "groups": {
+        "musl": {
+          "before": 22.083284683362862,
+          "after": 38.908179867159255,
+          "metrics": 20
+        },
+        "glibc": {
+          "before": 22.061807906165612,
+          "after": 38.97429563400439,
+          "metrics": 20
+        }
+      }
+    },
+    "la": {
+      "status": "COMPLETE",
+      "qemu_exit": 0,
+      "runner_wait": 0,
+      "control_file": "la-basic-1-both.json",
+      "candidate_file": "la-io-final-2-both.json",
+      "groups": {
+        "musl": {
+          "before": 21.767216642335534,
+          "after": 38.907569512185006,
+          "metrics": 20
+        },
+        "glibc": {
+          "before": 22.379547366475354,
+          "after": 38.891905472991844,
+          "metrics": 20
+        }
+      }
+    }
+  },
+  "limitations": [
+    "No platform submission or new platform score",
+    "Official full-disk natural shutdown not tested",
+    "Single CPU only; no SMP claim",
+    "rename/unlink open-FD failures remain (6/9 on each architecture)",
+    "mount/umount semantics unchanged",
+    "Explicit gap zeroing costs space and time proportional to gap size",
+    "No error-injection or crash-recovery acceptance"
+  ],
+  "iozone_scope": {
+    "qemu": "10.0.2",
+    "cpu": 1,
+    "memory": "1G",
+    "concurrency": "serial guests, no builds in final comparison",
+    "disk": "IOzone-only derived disk; original scripts and binaries unchanged; release images mounted read-only",
+    "judge_revision": "d1bb3a3c4b27274e196a2648518525c1a304e339",
+    "evidence": "tests/results/round2-b/iozone",
+    "exploratory": "rv-basic-1 and earlier io prototype are retained but not the final comparison"
+  }
+}

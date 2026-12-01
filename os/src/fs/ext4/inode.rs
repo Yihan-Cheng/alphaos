@@ -3,6 +3,7 @@
 
 use core::cell::RefCell;
 use core::cmp;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use core::ptr::NonNull;
 
 use alloc::string::{String, ToString};
@@ -34,10 +35,23 @@ use virtio_drivers::transport::{DeviceType, Transport};
 
 use crate::config::BLOCK_SIZE;
 
+// Different VFS inodes (including hard-link aliases) can reach the same lwext4
+// file. A size observed by path is reusable only until a backing write,
+// truncate or namespace change completes, even if the operation returns an error.
+static DISK_REVISION: AtomicUsize = AtomicUsize::new(0);
+struct DiskMutation;
+
+impl Drop for DiskMutation {
+    fn drop(&mut self) {
+        DISK_REVISION.fetch_add(1, Ordering::Release);
+    }
+}
+
 /// The inode of the Ext4 filesystem
 pub struct Ext4Inode {
     inner: InodeInner,
     file: SpinLock<Ext4File>,
+    observed_size: SpinLock<Option<(usize, usize)>>,
     cache: Arc<PageCache>,
 }
 
@@ -65,8 +79,46 @@ impl Ext4Inode {
         Self {
             inner: InodeInner::new(Some(super_block.clone()), mode, size as usize),
             file: SpinLock::new(file),
+            observed_size: SpinLock::new(None),
             cache: Arc::new(PageCache::new()),
         }
+    }
+
+    // lwext4 does not seek beyond EOF or extend with ftruncate.
+    // Materialize zero-filled gaps before either operation.
+    fn extend_file(file: &mut Ext4File, size: usize) -> Result<(), i32> {
+        let mut end = file.file_size() as usize;
+        if end < size {
+            file.file_seek(end as i64, SEEK_SET)?;
+            let zeros = [0u8; PAGE_SIZE];
+            while end < size {
+                let count = cmp::min(size - end, zeros.len());
+                let written = file.file_write(&zeros[..count])?;
+                if written == 0 {
+                    return Err(SysError::EIO as i32);
+                }
+                end += written;
+            }
+        }
+        Ok(())
+    }
+
+    fn disk_size(&self) -> Result<usize, i32> {
+        let mut observed = self.observed_size.lock();
+        let revision = DISK_REVISION.load(Ordering::Acquire);
+        if let Some((seen, size)) = *observed {
+            if seen == revision {
+                return Ok(size);
+            }
+        }
+
+        let mut file = self.file.lock();
+        let path = file.get_path();
+        file.file_open(path.to_str().unwrap(), O_RDWR)?;
+        let size = file.file_size() as usize;
+        file.file_close()?;
+        *observed = Some((revision, size));
+        Ok(size)
     }
 
     #[allow(unused)]
@@ -226,17 +278,23 @@ impl Inode for Ext4Inode {
 
     /// Write data to inode at offset
     fn write_at(&self, offset: usize, buf: &[u8]) -> Result<usize, i32> {
+        let _mutation = DiskMutation;
         debug!("To write_at {}, buf len={}", offset, buf.len());
         let mut file =  self.file.lock();
         let path = file.get_path();
         let path = path.to_str().unwrap();
         file.file_open(path, O_RDWR)?;
 
-        file.file_seek(offset as i64, SEEK_SET)?;
-        let r = file.file_write(buf);
-
-        let _ = file.file_close();
-        r
+        let result = (|| {
+            if buf.is_empty() { return Ok(0); }
+            Self::extend_file(&mut file, offset)?;
+            file.file_seek(offset as i64, SEEK_SET)?;
+            file.file_write(buf)
+        })();
+        let close = file.file_close();
+        let written = result?;
+        close?;
+        Ok(written)
     }
 
     fn cache_read_at(self: Arc<Self>, offset: usize, buf: &mut [u8]) -> Result<usize, i32> {
@@ -246,13 +304,7 @@ impl Inode for Ext4Inode {
         let mut buf_offset = 0usize;
 
         // get the file size on disk (may not sync)
-        let file_size = {
-            let mut file = self.file.lock();
-            let cpath = file.get_path();
-            let path = cpath.to_str().unwrap();
-            file.file_open(path, O_RDWR)?;
-            file.file_size() as usize
-        };
+        let file_size = self.disk_size()?;
 
         while buf_offset < buf.len() {
             let cache = self.cache.clone();
@@ -296,13 +348,7 @@ impl Inode for Ext4Inode {
 
     fn cache_write_at(self: Arc<Self>, offset: usize, buf: &[u8]) -> Result<usize, i32> {
         // get file size
-        let file_size = {
-            let mut file = self.file.lock();
-            let cpath = file.get_path();
-            let path = cpath.to_str().unwrap();
-            file.file_open(path, O_RDWR)?;
-            file.file_size() as usize
-        };
+        let file_size = self.disk_size()?;
         // get the page-aligned offset
         let mut total_write_size = 0usize;
         let mut current_offset = offset;
@@ -345,19 +391,34 @@ impl Inode for Ext4Inode {
 
     /// Truncate the inode to the given size
     fn truncate(&self, size: usize) -> Result<usize, SysError> {
+        let _mutation = DiskMutation;
         log::debug!("truncate file to size {}", size);
         let mut file = self.file.lock();
         let path = file.get_path();
         let path = path.to_str().unwrap();
-        file.file_open(path, O_RDWR).expect("file open failed");
-        let t = file.file_truncate(size as _).map_err(|e| SysError::from_i32(e))?;
-        let _ = file.file_close();
+        file.file_open(path, O_RDWR).map_err(SysError::from_i32)?;
+        let result = (|| {
+            // lwext4's ftruncate only shrinks. Explicitly zero an extension
+            // so both uncached reads and reopening observe the requested EOF.
+            if size > file.file_size() as usize {
+                Self::extend_file(&mut file, size).map_err(SysError::from_i32)?;
+                Ok(0)
+            } else {
+                file.file_truncate(size as _).map_err(SysError::from_i32)
+            }
+        })();
+        let file_size = file.file_size() as usize;
+        let close = file.file_close().map_err(SysError::from_i32);
+        self.inner.set_size(file_size);
+        let t = result?;
         self.cache.truncate(size);
+        close?;
         Ok(t)
     }
 
     /// Create a new inode and return the inode
     fn create(&self, name: &str, mode: InodeMode) -> Result<Arc<dyn Inode>, SysError> {
+        let _mutation = DiskMutation;
         let ty: InodeTypes = mode.get_type().into();
         let mut file = self.file.lock();
         let parent_path = file.get_path().to_str().expect("cpath failed").to_string();
@@ -512,6 +573,7 @@ impl Inode for Ext4Inode {
     }
 
     fn symlink(&self, target_path: &str, link_path: &str) -> Result<Arc<dyn Inode>, SysError> {
+        let _mutation = DiskMutation;
         let file = self.file.lock();
         // create symlink
         file.symlink_create(target_path, link_path).map_err(|e| SysError::from_i32(e))?;
@@ -524,6 +586,7 @@ impl Inode for Ext4Inode {
     }
 
     fn link(&self, target_path: &str) -> Result<usize, SysError> {
+        let _mutation = DiskMutation;
         let file = self.file.lock();
         // create hard link
         file.link_create(target_path).map_err(|e| SysError::from_i32(e))?;
@@ -544,6 +607,7 @@ impl Inode for Ext4Inode {
 
     /// remove the file that Ext4Inode holds
     fn unlink(&self) -> Result<usize, i32> {
+        let _mutation = DiskMutation;
         let mut file = self.file.lock();
         let itype = file.get_type();
         let cpath = file.get_path();
@@ -562,6 +626,7 @@ impl Inode for Ext4Inode {
     }
 
     fn remove(&self, name: &str, mode: InodeMode) -> Result<usize, i32> {
+        let _mutation = DiskMutation;
         let ty = InodeTypes::from(mode);
         let mut file = self.file.lock();
         let parent_path = String::from(file.get_path().to_str().unwrap());
@@ -587,6 +652,7 @@ impl Inode for Ext4Inode {
     }
 
     fn rename(&self, target: &str, new_inode: Option<Arc<dyn Inode>>) -> Result<(), SysError> {
+        let _mutation = DiskMutation;
         let mut file = self.file.lock();
         let path = file.get_path();
         let old_path = path.to_str().expect("failed");

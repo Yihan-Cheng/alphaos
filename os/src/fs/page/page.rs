@@ -59,6 +59,12 @@ impl Page {
         page_slice[offset..offset + write_size].copy_from_slice(&buf[..write_size]);
         write_size
     }
+    /// Discard bytes beyond a truncated EOF, preserving the retained prefix.
+    pub fn zero_tail(&self, offset: usize) {
+        assert!(offset <= PAGE_SIZE);
+        self.frame.range_ppn.get_slice_mut::<u8>()[offset..].fill(0);
+    }
+
     /// read out the page at a specific offset
     pub fn read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
         assert!(offset < PAGE_SIZE);

@@ -516,3 +516,20 @@ LA改为 `--arch loongarch64`。360秒是本轮有限采集窗口，未自然结
 源码固定在os/hal/user/utils；automation是执行工具；tests/external及.cache/official保存锁定的官方资源；tests/results只保存原始日志、JSON和必要的小型证据。历史实验的派生img/qcow2、私有副本target编译缓存已经清理，原型源码与文本证据保留。旧结果引用的派生盘需要重新生成才能复验，不能假称磁盘证据仍在。
 
 官方资源和已安装指定容器保留，重复下载分片、临时OCI导入包删除。旧本机未提交工作完整保存在stash 40f332e91288aed23fb908717e3259a379907661，包含VF2探索和已被5.4替代的适配草案；不要直接整包apply覆盖当前主线，需要时逐文件比较取回。后续避免在每份结果目录复制全套源码、vendor、target与完整测试盘，优先共享只读官方底盘和临时snapshot层，运行结束只保留日志/结构化结果。
+
+## B 线 ext4 缓存与截断回归
+
+`automation/check_ext4_cache.py` 编译 `tests/guest/ext4_cache_truncate.c`，创建独立 32 MiB 临时 ext4 盘，运行 34 项缓存/截断/跨页/稀疏写检查，关机后用 debugfs 逐字节核对三个文件。必须显式 fsync 后才检查落盘；不把 close 当作同步承诺。此脚本不运行或修改官方测试盘，也不替代 IOzone 判分。
+
+在 Linux / WSL 仓库根目录运行；需要 Python 3.11+、对应静态 musl 编译器、mke2fs/debugfs 和两架构 QEMU。先按上文完成 `make test`，将下列编译器路径替换为本机位置，结果目录必须尚不存在。
+
+```bash
+python3 automation/check_ext4_cache.py --arch rv --kernel kernel-rv \
+  --cc /home/gbg61/alphaos/.cache/native/toolchains/riscv64/riscv64-unknown-linux-musl/bin/riscv64-unknown-linux-musl-gcc \
+  --out tests/results/ext4-cache-rv
+python3 automation/check_ext4_cache.py --arch la --kernel kernel-la \
+  --cc /home/gbg61/alphaos/.cache/native/toolchains/loongarch64/loongarch64-unknown-linux-musl/bin/loongarch64-unknown-linux-musl-gcc \
+  --out tests/results/ext4-cache-la
+```
+
+预期每次退出 0，`end` 为 34/0，三个 `persisted.exact` 为 true，最终 `pass` 为 true。目录保留 serial.log、result.json 和三个合成文件的磁盘读回副本；临时镜像自动移除。性能实验必须单客机串行，避免与编译或其他客机重叠；本轮环境、源码指纹、原盘和专用 IOzone 派生盘的范围分别记录在结果索引中。

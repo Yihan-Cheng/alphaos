@@ -238,7 +238,7 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, _mode: u32) -> 
         }
     }
     if dentry.state() == DentryState::NEGATIVE {
-        log::warn!("cannot open {}, not exist", path);
+        log::debug!("cannot open {}, not exist", path);
         return Err(SysError::ENOENT);
     }
     let inode = dentry.inode().ok_or(SysError::ENOENT)?;
@@ -805,7 +805,7 @@ pub fn sys_mount(
         UserPtrRaw::new(fstype),
         &mut task.get_vm_space().lock()
     )?;
-    log::info!("source {}, target {}, fstype {}", source_path, target_path, fs_type);
+    log::debug!("source {}, target {}, fstype {}", source_path, target_path, fs_type);
     /*
     let _source_path = user_path_to_string(source).unwrap();
     let target_path = user_path_to_string(target).unwrap();

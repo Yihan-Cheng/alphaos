@@ -1,7 +1,7 @@
 use core::ops::{Deref, DerefMut, Range};
 
 use alloc::{collections::btree_map::BTreeMap, format, string::{String, ToString}, sync::Arc, vec::Vec};
-use hal::{addr::{PhysAddr, PhysAddrHal, PhysPageNum, PhysPageNumHal, RangePPNHal, VirtAddr, VirtAddrHal, VirtPageNum, VirtPageNumHal}, allocator::{FrameAllocatorHal, FrameAllocatorTrackerExt}, constant::{Constant, ConstantsHal}, instruction::{Instruction, InstructionHal}, pagetable::{MapPerm, PageLevel, PageTableEntry, PageTableEntryHal, PageTableHal, VpnPageRangeIter}, println, util::smart_point::StrongArc};
+use hal::{addr::{PhysAddr, PhysAddrHal, PhysPageNum, PhysPageNumHal, RangePPNHal, VirtAddr, VirtAddrHal, VirtPageNum, VirtPageNumHal}, allocator::{FrameAllocatorHal, FrameAllocatorTrackerExt}, constant::{Constant, ConstantsHal}, instruction::{Instruction, InstructionHal}, pagetable::{MapPerm, PageLevel, PageTableEntry, PageTableEntryHal, PageTableHal, VpnPageRangeIter}, util::smart_point::StrongArc};
 use log::info;
 use range_map::RangeMap;
 use xmas_elf::reader::Reader;
@@ -90,7 +90,7 @@ impl UserVmSpace {
                 } else {
                     None
                 };
-                println!("mapelf: {:#x} {:#x} {:?}", map_area.range_va.start.0, map_area.range_va.end.0, map_area.map_perm);
+                log::debug!("mapelf: {:#x} {:#x} {:?}", map_area.range_va.start.0, map_area.range_va.end.0, map_area.map_perm);
                 self.push_area(
                     map_area,
                     data
@@ -711,7 +711,7 @@ impl UserVmSpace {
         } else {
             interp = "/lib/libc.so".to_string();
         }
-        log::info!("[load_dl] interp {}", interp);
+        log::debug!("[load_dl] interp {}", interp);
 
         let interp_file;
         let dentry = global_find_dentry(&interp).expect("cannot find interp dentry");
