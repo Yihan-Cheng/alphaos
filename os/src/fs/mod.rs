@@ -15,6 +15,7 @@ pub mod fs;
 pub mod procfs;
 pub mod tmpfs;
 pub mod fanotify;
+pub mod file_handle;
 
 use devfs::{fstype::DevFsType, init_devfs};
 use ext4::Ext4FSType;

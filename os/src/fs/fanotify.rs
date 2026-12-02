@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use core::{future::poll_fn, mem::size_of, sync::atomic::AtomicUsize, task::{Poll, Waker}};
 
 use crate::{
-    fs::{tmpfs::dentry::TmpDentry, vfs::{file::PollEvents, Dentry, File, FileInner, Inode}, AtFlags, FanotifyFlags, OpenFlags, SuperBlock},
+    fs::{file_handle::FileHandle, tmpfs::dentry::TmpDentry, vfs::{file::PollEvents, Dentry, File, FileInner, Inode}, AtFlags, FanotifyFlags, OpenFlags, SuperBlock},
     sync::mutex::SpinNoIrqLock,
     syscall::{at_helper, SysError, SysResult},
     task::{current_task, fs::{FdFlags, FdInfo}},
@@ -80,6 +80,7 @@ struct Mark {
 
 struct Event {
     object: Option<Arc<dyn Dentry>>,
+    handle: Option<FileHandle>,
     mask: u64,
     pid: i32,
 }
@@ -106,6 +107,7 @@ struct GroupState {
 struct Group {
     inner: FileInner,
     event_flags: OpenFlags,
+    report_fid: bool,
     state: SpinNoIrqLock<GroupState>,
 }
 
@@ -164,9 +166,17 @@ impl Group {
         }
         let count = state.queue.len();
         if count < MAX_EVENTS {
-            state.queue.push_back(Event { object: Some(object.clone()), mask: event, pid });
+            let handle = if self.report_fid {
+                match FileHandle::of(object) {
+                    Ok(handle) => Some(handle),
+                    Err(_) => return,
+                }
+            } else {
+                None
+            };
+            state.queue.push_back(Event { object: Some(object.clone()), handle, mask: event, pid });
         } else if count == MAX_EVENTS {
-            state.queue.push_back(Event { object: None, mask: OVERFLOW, pid: 0 });
+            state.queue.push_back(Event { object: None, handle: None, mask: OVERFLOW, pid: 0 });
         }
         let waiting = core::mem::take(&mut state.waiters);
         drop(state);
@@ -214,23 +224,42 @@ impl Group {
         Ok(0)
     }
 
-    fn read_metadata(&self, event: &Event) -> Result<Metadata, SysError> {
-        let fd = if let Some(object) = &event.object {
+    fn read_event(&self, event: &Event, output: &mut [u8]) -> Result<usize, SysError> {
+        const FID_RECORD_LEN: usize = 28;
+        let extra = event.handle.is_some().then_some(FID_RECORD_LEN).unwrap_or(0);
+        let len = size_of::<Metadata>() + extra;
+        if output.len() < len {
+            return Err(SysError::EINVAL);
+        }
+
+        let fd = if event.handle.is_none() && event.object.is_some() {
+            let object = event.object.as_ref().unwrap();
             let file = object.clone().open(self.event_flags).ok_or(SysError::ENOENT)?;
             file.set_flags(self.event_flags);
             install_file(Arc::new(EventFile(file)), FdFlags::empty())? as i32
         } else {
             -1
         };
-        Ok(Metadata {
-            event_len: size_of::<Metadata>() as u32,
+        let metadata = Metadata {
+            event_len: len as u32,
             version: 3,
             reserved: 0,
             metadata_len: size_of::<Metadata>() as u16,
             mask: event.mask,
             fd,
             pid: event.pid,
-        })
+        };
+        unsafe { (output.as_mut_ptr() as *mut Metadata).write_unaligned(metadata); }
+        if let Some(handle) = event.handle {
+            let record = &mut output[size_of::<Metadata>()..len];
+            record[0] = 1; // FAN_EVENT_INFO_TYPE_FID
+            record[1] = 0;
+            record[2..4].copy_from_slice(&(FID_RECORD_LEN as u16).to_ne_bytes());
+            record[4..8].copy_from_slice(&handle.filesystem_id[0].to_ne_bytes());
+            record[8..12].copy_from_slice(&handle.filesystem_id[1].to_ne_bytes());
+            record[12..28].copy_from_slice(&handle.encoded());
+        }
+        Ok(len)
     }
 }
 
@@ -263,11 +292,8 @@ impl File for Group {
                 }
             }).await?;
             let Some(event) = event else { break; };
-            match self.read_metadata(&event) {
-                Ok(metadata) => {
-                    unsafe { (buf[done..].as_mut_ptr() as *mut Metadata).write_unaligned(metadata); }
-                    done += width;
-                }
+            match self.read_event(&event, &mut buf[done..]) {
+                Ok(len) => done += len,
                 Err(err) => {
                     self.state.lock().queue.push_front(event);
                     return if done == 0 { Err(err) } else { Ok(done) };
@@ -308,7 +334,7 @@ pub fn sys_fanotify_init(flags: u32, event_flags: u32) -> SysResult {
     let task = current_task().unwrap();
     let flags = FanotifyFlags::from_bits(flags).ok_or(SysError::EINVAL)?;
     flags.validate()?;
-    let allowed = FanotifyFlags::FAN_CLOEXEC | FanotifyFlags::FAN_NONBLOCK;
+    let allowed = FanotifyFlags::FAN_CLOEXEC | FanotifyFlags::FAN_NONBLOCK | FanotifyFlags::FAN_REPORT_FID;
     if !(flags - allowed).is_empty() {
         return Err(SysError::EINVAL);
     }
@@ -330,6 +356,7 @@ pub fn sys_fanotify_init(flags: u32, event_flags: u32) -> SysResult {
             flags: SpinNoIrqLock::new(open_flags),
         },
         event_flags,
+        report_fid: flags.contains(FanotifyFlags::FAN_REPORT_FID),
         state: SpinNoIrqLock::new(GroupState { marks: Vec::new(), queue: VecDeque::new(), waiters: Vec::new() }),
     });
     let fd = install_file(group.clone(), fd_flags)?;
@@ -365,6 +392,12 @@ pub fn sys_fanotify_mark(fd: usize, flags: u32, mask: u64, dirfd: isize, path: *
     let inode = dentry.inode().ok_or(SysError::ENOENT)?;
     if flags & ONLYDIR != 0 && !inode.inode_type().is_dir() {
         return Err(SysError::ENOTDIR);
+    }
+    if group.report_fid {
+        if kind == MOUNT {
+            return Err(SysError::EINVAL);
+        }
+        FileHandle::of(&dentry)?;
     }
     let subject = match kind {
         MOUNT | FILESYSTEM => {

@@ -20,19 +20,26 @@ pub struct SuperBlockInner {
     /// the root dentry to the mount point
     pub root: Once<Arc<dyn Dentry>>,
     mount_flags: AtomicU32,
+    id: u32,
     pub page_quota: Option<PageQuota>,
 }
 
 impl SuperBlockInner {
     /// create a super block inner with device
     pub fn new(device: Option<Arc<dyn BlockDevice>>, fs_type: Arc<dyn FSType>) -> Self {
+        static NEXT_FS_ID: AtomicU32 = AtomicU32::new(1);
         Self {
+            id: NEXT_FS_ID.fetch_add(1, Ordering::Relaxed),
             device,
             fs_type: Arc::downgrade(&fs_type),
             root: Once::new(),
             mount_flags: AtomicU32::new(0),
             page_quota: None,
         }
+    }
+
+    pub fn filesystem_id(&self) -> [i32; 2] {
+        [self.id as i32, 0]
     }
 
     pub fn mount_flags(&self) -> MountFlags {
