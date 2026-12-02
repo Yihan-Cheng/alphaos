@@ -149,11 +149,11 @@ pub fn user_stack_init(
     // aligned to 16
     new_sp = (new_sp - 1) & !0xf;
     // auxv vec and a null auxv
-    new_sp -= (auxv.len() + 1) * core::mem::size_of::<AuxHeader>();
+    new_sp -= (auxv.len() + 2) * core::mem::size_of::<AuxHeader>();
     // envp
     new_sp -= (envp.len() + 1) * core::mem::size_of::<usize>();
     // argv
-    new_sp -= (envp.len() + 1) * core::mem::size_of::<usize>();
+    new_sp -= (argv.len() + 1) * core::mem::size_of::<usize>();
     // argc
     new_sp -= core::mem::size_of::<usize>();
 

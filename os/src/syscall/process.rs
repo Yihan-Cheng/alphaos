@@ -589,55 +589,11 @@ pub async fn sys_execve(pathname: usize, argv: usize, envp: usize) -> SysResult 
             UserPtrRaw::new(pathname as *const u8), 
             &mut task.get_vm_space().lock()
         )?;
-    let mut argv = UserPtrRaw::new(argv as *const UserPtrRaw<u8>);
-    let mut envp = UserPtrRaw::new(envp as *const UserPtrRaw<u8>);
-
-    // parse argv
-    let mut argv_vec: Vec<String> = Vec::new();
-    loop {
-        let mut vm = task.get_vm_space().lock();
-        // argv can be specified as null
-        if argv.is_null() {
-            break;
-        }
-        let argv_str_ptr = 
-            argv.ensure_read(vm.deref_mut()).ok_or(SysError::EINVAL)?;
-        if argv_str_ptr.to_ref().is_null() {
-            break;
-        }
-        argv_vec.push(
-            argv_str_ptr
-                .to_ref()
-                .cstr_slice(vm.deref_mut())?
-                .to_str()
-                .map_err(|_| SysError::EINVAL)?
-                .to_string()
-        );
-        argv = argv.add(1);
-    }
-    // parse envp
-    let mut envp_vec: Vec<String> = Vec::new();
-    loop {
-        let mut vm = task.get_vm_space().lock();
-        // envp can be specified as null
-        if envp.is_null() {
-            break;
-        }
-        let envp_str_ptr = 
-            envp.ensure_read(vm.deref_mut()).ok_or(SysError::EINVAL)?;
-        if envp_str_ptr.to_ref().is_null() {
-            break;
-        }
-        envp_vec.push(
-            envp_str_ptr
-                .to_ref()
-                .cstr_slice(vm.deref_mut())?
-                .to_str()
-                .map_err(|_| SysError::EINVAL)?
-                .to_string()
-        );
-        envp = envp.add(1);
-    }
+    // Limit aggregate strings and pointer slots before allocating the new stack.
+    const EXEC_VECTOR_BYTES: usize = 128 * 1024;
+    let mut bytes_left = EXEC_VECTOR_BYTES;
+    let mut argv_vec = read_exec_vector(task, argv, &mut bytes_left)?;
+    let envp_vec = read_exec_vector(task, envp, &mut bytes_left)?;
 
     use xmas_elf::reader::Reader;
     const MAX_INTERPRETERS: usize = 4;
@@ -688,6 +644,28 @@ pub async fn sys_execve(pathname: usize, argv: usize, envp: usize) -> SysResult 
         argv_vec = args;
     }
     Err(SysError::ELOOP)
+}
+
+fn read_exec_vector(task: &TaskControlBlock, vector: usize, bytes_left: &mut usize) -> Result<Vec<String>, SysError> {
+    const MAX_ARG_STRLEN: usize = 32 * PAGE_SIZE;
+    let mut cursor = UserPtrRaw::new(vector as *const UserPtrRaw<u8>);
+    let mut strings = Vec::new();
+    while !cursor.is_null() {
+        let mut vm = task.get_vm_space().lock();
+        let value = *cursor.ensure_read(&mut vm).ok_or(SysError::EFAULT)?.to_ref();
+        if value.is_null() {
+            break;
+        }
+        let overhead = 1 + core::mem::size_of::<usize>();
+        let max_len = bytes_left.checked_sub(overhead).ok_or(SysError::E2BIG)?;
+        let value = value.cstr_slice_with_limit(&mut vm, max_len.min(MAX_ARG_STRLEN - 1))
+            .map_err(|err| if err == SysError::ENAMETOOLONG { SysError::E2BIG } else { err })?;
+        let value = value.to_str().map_err(|_| SysError::EINVAL)?;
+        *bytes_left -= value.len() + overhead;
+        strings.push(value.to_string());
+        cursor = cursor.add(1);
+    }
+    Ok(strings)
 }
 
 
