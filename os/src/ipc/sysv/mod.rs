@@ -1,3 +1,4 @@
+pub mod msg;
 mod shm;
 
 pub use shm::{ShmObj, SHM_MANAGER, ShmStat};

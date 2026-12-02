@@ -133,6 +133,7 @@ pub struct TaskControlBlock {
     pub sig_stack: Shared<Option<SigStack>>,
     /// current working dentry
     pub cwd: Shared<Arc<dyn Dentry>>,
+    pub umask: Shared<u32>,
     /// Interval timers for the task.
     pub itimers: Shared<[ITimer; 3]>,
     /// posix timers
@@ -464,7 +465,8 @@ impl TaskControlBlock {
             sig_manager: new_shared(SigManager::new()),
             sig_ucontext_ptr: AtomicUsize::new(0),
             sig_stack: new_shared(None),
-            cwd: new_shared(root_dentry), 
+            cwd: new_shared(root_dentry),
+            umask: new_shared(0o022),
             elf: new_shared(elf_file),
             itimers: new_shared([ITimer::ZERO; 3]),
             posix_timers: new_shared(BTreeMap::new()),
@@ -572,7 +574,6 @@ impl TaskControlBlock {
         let children;
         let thread_group;
         let pgid;
-        let cwd;
         let itimers;
         let elf;
         let sig_manager = new_shared(SigManager::from_another(&self.sig_manager.lock()));
@@ -589,7 +590,6 @@ impl TaskControlBlock {
             children = self.children.clone();
             thread_group = self.thread_group.clone();
             pgid = self.pgid.clone();
-            cwd = self.cwd.clone();
             itimers = self.itimers.clone();
             elf = self.elf.clone();
         } else {
@@ -599,10 +599,14 @@ impl TaskControlBlock {
             children = new_shared(BTreeMap::new());
             thread_group = new_shared(ThreadGroup::new());
             pgid = new_shared(*self.pgid.lock());
-            cwd = new_shared(self.cwd());
             itimers = new_shared([ITimer::ZERO; 3]);
             elf = new_shared(self.elf.lock().clone())
         }
+        let (cwd, umask) = if flag.contains(CloneFlags::FS) {
+            (self.cwd.clone(), self.umask.clone())
+        } else {
+            (new_shared(self.cwd()), new_shared(*self.umask.lock()))
+        };
         let vm_space;
         if flag.contains(CloneFlags::VM){
             // println!("task {} cloning a vm", self.tid());
@@ -649,6 +653,7 @@ impl TaskControlBlock {
             sig_ucontext_ptr: AtomicUsize::new(0),
             sig_stack: new_shared(child_sig_stack),
             cwd,
+            umask,
             elf,
             itimers,
             posix_timers: new_shared(BTreeMap::new()),

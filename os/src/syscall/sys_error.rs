@@ -84,6 +84,10 @@ pub enum SysError {
     ENOTEMPTY = 39,
     /// Too many symbolic links encountered
     ELOOP = 40,
+    /// No message of the requested type
+    ENOMSG = 42,
+    /// IPC object removed while waiting
+    EIDRM = 43,
     /// Timer expired   
     ETIME = 62,
     /// Socket operation on non-socket

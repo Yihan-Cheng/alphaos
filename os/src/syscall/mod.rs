@@ -288,6 +288,7 @@ pub use fs::*;
 use futex::{sys_futex, sys_get_robust_list, sys_set_robust_list, FUTEX_OWNER_DIED, FUTEX_TID_MASK, FUTEX_WAITERS};
 use hal::{addr::VirtAddr, println};
 use io::*;
+use crate::ipc::sysv::msg::{sys_msgctl, sys_msgget, sys_msgrcv, sys_msgsnd};
 use ipc::sysv::{sys_shmat, sys_shmctl, sys_shmdt, sys_shmget};
 use misc::*;
 use mm::{sys_mmap, sys_mprotect, sys_mremap, sys_munmap};
@@ -460,10 +461,10 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_MQ_TIMEDSEND => sys_mq_timedsend(args[0], args[1], args[2], args[3],args[4]).await,
         SYSCALL_MQ_TIMEDRECEIVE => sys_mq_timedreceive(args[0], args[1], args[2], args[3], args[4]).await,
         SYSCALL_MQ_UNLINK => sys_mq_unlink(args[0]),
-        SYSCALL_MSGGET => sys_temp(syscall_id),
-        SYSCALL_MSGCTL => sys_temp(syscall_id),
-        SYSCALL_MSGRCV => sys_temp(syscall_id),
-        SYSCALL_MSGSND =>sys_temp(syscall_id),
+        SYSCALL_MSGGET => sys_msgget(args[0] as i32, args[1] as i32),
+        SYSCALL_MSGCTL => sys_msgctl(args[0] as i32, args[1] as i32, args[2]),
+        SYSCALL_MSGRCV => sys_msgrcv(args[0] as i32, args[1], args[2], args[3] as isize, args[4] as i32).await,
+        SYSCALL_MSGSND => sys_msgsnd(args[0] as i32, args[1], args[2], args[3] as i32).await,
         SYSCALL_SHMGET => sys_shmget(args[0] as _, args[1] as _, args[2] as _),
         SYSCALL_SHMCTL => sys_shmctl(args[0] as _, args[1] as _, UserPtrRaw::new(args[2] as *mut _)),
         SYSCALL_SHMAT => sys_shmat(args[0] as _, VirtAddr::from(args[1]), args[2] as _),

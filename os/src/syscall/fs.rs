@@ -1,7 +1,7 @@
 //! File and filesystem-related syscalls
 use core::{any::Any, cmp, ops::DerefMut, ptr::copy_nonoverlapping};
 
-use alloc::{string::{String, ToString}, sync::Arc, vec};
+use alloc::{collections::VecDeque, string::{String, ToString}, sync::Arc, vec};
 use hal::{addr::{PhysAddrHal, PhysPageNumHal, VirtAddr, VirtAddrHal}, constant::{Constant, ConstantsHal}, instruction::{Instruction, InstructionHal}, pagetable::PageTableHal, println};
 use log::{info, warn};
 use strum::FromRepr;
@@ -210,7 +210,7 @@ pub fn sys_dup3(old_fd: usize, new_fd: usize, flags: u32) -> SysResult {
 /// If pathname is relative and dirfd is the special value AT_FDCWD, 
 /// then pathname is interpreted relative to the current working directory of the calling process (like open(2)).
 /// If pathname is absolute, then dirfd is ignored.
-pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, _mode: u32) -> SysResult {
+pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> SysResult {
     let open_flags = OpenFlags::from_bits_truncate(flags as i32);
     let at_flags = AtFlags::from_bits_truncate(flags as i32);
     let task = current_task().unwrap().clone();
@@ -232,7 +232,11 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, _mode: u32) -> 
                 return Err(SysError::ENOENT);
             }
             let parent = dentry.parent().ok_or(SysError::ENOENT)?;
-            let new_inode = parent.inode().ok_or(SysError::ENOENT)?.create(&path_name, InodeMode::FILE)?;
+            let mode = creation_mode(&task, mode, InodeMode::FILE);
+            let new_inode = parent.inode().ok_or(SysError::ENOENT)?.create(&path_name, mode)?;
+            new_inode.inode_inner().set_mode(mode);
+            new_inode.inode_inner().set_uid(task.euid() as u32);
+            new_inode.inode_inner().set_gid(task.egid() as u32);
             dentry.set_inode(new_inode);
             parent.add_child(dentry.clone());
         }
@@ -271,16 +275,17 @@ pub fn sys_mkdirat(dirfd: isize, pathname: *const u8, mode: usize) -> SysResult 
             UserPtrRaw::new(pathname), 
             &mut task.get_vm_space().lock()
     )?;
-    let _mode = InodeMode::from_bits_truncate(mode as u32);
-    let task = current_task().unwrap().clone();
-    let dentry = at_helper(task, dirfd, pathname, AtFlags::empty())?;
+    let dentry = at_helper(task.clone(), dirfd, pathname, AtFlags::AT_SYMLINK_NOFOLLOW)?;
     if dentry.state() != DentryState::NEGATIVE {
         return Err(SysError::EEXIST);
     }
     let parent = dentry.parent().ok_or(SysError::ENOENT)?;
     let name = abs_path_to_name(&path).ok_or(SysError::EINVAL)?;
-    let new_inode = parent.inode().ok_or(SysError::ENOENT)?.create(&name, InodeMode::DIR)?;
-    // new_inode.inode_inner().set_mode(mode);
+    let mode = creation_mode(&task, mode as u32, InodeMode::DIR);
+    let new_inode = parent.inode().ok_or(SysError::ENOENT)?.create(&name, mode)?;
+    new_inode.inode_inner().set_mode(mode);
+    new_inode.inode_inner().set_uid(task.euid() as u32);
+    new_inode.inode_inner().set_gid(task.egid() as u32);
     dentry.set_inode(new_inode);
     dentry.set_state(DentryState::USED);
     parent.add_child(dentry);
@@ -317,24 +322,15 @@ pub fn sys_chdir(path: *const u8) -> SysResult {
             UserPtrRaw::new(path), 
             &mut task.get_vm_space().lock()
         )?;
-    log::debug!("try to switch to path {}", path);
-    let old_dentry = task.cwd();
-    let new_dentry = if path.starts_with("/") {
-        global_find_dentry(&path)?
-    } else {
-        old_dentry.find(&path)?.ok_or(SysError::ENOENT)?
-    };
-    if new_dentry.is_negative() {
-        log::warn!("[sys_chdir]: dentry not found");
-        return Err(SysError::ENOENT);
-    } else if !new_dentry.inode().unwrap().inode_type().contains(InodeMode::DIR) {
-        log::warn!("[sys_chdir]: path is not dir");
+    let identity = (task.euid(), task.egid());
+    let new_dentry = resolve_search_path(&task, AtFlags::AT_FDCWD.bits() as isize, &path, false, identity)?;
+    let inode = new_dentry.inode().ok_or(SysError::ENOENT)?;
+    if inode.inode_type() != InodeMode::DIR {
         return Err(SysError::ENOTDIR);
-    } else {
-        let task = current_task().unwrap().clone();
-        task.set_cwd(new_dentry);
-        return Ok(0);
     }
+    check_mode(inode.as_ref(), identity, X_OK)?;
+    task.set_cwd(new_dentry);
+    Ok(0)
 }
 
 /// The fchdir() function shall be equivalent to chdir() except that
@@ -540,11 +536,11 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     let inode = dentry.inode().unwrap();
     inode.is_unlinkable()?;
     let inode_mode = inode.inode_inner().mode();
-    let is_dir = inode_mode == InodeMode::DIR;
+    let is_dir = inode_mode.get_type() == InodeMode::DIR;
     if flags == AT_REMOVEDIR && !is_dir {
         return Err(SysError::ENOTDIR);
     } else if flags != AT_REMOVEDIR && is_dir {
-        // return Err(SysError::EPERM);
+        return Err(SysError::EISDIR);
     }
 
     // further error check
@@ -1416,12 +1412,22 @@ pub fn sys_faccessat2(dirfd: isize, pathname: *const u8, mode: i32, flags: i32) 
     } else {
         (task.ruid(), task.rgid())
     };
-    let dentry = at_helper(task, dirfd, pathname, AtFlags::from_bits_truncate(flags) & lookup_flags)?;
+    let at_flags = AtFlags::from_bits_truncate(flags) & lookup_flags;
+    let path = if pathname.is_null() && at_flags.contains(AtFlags::AT_EMPTY_PATH) {
+        String::new()
+    } else {
+        user_path_to_string(UserPtrRaw::new(pathname), &mut task.get_vm_space().lock())?
+    };
+    let dentry = if path.is_empty() && at_flags.contains(AtFlags::AT_EMPTY_PATH) {
+        at_helper1(task, dirfd, &path, at_flags)?
+    } else {
+        resolve_search_path(&task, dirfd, &path, at_flags.contains(AtFlags::AT_SYMLINK_NOFOLLOW), (uid, gid))?
+    };
     let inode = dentry.inode().ok_or(SysError::ENOENT)?;
-    if mode == F_OK {
-        return Ok(0);
-    }
+    check_mode(inode.as_ref(), (uid, gid), mode)
+}
 
+fn check_mode(inode: &dyn crate::fs::vfs::Inode, (uid, gid): (i32, i32), mode: i32) -> SysResult {
     let metadata = inode.inode_inner();
     let permissions = metadata.mode();
     if uid == 0 {
@@ -1442,6 +1448,77 @@ pub fn sys_faccessat2(dirfd: isize, pathname: *const u8, mode: i32, flags: i32) 
         return Err(SysError::EACCES);
     }
     Ok(0)
+}
+
+/// Search the actual directory components before processing '..' or following a link.
+fn resolve_search_path(
+    task: &Arc<TaskControlBlock>,
+    dirfd: isize,
+    path: &str,
+    no_follow: bool,
+    identity: (i32, i32),
+) -> Result<Arc<dyn Dentry>, SysError> {
+    if path.is_empty() {
+        return Err(SysError::ENOENT);
+    }
+    let root = global_find_dentry("/")?;
+    let mut dir = if path.starts_with('/') {
+        root.clone()
+    } else if dirfd == AtFlags::AT_FDCWD.bits() as isize {
+        task.cwd()
+    } else {
+        task.with_fd_table(|table| table.get_file(dirfd as usize))?.dentry().ok_or(SysError::ENOTDIR)?
+    };
+    let mut pending: VecDeque<String> = path.split('/').filter(|part| !part.is_empty()).map(String::from).collect();
+    if path.ends_with('/') {
+        pending.push_back(String::from("."));
+    }
+    let mut links = 0;
+    while let Some(component) = pending.pop_front() {
+        let inode = dir.inode().ok_or(SysError::ENOENT)?;
+        if inode.inode_type() != InodeMode::DIR {
+            return Err(SysError::ENOTDIR);
+        }
+        check_mode(inode.as_ref(), identity, X_OK)?;
+        match component.as_str() {
+            "." => continue,
+            ".." => {
+                dir = dir.parent().unwrap_or_else(|| root.clone());
+                continue;
+            }
+            _ => {}
+        }
+        if component.len() > 255 {
+            return Err(SysError::ENAMETOOLONG);
+        }
+        let entry = dir.clone().walk(&component)?;
+        if entry.is_negative() {
+            return Err(SysError::ENOENT);
+        }
+        let inode = entry.inode().ok_or(SysError::ENOENT)?;
+        if inode.inode_type() != InodeMode::LINK || (pending.is_empty() && no_follow) {
+            dir = entry;
+            continue;
+        }
+        links += 1;
+        if links > 40 {
+            return Err(SysError::ELOOP);
+        }
+        let target = inode.readlink()?;
+        if target.is_empty() {
+            return Err(SysError::ENOENT);
+        }
+        if target.starts_with('/') {
+            dir = root.clone();
+        }
+        if target.ends_with('/') {
+            pending.push_front(String::from("."));
+        }
+        for part in target.rsplit('/').filter(|part| !part.is_empty()) {
+            pending.push_front(String::from(part));
+        }
+    }
+    Ok(dir)
 }
 
 /// rename() renames a file, moving it between directories if
@@ -1659,9 +1736,14 @@ pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: 
 
 /// umask() sets the calling process's file mode creation mask (umask) to
 /// mask & 0777 
-pub fn sys_umask(_mask: i32) -> SysResult {
-    // TODO: implement this
-    Ok(0x777)
+pub fn sys_umask(mask: i32) -> SysResult {
+    let task = current_task().unwrap();
+    let previous = core::mem::replace(&mut *task.umask.lock(), mask as u32 & 0o777);
+    Ok(previous as isize)
+}
+
+fn creation_mode(task: &TaskControlBlock, mode: u32, kind: InodeMode) -> InodeMode {
+    kind | InodeMode::from_bits_truncate(mode & 0o7777 & !*task.umask.lock())
 }
 
 pub fn sys_fadvise(fd: usize, _offset: usize, _len: usize, advice: i32) -> SysResult {
