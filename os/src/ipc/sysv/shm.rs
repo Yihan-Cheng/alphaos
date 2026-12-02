@@ -122,6 +122,11 @@ impl ShmObj {
 }
 
 impl ShmObj {
+    /// Anonymous shared mmap pages are owned by the VMAs that reference them.
+    pub fn anonymous(size: usize, pid: usize) -> Arc<Self> {
+        Arc::new(Self::new(0, size, pid))
+    }
+
     /// get id
     pub fn get_id(&self) -> usize {
         self.id

@@ -350,6 +350,15 @@ pub fn global_update_dentry(path: &str, inode: Arc<dyn Inode>) -> Result<(), Sys
     return Ok(())
 }
 
+/// Remove the cached name while preserving references held by open files.
+pub fn global_uncache_dentry(dentry: &Arc<dyn Dentry>) {
+    let path = dentry.path();
+    let mut cache = DCACHE.lock();
+    if cache.get(&path).is_some_and(|cached| Arc::ptr_eq(cached, dentry)) {
+        cache.remove(&path);
+    }
+}
+
 pub fn global_update_path(path: &str, dentry: Arc<dyn Dentry>) {
     let mut cache = DCACHE.lock();
     cache.insert(path.to_string(), dentry);

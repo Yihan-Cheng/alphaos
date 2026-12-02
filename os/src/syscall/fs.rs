@@ -567,6 +567,7 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     parent.inode().unwrap().remove(&name, inode_mode)
         .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
     parent.remove_child(&name);
+    dentry::global_uncache_dentry(&dentry);
 
     Ok(0)
 }

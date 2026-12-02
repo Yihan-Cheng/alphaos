@@ -14,7 +14,7 @@ use log::info;
 
 use crate::{
     config::PAGE_SIZE,
-    ipc::sysv::SHM_MANAGER,
+    ipc::sysv::ShmObj,
     mm::{
         vm::{self, MapFlags, UserVmArea, UserVmAreaType, UserVmFile, UserVmSpaceHal},
         UserSliceRaw, UserVmSpace,
@@ -166,7 +166,7 @@ pub fn sys_mmap(
                         length,
                         perm,
                         flags,
-                        SHM_MANAGER.alloc(length, task.pid()),
+                        Some(ShmObj::anonymous(length, task.pid())),
                     )
                 })?;
                 Ok(start_va.0 as _)
