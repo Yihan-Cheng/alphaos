@@ -105,6 +105,8 @@ pub struct TaskControlBlock {
     // ! mutable only in self context, can be accessed by other tasks
     /// exit code of the task
     pub exit_code: AtomicUsize,
+    /// Unconsumed job-control event. A stop stores the signal, continue stores 0xffff.
+    pub wait_job_event: AtomicUsize,
     /// ELF file the task executes
     pub elf: Shared<Option<Arc<dyn File>>>,
     #[allow(unused)]
@@ -119,6 +121,7 @@ pub struct TaskControlBlock {
     pub parent: Shared<Option<Weak<TaskControlBlock>>>,
     /// child tasks
     pub children: Shared<BTreeMap<Pid, Arc<TaskControlBlock>>>,
+    pub child_waiters: Shared<BTreeMap<Tid, Waker>>,
     /// file descriptor table
     pub fd_table: Shared<FdTable>,
     /// thread group which contains this task
@@ -454,11 +457,13 @@ impl TaskControlBlock {
             tid_address: UPSafeCell::new(TidAddress::new()),
             time_recorder: UPSafeCell::new(TimeRecorder::new()),
             exit_code: AtomicUsize::new(0),
+            wait_job_event: AtomicUsize::new(0),
             base_size: AtomicUsize::new(user_sp),
             task_status: SpinNoIrqLock::new(TaskStatus::Ready),
             vm_space: UPSafeCell::new(new_shared(vm_space)),
             parent: new_shared(None),
             children:new_shared(BTreeMap::new()),
+            child_waiters: new_shared(BTreeMap::new()),
             fd_table: new_shared(FdTable::new()),
             thread_group: new_shared(ThreadGroup::new()),
             pgid: new_shared(pgid),
@@ -641,11 +646,17 @@ impl TaskControlBlock {
             tid_address: UPSafeCell::new(TidAddress::new()),
             time_recorder: UPSafeCell::new(TimeRecorder::new()),
             exit_code: AtomicUsize::new(0),
+            wait_job_event: AtomicUsize::new(0),
             base_size: AtomicUsize::new(0),
             task_status: status,
             vm_space,
             parent,
             children,
+            child_waiters: if flag.contains(CloneFlags::THREAD) {
+                self.child_waiters.clone()
+            } else {
+                new_shared(BTreeMap::new())
+            },
             fd_table,
             thread_group,
             pgid,
@@ -917,7 +928,6 @@ impl TaskControlBlock {
 
         self.with_mut_children(|children|{
             if children.len() == 0 {
-                self.notify_parent();
                 // info!("task {} has no children, should exit", self.tid.0);
                 return;
             }

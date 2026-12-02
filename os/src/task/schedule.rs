@@ -91,7 +91,13 @@ pub async fn run_tasks(task: Arc<TaskControlBlock>) {
         // check current task status before return
         match task.get_status() {
             TaskStatus::Zombie => break,
-            TaskStatus::Stopped => suspend_now().await,
+            TaskStatus::Stopped => {
+                task.check_and_handle(false, 0);
+                if task.is_stopped() {
+                    suspend_now().await;
+                }
+                continue;
+            }
             _ => {}
         }
 

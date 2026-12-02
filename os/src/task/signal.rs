@@ -47,7 +47,9 @@ impl TaskControlBlock {
         log::debug!("[TCB]: tid {} recv signo {:?}", self.gettid(), sig);
         self.with_mut_sig_manager(|manager| {
             manager.receive(sig);
-            if manager.wake_sigs.contain_sig(sig.si_signo) && self.is_interruptable() {
+            if manager.wake_sigs.contain_sig(sig.si_signo)
+                && (self.is_interruptable() || self.is_stopped())
+            {
                 //info!("[TCB]: tid {} has been wake up", self.gettid());
                 self.wake();
             } 
@@ -84,11 +86,30 @@ impl TaskControlBlock {
     /// TODOS: should closer to linux design; si_code;
     pub fn notify_parent(self: &Arc<Self>) {
         
+        let status = self.thread_group.lock().group_exit_code;
+        let code = match status & 0x7f {
+            0 => SigInfo::CLD_EXITED,
+            _ if status & 0x80 != 0 => SigInfo::CLD_DUMPED,
+            _ => SigInfo::CLD_KILLED,
+        };
+        self.notify_parent_event(code);
+    }
+
+    pub fn notify_parent_event(self: &Arc<Self>, code: i32) {
         if let Some(parent) = self.parent() {
             if let Some(parent) = parent.upgrade() {
-                // log::info!("[TCB] task {} notify parent", self.gettid());
+                let waiters = core::mem::take(&mut *parent.child_waiters.lock());
+                for waker in waiters.into_values() {
+                    waker.wake();
+                }
+                let no_stop_signal = parent.get_leader().with_sig_manager(|manager| {
+                    manager.sig_handler[SIGCHLD].sa.sa_flags & SigActionFlag::SA_NOCLDSTOP.bits() as usize != 0
+                });
+                if no_stop_signal && matches!(code, SigInfo::CLD_STOPPED | SigInfo::CLD_CONTINUED) {
+                    return;
+                }
                 parent.recv_sigs_process_level(
-                    SigInfo { si_signo: SIGCHLD, si_code: SigInfo::CLD_EXITED, si_pid: Some(self.pid()) }
+                    SigInfo { si_signo: SIGCHLD, si_code: code, si_pid: Some(self.pid()) }
                 );
             }else {
                 log::error!("no parent !");

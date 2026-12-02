@@ -17,10 +17,9 @@ use crate::task::schedule::spawn_user_task;
 use crate::task::INITPROC;
 use crate::task::manager::{TaskManager, PROCESS_GROUP_MANAGER, TASK_MANAGER};
 use crate::processor::processor::{current_processor, current_task, current_trap_cx, current_user_token, PROCESSORS};
-use crate::signal::{SigInfo, SigSet, SIGKILL};
+use crate::signal::{LinuxSigInfo, SigInfo, SigSet, SIGCHLD, SIGKILL};
 use crate::timer::get_current_time_duration;
 use crate::utils::{suspend_now, user_path_to_string};
-use alloc::collections::BTreeMap;
 use alloc::string::ToString;
 use alloc::{sync::Arc, vec::Vec, string::String};
 use crate::task::task::TaskControlBlock;
@@ -95,11 +94,216 @@ bitflags! {
         const WNOHANG = 0x00000001;
         /// Report status of stopped children.
         const WUNTRACED = 0x00000002;
+        const WEXITED = 0x00000004;
         /// Report continued child.
         const WCONTINUED = 0x00000008;
+        const WNOWAIT = 0x01000000;
+    }
+}
+#[derive(Clone, Copy)]
+enum ChildSelector {
+    Any,
+    Pid(usize),
+    Group(usize),
+}
+
+impl ChildSelector {
+    fn matches(self, child: &TaskControlBlock) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Pid(pid) => child.tid() == pid,
+            Self::Group(group) => child.pgid() == group,
+        }
     }
 }
 
+struct ChildEvent {
+    wait_status: usize,
+    code: i32,
+    status: i32,
+}
+
+impl ChildEvent {
+    fn exit(wait_status: usize) -> Self {
+        let signal = wait_status & 0x7f;
+        let (code, status) = if signal == 0 {
+            (SigInfo::CLD_EXITED, (wait_status >> 8) as i32)
+        } else if wait_status & 0x80 != 0 {
+            (SigInfo::CLD_DUMPED, signal as i32)
+        } else {
+            (SigInfo::CLD_KILLED, signal as i32)
+        };
+        Self { wait_status, code, status }
+    }
+
+    fn job_change(event: usize, options: WaitOptions) -> Option<Self> {
+        match event {
+            0 => None,
+            0xffff if options.contains(WaitOptions::WCONTINUED) => Some(Self {
+                wait_status: 0xffff,
+                code: SigInfo::CLD_CONTINUED,
+                status: crate::signal::SIGCONT as i32,
+            }),
+            0xffff => None,
+            signal if options.contains(WaitOptions::WUNTRACED) => Some(Self {
+                wait_status: (signal << 8) | 0x7f,
+                code: SigInfo::CLD_STOPPED,
+                status: signal as i32,
+            }),
+            _ => None,
+        }
+    }
+}
+
+async fn wait_child(
+    selector: ChildSelector,
+    options: WaitOptions,
+    mut write_result: impl FnMut(Option<(&Arc<TaskControlBlock>, ChildEvent)>) -> Result<(), SysError>,
+) -> SysResult {
+    use core::{future::poll_fn, task::Poll};
+
+    let task = current_task().unwrap().clone();
+    let mask = task.with_sig_manager(|manager| !manager.blocked_sigs);
+    task.set_interruptable();
+    task.set_wake_up_sigs(mask);
+
+    let result = poll_fn(|cx| {
+        // Register before scanning. An event published during the scan queues a repoll.
+        task.child_waiters.lock().insert(task.tid(), cx.waker().clone());
+        let mut children = task.children();
+        let mut matched = false;
+
+        for child in children.values().filter(|child| selector.matches(child)) {
+            matched = true;
+            let mut group = child.thread_group.lock();
+            if child.is_zombie() && group.get_alive() == 0 {
+                if !options.contains(WaitOptions::WEXITED) {
+                    continue;
+                }
+                write_result(Some((child, ChildEvent::exit(group.group_exit_code))))?;
+                let tid = child.tid();
+                if !options.contains(WaitOptions::WNOWAIT) {
+                    task.time_recorder().update_child_time(child.time_recorder().time_pair());
+                    for thread in group.iter() {
+                        TASK_MANAGER.remove_task(thread.tid());
+                    }
+                    group.clear();
+                    drop(group);
+                    let child = children.remove(&tid).unwrap();
+                    PROCESS_GROUP_MANAGER.remove(&child);
+                }
+                return Poll::Ready(Ok(tid as isize));
+            }
+            drop(group);
+
+            let job_event = child.wait_job_event.load(Ordering::Acquire);
+            if let Some(event) = ChildEvent::job_change(job_event, options) {
+                write_result(Some((child, event)))?;
+                if !options.contains(WaitOptions::WNOWAIT) {
+                    let _ = child.wait_job_event.compare_exchange(job_event, 0, Ordering::AcqRel, Ordering::Acquire);
+                }
+                return Poll::Ready(Ok(child.tid() as isize));
+            }
+        }
+
+        if !matched {
+            return Poll::Ready(Err(SysError::ECHILD));
+        }
+        if options.contains(WaitOptions::WNOHANG) {
+            write_result(None)?;
+            return Poll::Ready(Ok(0));
+        }
+        drop(children);
+        let interrupted = task.with_sig_manager(|manager| {
+            manager.check_pending_flag(!(manager.blocked_sigs | manager.ignored_sets()))
+        });
+        if interrupted {
+            Poll::Ready(Err(SysError::EINTR))
+        } else {
+            Poll::Pending
+        }
+    }).await;
+    task.child_waiters.lock().remove(&task.tid());
+    task.set_running();
+    result
+}
+
+fn write_wait_usage(task: &TaskControlBlock, child: &TaskControlBlock, usage: usize) -> Result<(), SysError> {
+    if usage != 0 {
+        let (user, system) = child.time_recorder().time_pair();
+        let data = super::misc::Rusage {
+            ru_utime: user.into(),
+            ru_stime: system.into(),
+            ..Default::default()
+        };
+        UserPtrRaw::new(usage as *mut super::misc::Rusage)
+            .ensure_write(&mut task.get_vm_space().lock())
+            .ok_or(SysError::EFAULT)?
+            .write(data);
+    }
+    Ok(())
+}
+
+pub async fn sys_waitpid(pid: i32, status: usize, options: i32, usage: usize) -> SysResult {
+    let task = current_task().unwrap().clone();
+    let options = WaitOptions::from_bits(options).ok_or(SysError::EINVAL)?;
+    if options.intersects(WaitOptions::WEXITED | WaitOptions::WNOWAIT) {
+        return Err(SysError::EINVAL);
+    }
+    let selector = match pid {
+        -1 => ChildSelector::Any,
+        0 => ChildSelector::Group(task.pgid()),
+        pid if pid > 0 => ChildSelector::Pid(pid as usize),
+        pid => ChildSelector::Group(pid.unsigned_abs() as usize),
+    };
+    wait_child(selector, options | WaitOptions::WEXITED, |result| {
+        if let Some((child, event)) = result {
+            write_wait_usage(&task, child, usage)?;
+            if status != 0 {
+                UserPtrRaw::new(status as *mut i32)
+                    .ensure_write(&mut task.get_vm_space().lock())
+                    .ok_or(SysError::EFAULT)?
+                    .write(event.wait_status as i32);
+            }
+        }
+        Ok(())
+    }).await
+}
+
+pub async fn sys_waitid(which: i32, id: i32, info: usize, options: i32, usage: usize) -> SysResult {
+    let task = current_task().unwrap().clone();
+    let options = WaitOptions::from_bits(options).ok_or(SysError::EINVAL)?;
+    if !options.intersects(WaitOptions::WEXITED | WaitOptions::WUNTRACED | WaitOptions::WCONTINUED) {
+        return Err(SysError::EINVAL);
+    }
+    let selector = match which {
+        0 => ChildSelector::Any,
+        1 if id > 0 => ChildSelector::Pid(id as usize),
+        2 if id == 0 => ChildSelector::Group(task.pgid()),
+        2 if id > 0 => ChildSelector::Group(id as usize),
+        _ => return Err(SysError::EINVAL),
+    };
+    wait_child(selector, options, |result| {
+        let mut data = LinuxSigInfo::default();
+        if let Some((child, event)) = result {
+            write_wait_usage(&task, child, usage)?;
+            data.si_signo = SIGCHLD as i32;
+            data.si_code = event.code;
+            // The union starts at byte 16 on the two LP64 targets.
+            data._pad[1] = child.tid() as i32;
+            data._pad[2] = child.ruid();
+            data._pad[3] = event.status;
+        }
+        if info != 0 {
+            UserPtrRaw::new(info as *mut LinuxSigInfo)
+                .ensure_write(&mut task.get_vm_space().lock())
+                .ok_or(SysError::EFAULT)?
+                .write(data);
+        }
+        Ok(())
+    }).await?;
+    Ok(0)
+}
 /// get the pid of the current process
 pub fn sys_getpid() -> SysResult {
     // log::info!("[sys_getpid]: in get pid");
@@ -487,160 +691,6 @@ pub async fn sys_execve(pathname: usize, argv: usize, envp: usize) -> SysResult 
 }
 
 
-/// The waitpid() system call suspends execution of the calling thread
-/// until a child specified by pid argument has changed state.  By
-/// default, waitpid() waits only for terminated children, but this
-/// behavior is modifiable via the options argument, as described
-/// below.
-/// pid < -1 meaning wait for any child process whose process group ID
-/// is equal to the absolute value of pid.
-/// pid = -1 meaning wait for any child process.
-/// pid = 0 meaning wait for any child process whose process group ID
-/// is equal to that of the calling process at the time of the call to waitpid().
-/// pid > 0 meaning wait for the child whose process ID is equal to the value of pid.
-fn find_child<'a>(
-    children: &'a BTreeMap<usize, Arc<TaskControlBlock>>,
-    current_pgid: usize,
-    pid: isize,
-) -> Result<Option<&'a Arc<TaskControlBlock>>, SysError> {
-    match pid {
-        -1 => Ok(children
-            .values()
-            .find(|c| c.is_zombie() && c.thread_group.lock().get_alive() == 0)),
-        pid if pid > 0 => {
-            if let Some(child) = children.get(&(pid as usize)) {
-                if child.is_zombie() && child.thread_group.lock().get_alive() == 0 {
-                    Ok(Some(child))
-                } else {
-                    Ok(None)
-                }
-            } else {
-                log::warn!("[sys_waitpid]: no child with pid {}", pid);
-                Err(SysError::ECHILD)
-            }
-        }
-        0 => {
-            let matched = children.values().any(|c| c.pgid() == current_pgid);
-            if !matched {
-                return Err(SysError::ECHILD);
-            }
-            Ok(children
-                .values()
-                .find(|c| c.pgid() == current_pgid && c.is_zombie() && c.thread_group.lock().get_alive() == 0))
-        }
-        pid if pid < -1 => {
-            let target_pgid = (-pid) as usize;
-            let matched = children.values().any(|c| c.pgid() == target_pgid);
-            if !matched {
-                return Err(SysError::ECHILD);
-            }
-            Ok(children
-                .values()
-                .find(|c| c.pgid() == target_pgid && c.is_zombie() && c.thread_group.lock().get_alive() == 0))
-        }
-        _ => {
-            log::warn!("[sys_waitpid]: invalid pid {}", pid);
-            Err(SysError::EINVAL)
-        }
-    }
-}
-
-pub async fn sys_waitpid(pid: isize, exit_code_ptr: usize, option: i32) -> SysResult {
-    if option < 0 {
-        return Err(SysError::EINVAL);
-    }
-    let task = current_task().unwrap().clone();
-    // println!("[sys_waitpid]: TCB: {}, pid: {}, exitcode_ptr: {:x}, option: {}", task.tid(), pid, exit_code_ptr, option);
-    let option = WaitOptions::from_bits_truncate(option);
-    let res_task = {
-        let children = task.children();
-        if children.is_empty() {
-            return Err(SysError::ECHILD);
-        }
-        find_child(&children, task.pgid(), pid)?.cloned()
-    };
-
-    if let Some(res_task) = res_task {
-        res_task.time_recorder().update_child_time(res_task.time_recorder().time_pair());
-
-        if exit_code_ptr != 0 {
-            let mut vm = task.get_vm_space().lock();
-            let exit_code_ptr = UserPtrRaw::new(exit_code_ptr as *mut i32)
-                .ensure_write(vm.deref_mut())
-                .ok_or(SysError::EFAULT)?;
-            let exit_code_mut = exit_code_ptr.to_mut();
-            let exit_code = res_task.exit_code();
-            *exit_code_mut = exit_code as i32;
-        }
-
-        let mut res_task_tg = res_task.thread_group.lock();
-        for thread in res_task_tg.iter() {
-            TASK_MANAGER.remove_task(thread.tid());
-        }
-        res_task_tg.clear();
-        
-        let tid = res_task.tid();
-        task.remove_child(tid);
-        PROCESS_GROUP_MANAGER.remove(&res_task);
-        return Ok(tid as isize);
-    } else if option.contains(WaitOptions::WNOHANG) {
-        return Ok(0);
-    } else {
-        log::debug!("[sys_waitpid]: TCB {} waiting for SIGCHLD", task.gettid());
-        let res_task = loop {
-            task.set_interruptable();
-            let block_sig = task.with_sig_manager(|sig_manager|{
-                sig_manager.blocked_sigs
-            });
-            task.set_wake_up_sigs(!block_sig | SigSet::SIGCHLD);
-            
-            suspend_now().await;
-            task.set_running();
-            
-            // todo: missing check if getting the expect signal
-            // now check the child one more time
-            let si = task.with_mut_sig_manager(|sig_manager|{
-                // log::warn!("replace check to dequeue");
-                // sig_manager.check_pending(SigSet::SIGCHLD)
-                sig_manager.dequeue_expected_one(SigSet::SIGCHLD)
-            });
-            if let Some(si) = si {
-                log::debug!("[sys_waitpid] task {} get signal: {}", task.gettid(), si.si_signo);
-                let children = task.children();
-                let child = find_child(&children, task.pgid(), pid)?;
-                if let Some(child) = child {
-                    break child.clone();
-                }
-            } else {
-                log::warn!("[sys_waitpid] task {} wake up by unexpected signal", task.tid());
-                return Err(SysError::EINTR);
-            }
-        };
-
-        res_task.time_recorder().update_child_time(res_task.time_recorder().time_pair());
-        
-        if exit_code_ptr != 0 {
-            let mut vm = task.get_vm_space().lock();
-            let exit_code_ptr = UserPtrRaw::new(exit_code_ptr as *mut i32)
-                .ensure_write(vm.deref_mut())
-                .ok_or(SysError::EFAULT)?;
-            let exit_code_mut = exit_code_ptr.to_mut();
-            let exit_code = res_task.exit_code();
-            *exit_code_mut = exit_code as i32;
-        }
-
-        let mut res_task_tg = res_task.thread_group.lock();
-        for thread in res_task_tg.iter() {
-            TASK_MANAGER.remove_task(thread.tid());
-        }
-        res_task_tg.clear();
-        
-        let tid = res_task.tid();
-        task.remove_child(tid);
-        PROCESS_GROUP_MANAGER.remove(&res_task);
-        return Ok(tid as isize);
-    }
-}
 /// yield immediatly to another process
 pub async fn sys_yield() -> SysResult {
     crate::utils::async_utils::yield_now().await;

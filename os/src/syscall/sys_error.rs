@@ -88,6 +88,8 @@ pub enum SysError {
     ENOMSG = 42,
     /// IPC object removed while waiting
     EIDRM = 43,
+    /// No extended attribute with the requested name
+    ENODATA = 61,
     /// Timer expired   
     ETIME = 62,
     /// Socket operation on non-socket

@@ -99,6 +99,7 @@ pub enum SyscallId {
     SYSCALL_PERSONALITY = 92,
     SYSCALL_EXIT = 93,
     SYSCALL_EXIT_GROUP = 94,
+    SYSCALL_WAITID = 95,
     SYSCALL_SET_TID_ADDRESS = 96,
     SYSCALL_FUTEX = 98,
     SYSCALL_SET_ROBUST_LIST = 99,
@@ -316,18 +317,10 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
     // log::warn!("task: {}, id: {},  syscall: {:?}, args: {:x?}", current_task().unwrap().tid() , num, syscall_id, args);
 
     let result = match syscall_id { 
-        SYSCALL_SETXATTR => sys_temp(syscall_id),
-        SYSCALL_LSETXATTR => sys_temp(syscall_id),
-        SYSCALL_FSETXATTR => sys_temp(syscall_id),
-        SYSCALL_GETXATTR => sys_temp(syscall_id),
-        SYSCALL_LGETXATTR => sys_temp(syscall_id),
-        SYSCALL_FGETXATTR => sys_temp(syscall_id),
-        SYSCALL_LISTXATTR => sys_temp(syscall_id),
-        SYSCALL_LLISTXATTR => sys_temp(syscall_id),
-        SYSCALL_FLISTXATTR => sys_temp(syscall_id),
-        SYSCALL_REMOVEXATTR => sys_temp(syscall_id),
-        SYSCALL_LREMOVEXATTR => sys_temp(syscall_id),
-        SYSCALL_FREMOVEXATTR => sys_temp(syscall_id),
+        SYSCALL_SETXATTR | SYSCALL_LSETXATTR | SYSCALL_FSETXATTR |
+        SYSCALL_GETXATTR | SYSCALL_LGETXATTR | SYSCALL_FGETXATTR |
+        SYSCALL_LISTXATTR | SYSCALL_LLISTXATTR | SYSCALL_FLISTXATTR |
+        SYSCALL_REMOVEXATTR | SYSCALL_LREMOVEXATTR | SYSCALL_FREMOVEXATTR => sys_xattr(syscall_id, args),
         SYSCALL_IO_GETEVENTS => sys_temp(syscall_id),
         SYSCALL_GETCWD => sys_getcwd(args[0] as usize, args[1] as usize),
         SYSCALL_EVENTFD => sys_allocfd(syscall_id),
@@ -473,7 +466,8 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_GETPGID => sys_getpgid(args[0]),
         SYSCALL_CLONE => sys_clone(args[0] as u64, args[1].into(), args[2].into(), args[3].into(), args[4].into()).await,
         SYSCALL_CLONE3 => sys_clone3(args[0], args[1]).await,
-        SYSCALL_WAITPID => sys_waitpid(args[0] as isize, args[1], args[2] as i32).await,
+        SYSCALL_WAITPID => sys_waitpid(args[0] as i32, args[1], args[2] as i32, args[3]).await,
+        SYSCALL_WAITID => sys_waitid(args[0] as i32, args[1] as i32, args[2], args[3] as i32, args[4]).await,
         SYSCALL_SETHOSTNAME => sys_sethostname(args[0], args[1]).await,
         SYSCALL_SETDOMAINNAME =>  sys_setdomainname(args[0], args[1]),
         SYSCALL_PRLIMIT64 => sys_prlimit64(args[0], args[1] as i32, args[2], args[3]),

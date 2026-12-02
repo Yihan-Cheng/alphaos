@@ -2,7 +2,7 @@
 
 use core::cmp;
 
-use alloc::{string::{String, ToString}, sync::{Arc, Weak}};
+use alloc::{collections::BTreeMap, string::{String, ToString}, sync::{Arc, Weak}, vec::Vec};
 
 use crate::{config::{BLOCK_SIZE, PAGE_SIZE}, fs::{page::{cache::PageCache, page::Page}, vfs::{inode::InodeMode, Inode, InodeInner}, Kstat, StatxTimestamp, SuperBlock, Xstat, XstatMask}, sync::mutex::SpinNoIrqLock, syscall::SysError};
 
@@ -10,6 +10,7 @@ pub struct TmpInode {
     inner: InodeInner,
     cache: Arc<PageCache>,
     symlink_path: SpinNoIrqLock<String>,
+    pub(crate) user_xattrs: SpinNoIrqLock<BTreeMap<Vec<u8>, Vec<u8>>>,
 }
 
 unsafe impl Send for TmpInode {}
@@ -21,7 +22,7 @@ impl TmpInode {
         let inner = InodeInner::new(Some(super_block), mode, 0);
         let cache = Arc::new(PageCache::new());
         let symlink_path = SpinNoIrqLock::new(String::new());
-        Arc::new(Self { inner, cache, symlink_path })
+        Arc::new(Self { inner, cache, symlink_path, user_xattrs: SpinNoIrqLock::new(BTreeMap::new()) })
     }
 }
 

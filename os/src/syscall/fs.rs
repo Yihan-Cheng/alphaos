@@ -1,7 +1,7 @@
 //! File and filesystem-related syscalls
 use core::{any::Any, cmp, ops::DerefMut, ptr::copy_nonoverlapping};
 
-use alloc::{collections::VecDeque, string::{String, ToString}, sync::Arc, vec};
+use alloc::{collections::VecDeque, string::{String, ToString}, sync::Arc, vec, vec::Vec};
 use hal::{addr::{PhysAddrHal, PhysPageNumHal, VirtAddr, VirtAddrHal}, constant::{Constant, ConstantsHal}, instruction::{Instruction, InstructionHal}, pagetable::PageTableHal, println};
 use log::{info, warn};
 use strum::FromRepr;
@@ -1451,6 +1451,134 @@ fn check_mode(inode: &dyn crate::fs::vfs::Inode, (uid, gid): (i32, i32), mode: i
         return Err(SysError::EACCES);
     }
     Ok(0)
+}
+
+/// The path and descriptor interfaces resolve the same tmpfs inode.
+pub fn sys_xattr(id: super::SyscallId, args: [usize; 6]) -> SysResult {
+    use super::SyscallId::*;
+    use crate::fs::tmpfs::inode::TmpInode;
+
+    const XATTR_NAME_MAX: usize = 255;
+    const XATTR_SIZE_MAX: usize = 65536;
+    const XATTR_CREATE: usize = 1;
+    const XATTR_REPLACE: usize = 2;
+    let setting = matches!(id, SYSCALL_SETXATTR | SYSCALL_LSETXATTR | SYSCALL_FSETXATTR);
+    let removing = matches!(id, SYSCALL_REMOVEXATTR | SYSCALL_LREMOVEXATTR | SYSCALL_FREMOVEXATTR);
+    let listing = matches!(id, SYSCALL_LISTXATTR | SYSCALL_LLISTXATTR | SYSCALL_FLISTXATTR);
+    let flags = args[4];
+    if setting {
+        if flags > XATTR_REPLACE {
+            return Err(SysError::EINVAL);
+        }
+        if args[3] > XATTR_SIZE_MAX {
+            return Err(SysError::E2BIG);
+        }
+    }
+    let task = current_task().unwrap();
+    let identity = (task.euid(), task.egid());
+    let name = if listing {
+        Vec::new()
+    } else {
+        let mut vm = task.get_vm_space().lock();
+        let name = UserPtrRaw::new(args[1] as *const u8).cstr_slice(&mut vm).map_err(|error| {
+            if error == SysError::ENAMETOOLONG { SysError::ERANGE } else { error }
+        })?;
+        let name = name.to_ref();
+        if name.is_empty() || name.len() > XATTR_NAME_MAX {
+            return Err(SysError::ERANGE);
+        }
+        if !name.starts_with(b"user.") || name.len() == b"user.".len() {
+            return Err(SysError::EOPNOTSUPP);
+        }
+        name.to_vec()
+    };
+
+    let dentry = match id {
+        SYSCALL_FSETXATTR | SYSCALL_FGETXATTR | SYSCALL_FLISTXATTR | SYSCALL_FREMOVEXATTR => {
+            task.with_fd_table(|table| table.get_file(args[0]))?.dentry().ok_or(SysError::EOPNOTSUPP)?
+        }
+        _ => {
+            if args[0] == 0 {
+                return Err(SysError::EFAULT);
+            }
+            let path = user_path_to_string(UserPtrRaw::new(args[0] as *const u8), &mut task.get_vm_space().lock())?;
+            let no_follow = matches!(id, SYSCALL_LSETXATTR | SYSCALL_LGETXATTR | SYSCALL_LLISTXATTR | SYSCALL_LREMOVEXATTR);
+            resolve_search_path(&task, AtFlags::AT_FDCWD.bits() as isize, &path, no_follow, identity)?
+        }
+    };
+    let inode = dentry.inode().ok_or(SysError::ENOENT)?;
+    let tmp = inode.downcast_ref::<TmpInode>().ok_or(SysError::EOPNOTSUPP)?;
+    let metadata = inode.inode_inner();
+    let mode = metadata.mode();
+    if !matches!(mode.get_type(), InodeMode::DIR | InodeMode::FILE) {
+        return if listing { Ok(0) } else if setting || removing { Err(SysError::EPERM) } else { Err(SysError::ENODATA) };
+    }
+    if setting || removing {
+        if mode.get_type() == InodeMode::DIR && mode.bits() & 0o1000 != 0
+            && identity.0 != 0 && identity.0 as u32 != metadata.uid()
+        {
+            return Err(SysError::EPERM);
+        }
+        check_mode(inode.as_ref(), identity, W_OK)?;
+    } else if !listing {
+        check_mode(inode.as_ref(), identity, R_OK)?;
+    }
+
+    if setting {
+        let mut value = Vec::new();
+        if args[3] != 0 {
+            let mut vm = task.get_vm_space().lock();
+            let buf = UserSliceRaw::new(args[2] as *const u8, args[3])
+                .ensure_read(&mut vm).ok_or(SysError::EFAULT)?;
+            value.try_reserve_exact(args[3]).map_err(|_| SysError::ENOMEM)?;
+            value.extend_from_slice(buf.to_ref());
+        }
+        let mut attrs = tmp.user_xattrs.lock();
+        match (attrs.get(&name), flags) {
+            (Some(_), XATTR_CREATE) => return Err(SysError::EEXIST),
+            (None, XATTR_REPLACE) => return Err(SysError::ENODATA),
+            _ => {}
+        }
+        let used: usize = attrs.iter().filter(|(key, _)| **key != name)
+            .map(|(key, existing)| key.len() + 1 + existing.len()).sum();
+        if used + name.len() + 1 + value.len() > 2 * XATTR_SIZE_MAX {
+            return Err(SysError::ENOSPC);
+        }
+        attrs.insert(name, value);
+        return Ok(0);
+    }
+    if removing {
+        tmp.user_xattrs.lock().remove(&name).ok_or(SysError::ENODATA)?;
+        return Ok(0);
+    }
+
+    let attrs = tmp.user_xattrs.lock();
+    let (ptr, size) = if listing { (args[1], args[2]) } else { (args[2], args[3]) };
+    let bytes = if listing {
+        let length: usize = attrs.keys().map(|key| key.len() + 1).sum();
+        if length > XATTR_SIZE_MAX {
+            return Err(SysError::E2BIG);
+        }
+        let mut names = Vec::new();
+        names.try_reserve_exact(length).map_err(|_| SysError::ENOMEM)?;
+        for key in attrs.keys() {
+            names.extend_from_slice(key);
+            names.push(0);
+        }
+        names
+    } else {
+        attrs.get(&name).ok_or(SysError::ENODATA)?.clone()
+    };
+    drop(attrs);
+    if size != 0 && !bytes.is_empty() {
+        if size < bytes.len() {
+            return Err(SysError::ERANGE);
+        }
+        let mut vm = task.get_vm_space().lock();
+        UserSliceRaw::new(ptr as *mut u8, bytes.len()).ensure_write(&mut vm)
+            .ok_or(SysError::EFAULT)?.to_mut().copy_from_slice(&bytes);
+    }
+    Ok(bytes.len() as isize)
 }
 
 /// Search the actual directory components before processing '..' or following a link.
