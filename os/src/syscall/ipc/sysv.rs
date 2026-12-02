@@ -3,7 +3,7 @@ use core::ops::Deref;
 use alloc::task;
 use hal::{addr::{VirtAddr, VirtAddrHal, VirtPageNumHal}, constant::{Constant, ConstantsHal}, pagetable::MapPerm};
 
-use crate::{ipc::sysv::{self, ShmIdDs, IPC_PRIVATE}, mm::{vm::{MapFlags, UserVmFile, UserVmSpaceHal}, UserPtrRaw}, syscall::{mm::MmapFlags, SysError, SysResult}, task::current_task};
+use crate::{ipc::sysv::{self, ShmStat, IPC_PRIVATE}, mm::{vm::{MapFlags, UserVmFile, UserVmSpaceHal}, UserPtrRaw}, syscall::{mm::MmapFlags, SysError, SysResult}, task::current_task};
 
 bitflags! {
     struct ShmGetFlags: i32 {
@@ -40,17 +40,16 @@ pub fn sys_shmget(key: i32, size: usize, shmflg: i32) -> SysResult {
     let task = current_task().unwrap();
     let shmflg = ShmGetFlags::from_bits_truncate(shmflg);
     log::info!("[sys_shmget] {key} {size} {:?}", shmflg);
-    if size == 0 {
-        return Err(SysError::EINVAL);
-    }
-    let rounded_up_sz = size
-        .checked_sub(1)
-        .and_then(|s| s.checked_add(Constant::PAGE_SIZE))
-        .map(|s| s & !(Constant::PAGE_SIZE - 1))
-        .ok_or(SysError::EINVAL)?;
+    let validate_new_size = || {
+        if size == 0 || size.checked_add(Constant::PAGE_SIZE - 1).is_none() {
+            return Err(SysError::EINVAL);
+        }
+        Ok(())
+    };
     if key == IPC_PRIVATE {
+        validate_new_size()?;
         let shm = sysv::SHM_MANAGER
-            .alloc(rounded_up_sz, task.pid())
+            .alloc(size, task.pid())
             .ok_or(SysError::ENOMEM)?;
         return Ok(shm.get_id() as isize);
     }
@@ -64,8 +63,9 @@ pub fn sys_shmget(key: i32, size: usize, shmflg: i32) -> SysResult {
         return Ok(key as isize);
     }
     if shmflg.contains(ShmGetFlags::IPC_CREAT) {
+        validate_new_size()?;
         let shm = sysv::SHM_MANAGER
-            .alloc_at(rounded_up_sz, task.pid(), key as usize)
+            .alloc_at(size, task.pid(), key as usize)
             .ok_or(SysError::ENOMEM)?;
         return Ok(shm.get_id() as isize);
     } else {
@@ -92,9 +92,18 @@ pub fn sys_shmat(shmid: i32, mut shmaddr: VirtAddr, shmflg: i32) -> SysResult {
         let task = current_task().unwrap();
         let mut vm = task.get_vm_space().lock();
         let size = shm.shmid_ds.lock().segsz;
+        let mut flags = MmapFlags::MAP_SHARED;
+        if shmaddr.0 != 0 {
+            let end = shmaddr.0.checked_add(size).ok_or(SysError::EINVAL)?;
+            let range = Constant::USER_ADDR_SPACE;
+            if shmaddr.0 < range.start || end > range.end {
+                return Err(SysError::EINVAL);
+            }
+            flags |= MmapFlags::MAP_FIXED;
+        }
         let ret = vm.alloc_anon_area(
             shmaddr, size, perm,
-            MmapFlags::MAP_SHARED, 
+            flags,
             Some(shm.clone())
         )?;
         shm.shmid_ds.lock().attach(task.pid());
@@ -131,16 +140,17 @@ pub fn sys_shmdt(shmaddr: VirtAddr) -> SysResult {
     }
 }
 
-pub fn sys_shmctl(shmid: i32, op: i32, shmid_ds: UserPtrRaw<ShmIdDs>) -> SysResult {
+pub fn sys_shmctl(shmid: i32, op: i32, shmid_ds: UserPtrRaw<ShmStat>) -> SysResult {
     log::info!("[sys_shmctl] {} {} {:?}", shmid, op, shmid_ds);
     match op {
         IPC_STAT => {
             let task = current_task().unwrap();
             let shm = sysv::SHM_MANAGER.get(shmid as usize).ok_or(SysError::ENOENT)?;
+            let stat = shm.shmid_ds.lock().stat();
             shmid_ds
                 .ensure_write(&mut task.get_vm_space().lock())
-                .ok_or(SysError::EINVAL)?
-                .write(*shm.shmid_ds.lock());
+                .ok_or(SysError::EFAULT)?
+                .write(stat);
             Ok(0)
         }
         IPC_RMID => {

@@ -12,6 +12,7 @@ const ARCH_ENV: &str = "ALPHAOS_ARCH=loongarch64";
 const RUN_SUITES: &str = include_str!("contest_init.sh");
 
 const RUN_LTP: &str = include_str!("contest_ltp.sh");
+const EXTRA_LTP_CASES: &str = include_str!("contest_ltp_extra.txt");
 
 #[no_mangle]
 fn main() -> i32 {
@@ -20,7 +21,7 @@ fn main() -> i32 {
         for path in BUSYBOX_PATHS {
             execve(
                 path,
-                &["busybox", "sh", "-c", RUN_SUITES, path, RUN_LTP],
+                &["busybox", "sh", "-c", RUN_SUITES, path, RUN_LTP, EXTRA_LTP_CASES],
                 &["PATH=/bin:/usr/bin", "HOME=/", "TERM=dumb", ARCH_ENV],
             );
         }

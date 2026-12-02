@@ -1,5 +1,6 @@
 bb=$0
 ltp_runner=$1
+ltp_extra=$2
 test -x "$bb" || exit 1
 
 "$bb" mkdir -p /bin /lib /lib64 /var/tmp || exit 1
@@ -38,7 +39,7 @@ run_script() {
     echo "[contest-init] running ${directory%/}/${script#./}"
     if [ "$script" = ./ltp_testcode.sh ] && [ -r ltp/runtest/syscalls ] &&
         { [ "$directory" = /musl ] || [ "$directory" = /glibc ]; }; then
-        "$bb" sh -c "$ltp_runner" "$bb" || status=1
+        "$bb" sh -c "$ltp_runner" "$bb" "$ltp_extra" || status=1
         return
     fi
     if "$bb" sh "$script"; then

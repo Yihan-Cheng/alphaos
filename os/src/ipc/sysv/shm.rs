@@ -29,7 +29,38 @@ pub struct ShmIdDs {
     pub nattch: usize,
 }
 
+/// Linux 64-bit shmctl(IPC_STAT) layout, shared by RV64 and LA64.
+#[repr(C)]
+pub struct ShmStat {
+    perm: IpcPerm,
+    segsz: u64,
+    atime: i64,
+    dtime: i64,
+    ctime: i64,
+    cpid: i32,
+    lpid: i32,
+    nattch: u64,
+    reserved: [u64; 2],
+}
+
+const _: () = assert!(core::mem::size_of::<ShmStat>() == 112);
+
 impl ShmIdDs {
+    pub fn stat(&self) -> ShmStat {
+        ShmStat {
+            perm: self.perm,
+            segsz: self.segsz as u64,
+            atime: self.atime as i64,
+            dtime: self.dtime as i64,
+            ctime: self.ctime as i64,
+            cpid: self.cpid as i32,
+            lpid: self.lpid as i32,
+            nattch: self.nattch as u64,
+            reserved: [0; 2],
+        }
+    }
+
+
     pub fn new(sz: usize, cpid: usize) -> Self {
         Self {
             perm: IpcPerm::default(),

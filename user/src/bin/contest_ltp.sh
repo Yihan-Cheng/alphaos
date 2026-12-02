@@ -1,4 +1,7 @@
 bb=$0
+newline='
+'
+extra_cases="$newline$1$newline"
 # LTP also installs controller helpers in testcases/bin. Run ordinary,
 # standalone syscall entries from the disk's own runtest manifest.
 export LTPROOT="$PWD/ltp"
@@ -12,7 +15,7 @@ if [ ! -e /etc/group ]; then
 fi
 echo "#### OS COMP TEST GROUP START ltp-${PWD##*/} ####"
 while read -r name program args; do
-    [ "$name" = "$program" ] && [ -z "$args" ] || continue
+    [ -n "$name" ] && [ "$name" = "$program" ] && [ -z "$args" ] || continue
     case "$name" in
         access0[1-4]|chdir0[14]|chmod0[13567]|close0[12]|creat0[13459]|\
         dup0[1-6]|dup20[1-6]|fchmod0[1-6]|fstat0[23]|getcwd0[1-4]|\
@@ -42,11 +45,15 @@ while read -r name program args; do
         utimes01|wait01|wait02|wait401|wait402|waitpid01|waitpid03|waitpid04|waitpid06|waitpid07|\
         waitpid09|waitpid10|waitpid11|waitpid12|\
         shmat02|shmat04|shmctl02|shmdt01|shmdt02) ;;
-        *) continue ;;
+        *) case "$extra_cases" in
+            *"$newline$name$newline"*) ;;
+            *) continue ;;
+        esac ;;
     esac
-    [ -x "$LTPROOT/testcases/bin/$program" ] || continue
+    executable="$LTPROOT/testcases/bin/$program"
+    [ -f "$executable" ] && [ -x "$executable" ] || continue
     echo "RUN LTP CASE $name"
-    "$LTPROOT/testcases/bin/$program" </dev/null
+    "$executable" </dev/null
     code=$?
     # The release script uses this literal for every exit status.
     echo "FAIL LTP CASE $name : $code"
