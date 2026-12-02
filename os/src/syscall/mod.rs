@@ -348,7 +348,7 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_FSTATFS => sys_fstatfs(args[0], args[1]),
         SYSCALL_TRUNCATE => sys_truncate(args[0] as *const u8, args[1]),
         SYSCALL_FTRUNCATE => sys_ftruncate(args[0], args[1]),
-        SYSCALL_FALLOCATE => sys_temp(syscall_id),
+        SYSCALL_FALLOCATE => sys_fallocate(args[0], args[1] as u32, args[2], args[3]),
         SYSCALL_FACCESSAT => sys_faccessat2(args[0] as isize, args[1] as *const u8, args[2] as i32, 0),
         SYSCALL_UMOUNT2 => sys_umount2(args[0] as *const u8, args[1] as u32),
         SYSCALL_CHDIR => sys_chdir(args[0] as *const u8),
@@ -486,8 +486,8 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         },
         SYSCALL_FADVISE64 => sys_fadvise(args[0], args[1], args[2], args[3] as i32),
         SYSCALL_MREMAP => sys_mremap(VirtAddr::from(args[0]), args[1], args[2], args[3] as i32, args[4]),
-        SYSCALL_FANOTIFY_INIT => sys_fanotify_init(args[0] as u32, args[1] as u32),
-        SYSCALL_FANOTIFY_MARK => sys_temp(syscall_id),
+        SYSCALL_FANOTIFY_INIT => crate::fs::fanotify::sys_fanotify_init(args[0] as u32, args[1] as u32),
+        SYSCALL_FANOTIFY_MARK => crate::fs::fanotify::sys_fanotify_mark(args[0], args[1] as u32, args[2] as u64, args[3] as isize, args[4] as *const u8),
         SYSCALL_NAME_TO_HANDLE_AT => sys_temp(syscall_id),
         SYSCALL_OPEN_BY_HANDLE_AT => sys_temp(syscall_id),
         SYSCALL_CLOCKADJTIME => sys_clock_adjtime(args[0], args[1]),
@@ -559,7 +559,7 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_FSOPEN => sys_allocfd(syscall_id),
         SYSCALL_PIDFD_OPEN => sys_allocfd(syscall_id),
         SYSCALL_FSPICK => sys_allocfd(syscall_id),
-        SYSCALL_MEMFD_CREATE => sys_allocfd(syscall_id),
+        SYSCALL_MEMFD_CREATE => sys_memfd_create(args[0] as *const u8, args[1] as u32),
         SYSCALL_OPEN_TREE => sys_allocfd(syscall_id),
         /* 
         _ => { 

@@ -1,6 +1,6 @@
 
 
-use alloc::{string::ToString, sync::Arc, vec::Vec};
+use alloc::{string::ToString, sync::{Arc, Weak}, vec::Vec};
 use alloc::string::String;
 
 use crate::fs::tmpfs::file::TmpFile;
@@ -55,8 +55,7 @@ impl Dentry for FdDentry {
                 if let Some(fd_info) = &fds[i] {
                     let name = i.to_string();
                     let child = TmpDentry::new(&name, None);
-                    let path = fd_info.file.file_inner().dentry.path();
-                    let fd_inode = FdChildInode::new(&path);
+                    let fd_inode = FdChildInode::new(&fd_info.file.file_inner().dentry);
                     child.set_inode(fd_inode);
                     child_dentrys.push(child);
                 }
@@ -74,8 +73,7 @@ impl Dentry for FdDentry {
                     let fd_name = i.to_string();
                     if fd_name == name {
                         let child = TmpDentry::new(&name, None);
-                        let path = fd_info.file.file_inner().dentry.path();
-                        let fd_inode = FdChildInode::new(&path);
+                        let fd_inode = FdChildInode::new(&fd_info.file.file_inner().dentry);
                         child.set_inode(fd_inode);
                         return Some(child)
                     }
@@ -89,19 +87,28 @@ impl Dentry for FdDentry {
 pub struct FdChildInode {
     inner: InodeInner,
     link_path: String,
+    target: Option<Weak<dyn Dentry>>,
 }
 
 impl FdChildInode {
-    pub fn new(file_path: &str) -> Arc<Self> {
+    pub fn new(dentry: &Arc<dyn Dentry>) -> Arc<Self> {
         let inner = InodeInner::new(None, InodeMode::LINK, 0);
         Arc::new(Self {
             inner: inner,
-            link_path: file_path.to_string()
+            link_path: dentry.path(),
+            target: dentry.inode()
+                .and_then(|inode| inode.downcast_ref::<crate::fs::tmpfs::inode::TmpInode>()
+                    .and_then(|tmp| tmp.seals().ok()))
+                .map(|_| Arc::downgrade(dentry)),
         })
     }
 }
 
 impl Inode for FdChildInode {
+    fn magic_link(&self) -> Option<Arc<dyn Dentry>> {
+        self.target.as_ref().and_then(Weak::upgrade)
+    }
+
     fn inode_inner(&self) -> &InodeInner {
         &self.inner
     }

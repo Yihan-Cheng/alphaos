@@ -28,6 +28,21 @@ impl Dentry for TmpDentry {
     fn dentry_inner(&self) -> &DentryInner {
         &self.inner
     }
+    fn path(&self) -> alloc::string::String {
+        if let Some(parent) = self.parent() {
+            let mut path = parent.path();
+            if !path.ends_with('/') {
+                path.push('/');
+            }
+            path.push_str(self.name());
+            path
+        } else if self.name().starts_with("/memfd:") {
+            alloc::string::String::from(self.name())
+        } else {
+            alloc::string::String::from("/")
+        }
+    }
+
     fn new(&self,
         name: &str,
         parent: Option<Arc<dyn Dentry>>,

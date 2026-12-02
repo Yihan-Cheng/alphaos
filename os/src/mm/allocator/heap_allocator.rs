@@ -1,5 +1,10 @@
 //! The global allocator
-const KERNEL_HEAP_SIZE: usize = 256*1024*1024; // 64 MiB reserved for operating system
+// LoongArch loads the kernel inside its high RAM bank. Leave frame space for
+// file-backed I/O and userspace, including when the low RAM bank is unavailable.
+#[cfg(target_arch = "loongarch64")]
+const KERNEL_HEAP_SIZE: usize = 96 * 1024 * 1024;
+#[cfg(not(target_arch = "loongarch64"))]
+const KERNEL_HEAP_SIZE: usize = 256 * 1024 * 1024;
 use core::{alloc::{GlobalAlloc, Layout}, ptr::NonNull};
 
 use alloc::alloc::Allocator;

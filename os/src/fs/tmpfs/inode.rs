@@ -6,9 +6,30 @@ use alloc::{collections::BTreeMap, string::{String, ToString}, sync::{Arc, Weak}
 
 use crate::{config::{BLOCK_SIZE, PAGE_SIZE}, fs::{page::{cache::PageCache, page::Page}, vfs::{inode::InodeMode, Inode, InodeInner}, Kstat, StatxTimestamp, SuperBlock, Xstat, XstatMask}, sync::mutex::SpinNoIrqLock, syscall::SysError};
 
+pub const SEAL_SEAL: u32 = 1;
+pub const SEAL_SHRINK: u32 = 2;
+pub const SEAL_GROW: u32 = 4;
+pub const SEAL_WRITE: u32 = 8;
+const SEAL_FUTURE_WRITE: u32 = 16;
+
+struct MemfdState {
+    seals: u32,
+    shared_writers: usize,
+}
+
+/// Held by the shared writable-capable VMA and by any VMA derived from it.
+pub struct MemfdMapping(Arc<TmpInode>);
+
+impl Drop for MemfdMapping {
+    fn drop(&mut self) {
+        self.0.memfd.as_ref().unwrap().lock().shared_writers -= 1;
+    }
+}
+
 pub struct TmpInode {
     inner: InodeInner,
     cache: Arc<PageCache>,
+    memfd: Option<SpinNoIrqLock<MemfdState>>,
     symlink_path: SpinNoIrqLock<String>,
     pub(crate) user_xattrs: SpinNoIrqLock<BTreeMap<Vec<u8>, Vec<u8>>>,
 }
@@ -19,10 +40,142 @@ unsafe impl Sync for TmpInode {}
 impl TmpInode {
     /// create a new tmp inode
     pub fn new(super_block: Weak<dyn SuperBlock>, mode: InodeMode) -> Arc<Self> {
+        Self::new_with_seals(super_block, mode, None)
+    }
+
+    pub fn new_memfd(super_block: Weak<dyn SuperBlock>, sealing: bool) -> Arc<Self> {
+        Self::new_with_seals(super_block, InodeMode::FILE | InodeMode::from_bits_truncate(0o777),
+            Some(if sealing { 0 } else { SEAL_SEAL }))
+    }
+
+    fn new_with_seals(super_block: Weak<dyn SuperBlock>, mode: InodeMode, seals: Option<u32>) -> Arc<Self> {
         let inner = InodeInner::new(Some(super_block), mode, 0);
         let cache = Arc::new(PageCache::new());
         let symlink_path = SpinNoIrqLock::new(String::new());
-        Arc::new(Self { inner, cache, symlink_path, user_xattrs: SpinNoIrqLock::new(BTreeMap::new()) })
+        Arc::new(Self {
+            inner, cache, symlink_path,
+            memfd: seals.map(|seals| SpinNoIrqLock::new(MemfdState { seals, shared_writers: 0 })),
+            user_xattrs: SpinNoIrqLock::new(BTreeMap::new()) })
+    }
+
+    pub fn seals(&self) -> Result<u32, SysError> {
+        Ok(self.memfd.as_ref().ok_or(SysError::EINVAL)?.lock().seals)
+    }
+
+    pub fn add_seals(&self, new: u32) -> Result<(), SysError> {
+        if new & !(SEAL_SEAL | SEAL_GROW | SEAL_SHRINK | SEAL_WRITE | SEAL_FUTURE_WRITE) != 0 {
+            return Err(SysError::EINVAL);
+        }
+        let mut state = self.memfd.as_ref().ok_or(SysError::EINVAL)?.lock();
+        if state.seals & SEAL_SEAL != 0 {
+            return Err(SysError::EPERM);
+        }
+        if new & SEAL_WRITE != 0 && state.shared_writers != 0 {
+            return Err(SysError::EBUSY);
+        }
+        state.seals |= new;
+        Ok(())
+    }
+
+    pub fn begin_shared_mapping(self: &Arc<Self>, write: bool) -> Result<Option<Arc<MemfdMapping>>, SysError> {
+        let Some(memfd) = &self.memfd else { return Ok(None); };
+        let mut state = memfd.lock();
+        if state.seals & (SEAL_WRITE | SEAL_FUTURE_WRITE) != 0 {
+            return if write { Err(SysError::EPERM) } else { Ok(None) };
+        }
+        state.shared_writers += 1;
+        Ok(Some(Arc::new(MemfdMapping(self.clone()))))
+    }
+
+    pub fn check_shared_write(&self, mapping: Option<&Arc<MemfdMapping>>) -> Result<(), SysError> {
+        if self.memfd.is_some() && mapping.is_none() {
+            return Err(SysError::EACCES);
+        }
+        Ok(())
+    }
+
+    pub fn allocate_range(&self, mode: u32, offset: usize, len: usize) -> Result<(), SysError> {
+        const KEEP_SIZE: u32 = 1;
+        const PUNCH_HOLE: u32 = 2;
+        self.check_write_mount()?;
+        let end = offset.checked_add(len).ok_or(SysError::EFBIG)?;
+        let state = self.memfd.as_ref().map(|memfd| memfd.lock());
+        let seals = state.as_ref().map_or(0, |state| state.seals);
+        let size = self.inner.size();
+        if mode == KEEP_SIZE | PUNCH_HOLE {
+            if seals & (SEAL_WRITE | SEAL_FUTURE_WRITE) != 0 {
+                return Err(SysError::EPERM);
+            }
+            self.punch_hole(offset, end.min(size));
+        } else if mode & !KEEP_SIZE == 0 {
+            if end > size && seals & SEAL_GROW != 0 {
+                return Err(SysError::EPERM);
+            }
+            self.preallocate_pages(offset, end)?;
+            if mode == 0 && end > size {
+                self.cache.update_end(end);
+                self.inner.set_size(end);
+            }
+        } else {
+            return Err(SysError::EOPNOTSUPP);
+        }
+        self.inner.update_mtime();
+        Ok(())
+    }
+
+    fn preallocate_pages(&self, offset: usize, end: usize) -> Result<(), SysError> {
+        let start = offset / PAGE_SIZE * PAGE_SIZE;
+        let mut pages = self.cache.get_pages().wlock();
+        let missing = (end - start).div_ceil(PAGE_SIZE) - pages.range(start..end).count();
+        let (_, free) = crate::mm::allocator::frame_counts();
+        // Preallocation must leave enough frames for page tables and device buffers.
+        if missing > free.saturating_sub(1024) {
+            return Err(SysError::ENOSPC);
+        }
+        let sb = self.inner.super_block.as_ref().and_then(Weak::upgrade);
+        let quota = sb.as_ref().and_then(|sb| sb.inner().page_quota.as_ref());
+        let mut staged = Vec::new();
+        staged.try_reserve_exact(missing).map_err(|_| SysError::ENOMEM)?;
+        if quota.is_some_and(|quota| !quota.reserve(missing)) {
+            return Err(SysError::ENOSPC);
+        }
+        for pos in (start..end).step_by(PAGE_SIZE) {
+            if pages.contains_key(&pos) {
+                continue;
+            }
+            let Some(page) = Page::try_new(pos) else {
+                if let Some(quota) = quota {
+                    quota.release(missing);
+                }
+                return Err(SysError::ENOMEM);
+            };
+            staged.push((pos, page));
+        }
+        pages.extend(staged);
+        Ok(())
+    }
+
+    fn punch_hole(&self, offset: usize, end: usize) {
+        if offset >= end {
+            return;
+        }
+        let mut pages = self.cache.get_pages().wlock();
+        let first_page = offset / PAGE_SIZE * PAGE_SIZE;
+        let last_page = (end - 1) / PAGE_SIZE * PAGE_SIZE;
+        static ZEROES: [u8; PAGE_SIZE] = [0; PAGE_SIZE];
+        let old_count = pages.len();
+        pages.retain(|page_offset, page| {
+            if *page_offset < first_page || *page_offset > last_page {
+                return true;
+            }
+            let start = offset.saturating_sub(*page_offset);
+            let len = (end - *page_offset).min(PAGE_SIZE) - start;
+            // Also zero the page for any existing shared mapping before removing it
+            // from the cache. Retain mapped pages to preserve shared physical identity.
+            page.write_at(start, &ZEROES[..len]);
+            start != 0 || len != PAGE_SIZE || page.frame().get_owners() > 2
+        });
+        self.release_pages(old_count - pages.len());
     }
 
     fn resident_page(&self, offset: usize) -> Result<Arc<Page>, SysError> {
@@ -35,7 +188,7 @@ impl TmpInode {
         }
         let sb = self.inner.super_block.as_ref().and_then(Weak::upgrade);
         let quota = sb.as_ref().and_then(|sb| sb.inner().page_quota.as_ref());
-        if quota.is_some_and(|quota| !quota.reserve()) {
+        if quota.is_some_and(|quota| !quota.reserve(1)) {
             return Err(SysError::ENOSPC);
         }
         let Some(page) = Page::try_new(offset) else {
@@ -107,6 +260,20 @@ impl Inode for TmpInode {
     fn cache_write_at(self: Arc<Self>, offset: usize, buf: &[u8]) -> Result<usize, i32> {
         self.check_write_mount().map_err(|err| -(err as i32))?;
         offset.checked_add(buf.len()).ok_or(-(SysError::EFBIG as i32))?;
+        let state = self.memfd.as_ref().map(|memfd| memfd.lock());
+        let seals = state.as_ref().map_or(0, |state| state.seals);
+        if seals & (SEAL_WRITE | SEAL_FUTURE_WRITE) != 0 {
+            return Err(-(SysError::EPERM as i32));
+        }
+        let buf = if seals & SEAL_GROW != 0 && !buf.is_empty() {
+            let max = self.inner.size().saturating_sub(offset);
+            if max == 0 {
+                return Err(-(SysError::EPERM as i32));
+            }
+            &buf[..buf.len().min(max)]
+        } else {
+            buf
+        };
         let mut written = 0;
         while written < buf.len() {
             let pos = offset + written;
@@ -138,8 +305,19 @@ impl Inode for TmpInode {
 
     fn truncate(&self, size: usize) -> Result<usize, SysError> {
         self.check_write_mount()?;
-        if size < self.inner.size() {
-            self.release_pages(self.cache.truncate(size));
+        let state = self.memfd.as_ref().map(|memfd| memfd.lock());
+        let seals = state.as_ref().map_or(0, |state| state.seals);
+        let old_size = self.inner.size();
+        if (size < old_size && seals & SEAL_SHRINK != 0) || (size > old_size && seals & SEAL_GROW != 0) {
+            return Err(SysError::EPERM);
+        }
+        if size < old_size {
+            let mut pages = self.cache.get_pages().wlock();
+            let before = pages.len();
+            pages.retain(|offset, _| *offset < size);
+            self.release_pages(before - pages.len());
+            drop(pages);
+            self.cache.truncate(size);
             let tail = size % PAGE_SIZE;
             if tail != 0 {
                 if let Some(page) = self.cache.get_page(size - tail) {

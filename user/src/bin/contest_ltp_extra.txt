@@ -311,3 +311,5 @@ link08
 mkdirat02
 mount03
 statvfs01
+memfd_create01
+memfd_create02

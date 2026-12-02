@@ -62,10 +62,14 @@ impl Ext4Inode {
             0
         };
 
+        let cache = Arc::new(PageCache::new());
+        if mode.get_type() == InodeMode::FILE {
+            cache.register_disk_cache();
+        }
         Self {
             inner: InodeInner::new(Some(super_block.clone()), mode, size as usize),
             file: SpinLock::new(file),
-            cache: Arc::new(PageCache::new()),
+            cache,
         }
     }
 

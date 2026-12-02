@@ -157,6 +157,7 @@ pub struct UserVmArea {
     frames: BTreeMap<VirtPageNum, StrongArc<FrameTracker>>,
     /// for mmap usage
     pub file: UserVmFile,
+    memfd_mapping: Option<Arc<crate::fs::tmpfs::inode::MemfdMapping>>,
     pub map_flags: MapFlags,
     /// offset in file
     pub offset: usize,
@@ -228,6 +229,7 @@ impl UserVmArea {
             map_perm,
             frames: BTreeMap::new(),
             file: UserVmFile::None,
+            memfd_mapping: None,
             map_flags: MapFlags::empty(),
             offset: 0,
             len: 0
@@ -248,6 +250,7 @@ impl UserVmArea {
             map_perm,
             frames: BTreeMap::new(),
             file,
+            memfd_mapping: None,
             map_flags: flags.into(),
             offset,
             len

@@ -106,7 +106,8 @@ impl From<MmapProt> for MapPerm {
             ret |= Self::R;
         }
         if prot.contains(MmapProt::PROT_WRITE) {
-            ret |= Self::W;
+            // RISC-V reserves writable leaf PTEs without the read bit.
+            ret |= Self::R | Self::W;
         }
         if prot.contains(MmapProt::PROT_EXEC) {
             ret |= Self::X;

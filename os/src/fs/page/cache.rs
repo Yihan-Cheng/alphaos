@@ -6,9 +6,31 @@
 use core::{cmp, sync::atomic::{AtomicUsize, Ordering}};
 
 use crate::{fs::vfs::Inode, sync::mutex::SpinRwLock};
-use alloc::{collections::btree_map::BTreeMap, sync::Arc, vec::Vec};
+use alloc::{collections::btree_map::BTreeMap, sync::{Arc, Weak}, vec::Vec};
 
 use super::page::{Page, PAGE_SIZE};
+
+// Only files with persistent backing may register for reclaim.
+static DISK_CACHES: crate::sync::mutex::SpinNoIrqLock<Vec<Weak<PageCache>>> =
+    crate::sync::mutex::SpinNoIrqLock::new(Vec::new());
+
+pub fn reclaim_disk_cache_if_low() {
+    const LOW_PAGES: usize = 8192;
+    const TARGET_PAGES: usize = 16384;
+    let (_, free) = crate::mm::allocator::frame_counts();
+    if free >= LOW_PAGES {
+        return;
+    }
+    let mut remaining = TARGET_PAGES - free;
+    let mut caches = DISK_CACHES.lock();
+    caches.retain(|entry| {
+        let Some(cache) = entry.upgrade() else { return false; };
+        if remaining != 0 {
+            remaining -= cache.evict_clean_unmapped(remaining);
+        }
+        true
+    });
+}
 
 pub struct PageCache {
     /// from file offset(should be page aligned)
@@ -32,6 +54,25 @@ impl PageCache {
             end: AtomicUsize::new(0usize),
         }
     }
+    pub fn register_disk_cache(self: &Arc<Self>) {
+        let mut caches = DISK_CACHES.lock();
+        caches.retain(|entry| entry.strong_count() != 0);
+        caches.push(Arc::downgrade(self));
+    }
+
+    fn evict_clean_unmapped(&self, limit: usize) -> usize {
+        let mut removed = 0;
+        self.pages.wlock().retain(|_, page| {
+            // The temporary frame reference adds one owner. A third owner is
+            // a mapping that must remain coherent with the cached frame.
+            let evict = removed < limit && !page.is_dirty() && Arc::strong_count(page) == 1
+                && page.frame().get_owners() == 2;
+            removed += usize::from(evict);
+            !evict
+        });
+        removed
+    }
+
     /// get the cache inner
     pub fn get_pages(&self) -> &SpinRwLock<BTreeMap<usize, Arc<Page>>> {
         &self.pages

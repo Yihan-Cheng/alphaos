@@ -54,9 +54,9 @@ impl PageQuota {
         Self { limit, used: AtomicUsize::new(0) }
     }
 
-    pub fn reserve(&self) -> bool {
+    pub fn reserve(&self, pages: usize) -> bool {
         self.used.fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-            (used < self.limit).then(|| used + 1)
+            (pages <= self.limit - used).then(|| used + pages)
         }).is_ok()
     }
 

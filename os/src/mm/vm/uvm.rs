@@ -294,7 +294,14 @@ impl UserVmSpace {
         };
         let range_va = range.start.start_addr()..range.end.start_addr();
         let start = range_va.start;
-        let vma = UserVmArea::new_mmap(range_va, perm, flags, UserVmFile::File(file.clone()), offset, len);
+        let mut vma = UserVmArea::new_mmap(range_va, perm, flags, UserVmFile::File(file.clone()), offset, len);
+        if vma.map_flags.contains(MapFlags::SHARED) && file.writable() {
+            if let Ok(inode) = file.inode() {
+                if let Ok(tmp) = inode.downcast_arc::<crate::fs::tmpfs::inode::TmpInode>() {
+                    vma.memfd_mapping = tmp.begin_shared_mapping(perm.contains(MapPerm::W))?;
+                }
+            }
+        }
         self.push_area(vma, None);
         Ok(start)
     }
@@ -439,7 +446,11 @@ impl UserVmSpace {
                         if !file.writable() {
                             return Err(SysError::EACCES);
                         }
-                        file.inode()?.check_write_mount()?;
+                        let inode = file.inode()?;
+                        inode.check_write_mount()?;
+                        if let Some(tmp) = inode.downcast_ref::<crate::fs::tmpfs::inode::TmpInode>() {
+                            tmp.check_shared_write(vma.memfd_mapping.as_ref())?;
+                        }
                     }
                 }
                 check_vpn = vma.range_vpn().end;
@@ -792,6 +803,7 @@ impl UserVmArea {
             map_perm: self.map_perm,
             vma_type: self.vma_type,
             file: self.file.clone(),
+            memfd_mapping: self.memfd_mapping.clone(),
             offset: new_offset,
             map_flags: self.map_flags,
             len: new_len
@@ -843,6 +855,7 @@ impl UserVmArea {
             map_perm: self.map_perm.clone(), 
             vma_type: self.vma_type.clone(),
             file: self.file.clone(),
+            memfd_mapping: self.memfd_mapping.clone(),
             map_flags: self.map_flags.clone(),
             offset: self.offset,
             len: self.len
@@ -1013,6 +1026,7 @@ impl Clone for UserVmArea {
             map_perm: self.map_perm.clone(), 
             frames,
             file: self.file.clone(),
+            memfd_mapping: self.memfd_mapping.clone(),
             map_flags: self.map_flags.clone(),
             offset: self.offset,
             len: self.len

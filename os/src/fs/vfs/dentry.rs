@@ -274,7 +274,11 @@ impl dyn Dentry {
                 return Ok(current)
             }
 
-            let mode = current.inode().unwrap().inode_inner().mode();
+            let inode = current.inode().ok_or(SysError::ENOENT)?;
+            if let Some(target) = inode.magic_link() {
+                return Ok(target);
+            }
+            let mode = inode.inode_inner().mode();
             // log::info!("[walk] mode {:?}", mode);
             if mode.contains(InodeMode::LINK) {
                 // follow to the next

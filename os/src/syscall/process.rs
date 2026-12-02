@@ -608,6 +608,7 @@ pub async fn sys_clone(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, child_
 /// stack, heap, and (initialized and uninitialized) data segments.
 /// more details, see: https://man7.org/linux/man-pages/man2/execve.2.html
 pub async fn sys_execve(pathname: usize, argv: usize, envp: usize) -> SysResult {
+    crate::fs::page::cache::reclaim_disk_cache_if_low();
     let task = current_task().unwrap();
     let path = user_path_to_string(
             UserPtrRaw::new(pathname as *const u8), 

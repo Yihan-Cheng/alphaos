@@ -14,6 +14,7 @@ use crate::utils::{
     string::*,
 };
 use super::{SysResult,SysError};
+use crate::fs::{fanotify, tmpfs::inode::TmpInode, vfs::Inode};
 use crate::processor::processor::{current_processor,current_task,current_user_token};
 
 /// syscall: write
@@ -30,6 +31,7 @@ pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
             .ok_or(SysError::EFAULT)?;
     let buf = user_buf.to_ref();
     let ret = file.write(buf).await?;
+    if ret != 0 { fanotify::emit(&file, fanotify::MODIFY); }
 
     // let start = buf & !(Constant::PAGE_SIZE - 1);
     // let end = buf + len;
@@ -78,6 +80,7 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
     match result {
         SelectOutput::Output1(read_ret) => {
            let read_size = read_ret?;
+           if read_size != 0 { fanotify::emit(&file, fanotify::ACCESS); }
            return Ok(read_size as isize)
         }
         SelectOutput::Output2(_) => {
@@ -112,7 +115,15 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
 pub fn sys_close(fd: usize) -> SysResult {
     log::debug!("[sys_close]: close on fd: {}", fd);
     let task = current_task().unwrap();
-    task.with_mut_fd_table(|table| table.remove(fd))?;
+    let file = task.with_mut_fd_table(|table| {
+        let file = table.get_file(fd)?;
+        table.remove(fd)?;
+        Ok::<_, SysError>(file)
+    })?;
+    if Arc::strong_count(&file) == 1 {
+        let event = if file.writable() { fanotify::CLOSE_WRITE } else { fanotify::CLOSE_NOWRITE };
+        fanotify::emit(&file, event);
+    }
     Ok(0)
 }
 
@@ -202,6 +213,46 @@ pub fn sys_dup3(old_fd: usize, new_fd: usize, flags: u32) -> SysResult {
     Ok(new_fd as isize)
 }
 
+/// Create an unnamed tmpfs inode whose lifetime follows its open descriptors and VMAs.
+pub fn sys_memfd_create(name: *const u8, flags: u32) -> SysResult {
+    const CLOEXEC: u32 = 1;
+    const ALLOW_SEALING: u32 = 2;
+    const HUGETLB: u32 = 4;
+    if flags & HUGETLB != 0 {
+        return Err(SysError::EOPNOTSUPP);
+    }
+    if flags & !(CLOEXEC | ALLOW_SEALING) != 0 {
+        return Err(SysError::EINVAL);
+    }
+    let task = current_task().unwrap();
+    if name.is_null() {
+        return Err(SysError::EFAULT);
+    }
+    let mut vm = task.get_vm_space().lock();
+    let raw_name = UserPtrRaw::new(name).cstr_slice_with_limit(&mut vm, 250)
+        .map_err(|err| if err == SysError::ENAMETOOLONG { SysError::EINVAL } else { err })?;
+    let visible_name = alloc::format!("/memfd:{} (deleted)", String::from_utf8_lossy(raw_name.to_ref()));
+    drop(raw_name);
+    drop(vm);
+    let fs = crate::fs::clone_filesystem("tmpfs").ok_or(SysError::ENODEV)?;
+    let sb = fs.get_sb("/tmp").ok_or(SysError::ENODEV)?;
+    let inode = TmpInode::new_memfd(Arc::downgrade(&sb), flags & ALLOW_SEALING != 0);
+    inode.inode_inner().set_uid(task.euid() as u32);
+    inode.inode_inner().set_gid(task.egid() as u32);
+    inode.inode_inner().set_nlink(0);
+    let dentry = crate::fs::tmpfs::dentry::TmpDentry::new(&visible_name, None);
+    dentry.set_inode(inode);
+    let file = dentry.open(OpenFlags::O_RDWR).ok_or(SysError::EIO)?;
+    file.set_flags(OpenFlags::O_RDWR);
+    let fd_flags = if flags & CLOEXEC != 0 { FdFlags::CLOEXEC } else { FdFlags::empty() };
+    let fd = task.with_mut_fd_table(|table| {
+        let fd = table.alloc_fd()?;
+        table.put_file(fd, FdInfo { file, flags: fd_flags })?;
+        Ok::<usize, SysError>(fd)
+    })?;
+    Ok(fd as isize)
+}
+
 /// syscall: openat
 /// If the pathname given in pathname is relative, 
 /// then it is interpreted relative to the directory referred to by the file descriptor dirfd 
@@ -254,13 +305,16 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> S
         return Err(SysError::ENOTDIR);
     }
     if open_flags.contains(OpenFlags::O_TRUNC) && inode.inode_type() == InodeMode::FILE {
-        let _ = inode.truncate(0);
+        inode.truncate(0)?;
     }
     let file = dentry.open(open_flags).ok_or(SysError::ENOENT)?;
     file.set_flags(open_flags);
     let fd = task.with_mut_fd_table(|table| table.alloc_fd())?;
-    let fd_info = FdInfo { file, flags: open_flags.into() };
+    let fd_info = FdInfo { file: file.clone(), flags: open_flags.into() };
     task.with_mut_fd_table(|t|t.put_file(fd, fd_info))?;
+    if !open_flags.contains(OpenFlags::O_PATH) {
+        fanotify::emit(&file, fanotify::OPEN);
+    }
     log::debug!("return fd {fd}");
     return Ok(fd as isize)
 }
@@ -995,6 +1049,8 @@ pub enum FcntlOp {
     F_DUPFD_CLOEXEC = 1030,
     F_SETPIPE_SZ = 1031,
     F_GETPIPE_SZ = 1032,
+    F_ADD_SEALS = 1033,
+    F_GET_SEALS = 1034,
     #[default]
     F_UNIMPL,
 }
@@ -1043,6 +1099,19 @@ pub fn sys_fnctl(fd: usize, op: isize, arg: usize) -> SysResult {
             let file = task.with_fd_table(|table| table.get_file(fd))?;
             let old_flags = file.flags();
             file.set_flags(old_flags.masked_set_flags(flags, mask));
+            Ok(0)
+        }
+        FcntlOp::F_ADD_SEALS | FcntlOp::F_GET_SEALS => {
+            let file = task.with_fd_table(|table| table.get_file(fd))?;
+            let inode = file.inode()?;
+            let tmp = inode.downcast_ref::<TmpInode>().ok_or(SysError::EINVAL)?;
+            if op == FcntlOp::F_GET_SEALS {
+                return Ok(tmp.seals()? as isize);
+            }
+            if !file.writable() || file.flags().contains(OpenFlags::O_PATH) {
+                return Err(SysError::EPERM);
+            }
+            tmp.add_seals(arg as u32)?;
             Ok(0)
         }
         _ => {
@@ -1664,7 +1733,6 @@ fn check_mode(inode: &dyn crate::fs::vfs::Inode, (uid, gid): (i32, i32), mode: i
 /// The path and descriptor interfaces resolve the same tmpfs inode.
 pub fn sys_xattr(id: super::SyscallId, args: [usize; 6]) -> SysResult {
     use super::SyscallId::*;
-    use crate::fs::tmpfs::inode::TmpInode;
 
     const XATTR_NAME_MAX: usize = 255;
     const XATTR_SIZE_MAX: usize = 65536;
@@ -1932,6 +2000,21 @@ pub fn sys_renameat2(old_dirfd: isize, old_path: *const u8, new_dirfd: isize, ne
 }
 
 /// syscall: ftruncate
+pub fn sys_fallocate(fd: usize, mode: u32, offset: usize, length: usize) -> SysResult {
+    if (offset as isize) < 0 || (length as isize) <= 0 {
+        return Err(SysError::EINVAL);
+    }
+    if offset.checked_add(length).is_none_or(|end| end > isize::MAX as usize) {
+        return Err(SysError::EFBIG);
+    }
+    let task = current_task().unwrap();
+    let file = task.with_fd_table(|table| table.get_writable_file(fd))?;
+    let inode = file.inode()?;
+    let tmp = inode.downcast_ref::<TmpInode>().ok_or(SysError::EOPNOTSUPP)?;
+    tmp.allocate_range(mode, offset, length)?;
+    Ok(0)
+}
+
 pub fn sys_ftruncate(fildes: usize, length: usize) -> SysResult {
     let task = current_task().unwrap().clone();
     if (length as isize) < 0 {
@@ -1939,6 +2022,9 @@ pub fn sys_ftruncate(fildes: usize, length: usize) -> SysResult {
     }
     log::info!("[sys_ftruncate] fd {} truncate size to {}", fildes, length);
     let file = task.with_fd_table(|f| f.get_file(fildes))?;
+    if !file.writable() {
+        return Err(SysError::EINVAL);
+    }
     let dentry = file.dentry().ok_or(SysError::EINVAL)?;
     dentry.inode().ok_or(SysError::EINVAL)?.truncate(length)?;
     Ok(0)
