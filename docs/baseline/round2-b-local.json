@@ -2,7 +2,7 @@
   "date": "2026-12-01",
   "base_head": "f21089999f87687525cc835aae09c695323691e1",
   "branch": "round2-basic-io",
-  "integration": "local branch commit; not pushed or submitted to platform",
+  "integration": "Candidate 94fa0db pushed to GitHub round2-basic-io; not merged to main; full-disk regression incomplete; contest authentication blocked",
   "platform_new_score": null,
   "container": "zhouzhouyi/os-contest@sha256:85dec949df7cef41fd03d30c6ad69f952204540e18d2c62bced9d2e262fef12d",
   "source_sha256": {
@@ -268,7 +268,7 @@
   },
   "rename_followup": {
     "base_head": "6811e4cc43aff04f8572b50ca7c08522498cbfa2",
-    "status": "local branch commit; integration regression and publication pending",
+    "status": "Committed as 94fa0db and pushed; whole-disk integration not accepted; see integration_followup",
     "build": "tests/results/round2-b/build/rename-v3",
     "host_tests": 3,
     "architectures": {
@@ -641,7 +641,7 @@
       "automation/check_ext4_rename.py": "426eb2c152359f8185c3f821e22f28e82a109038b4f9d39141cb177caf2ea413",
       "tests/guest/ext4_rename.c": "412c2037c1afc3a9e1c2ee909da5d3b151f2258a6bedac86dd24919e22eb3e95"
     },
-    "iozone": "NOT_RERUN; previous scores belong to 6811e4c",
+    "iozone": "RV original-disk integration rerun completed both groups; LA integration did not reach IOzone; older four-way comparison belongs to 6811e4c",
     "platform": "NOT_SUBMITTED",
     "limitations": [
       "Open/aliased unlink or replacement targets conservatively return EBUSY, not full POSIX lifecycle support",
@@ -650,5 +650,345 @@
       "Moved directory descendant paths not repaired",
       "Full official disk and SMP not accepted"
     ]
+  },
+  "integration_followup": {
+    "date": "2026-12-02",
+    "source_commit": "94fa0dbfe16c4f9cce147e6a1b94d62065e66d0c",
+    "source_provenance": "git archive of committed candidate; exported source has no .git, so raw result base_head remains null",
+    "source_archive_sha256": "77f04ac394f7684bb65500a60ad98c7a080ed2199f3645bfa8ca592cf43e6c68",
+    "github_branch": "round2-basic-io",
+    "github_observed_commit": "94fa0dbfe16c4f9cce147e6a1b94d62065e66d0c",
+    "github_main_observed_commit": "f21089999f87687525cc835aae09c695323691e1",
+    "main_merged": false,
+    "build": {
+      "host_tests_passed": 3,
+      "riscv64": "PASS",
+      "loongarch64": "PASS",
+      "evidence": "tests/results/round2-b/submission-94fa0db/run-records",
+      "log_sha256": "f7d2df07ca2ca284ff8ff49fc50ceea1511792508b9da268b8cbc06149ddc9a3"
+    },
+    "runs": {
+      "rv": {
+        "architecture": "riscv64",
+        "status": "PARTIAL_TIMEOUT",
+        "kernel_sha256": "60d2c6d4405a055b57c8057d7ffc44bd8ecbf4600c578ac89e2b32df532367c2",
+        "container_digest": "zhouzhouyi/os-contest@sha256:85dec949df7cef41fd03d30c6ad69f952204540e18d2c62bced9d2e262fef12d",
+        "qemu_version": "QEMU emulator version 10.0.2",
+        "timed_out": true,
+        "qemu_exit_code": -9,
+        "kernel_panic": false,
+        "official_disk_unchanged": true,
+        "ceiling_seconds": 1200,
+        "evidence": "tests/results/round2-b/submission-94fa0db/run-records/20261201T150505.005898Z-official-release-riscv64/result.json",
+        "result_sha256": "c34b6556ce3204ea45e2040524b12d9135553173fa33ada51cb1dce1538cfb60",
+        "serial_sha256": "68b9a9b852045cc7bcb3888a015dfc023300d4c33781b013c4968ddd1ca72f18",
+        "groups_started": 17,
+        "groups_ended": 16,
+        "groups": {
+          "basic-glibc": {
+            "started": true,
+            "ended": true,
+            "raw_score": 102.0
+          },
+          "basic-musl": {
+            "started": true,
+            "ended": true,
+            "raw_score": 102.0
+          },
+          "busybox-glibc": {
+            "started": true,
+            "ended": true,
+            "raw_score": 54.0
+          },
+          "busybox-musl": {
+            "started": true,
+            "ended": true,
+            "raw_score": 54.0
+          },
+          "cyclictest-glibc": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0.0
+          },
+          "cyclictest-musl": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0.0
+          },
+          "iozone-glibc": {
+            "started": true,
+            "ended": true,
+            "raw_score": 37.53589128990112
+          },
+          "iozone-musl": {
+            "started": true,
+            "ended": true,
+            "raw_score": 37.76464756880126
+          },
+          "iperf-glibc": {
+            "started": true,
+            "ended": true,
+            "raw_score": 6.0
+          },
+          "iperf-musl": {
+            "started": true,
+            "ended": true,
+            "raw_score": 6.0
+          },
+          "libcbench-glibc": {
+            "started": true,
+            "ended": true,
+            "raw_score": 36.26321806182766
+          },
+          "libcbench-musl": {
+            "started": true,
+            "ended": true,
+            "raw_score": 29.41923159088559
+          },
+          "libctest-glibc": {
+            "started": true,
+            "ended": true,
+            "raw_score": 173.0
+          },
+          "libctest-musl": {
+            "started": true,
+            "ended": true,
+            "raw_score": 215.0
+          },
+          "lmbench-glibc": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0.0
+          },
+          "lmbench-musl": {
+            "started": true,
+            "ended": false,
+            "raw_score": 33.48004189098315
+          },
+          "ltp-glibc": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0
+          },
+          "ltp-musl": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0
+          },
+          "lua-glibc": {
+            "started": true,
+            "ended": true,
+            "raw_score": 9.0
+          },
+          "lua-musl": {
+            "started": true,
+            "ended": true,
+            "raw_score": 9.0
+          },
+          "netperf-glibc": {
+            "started": true,
+            "ended": true,
+            "raw_score": 7.091115319889635
+          },
+          "netperf-musl": {
+            "started": true,
+            "ended": true,
+            "raw_score": 7.392861683114501
+          }
+        }
+      },
+      "la": {
+        "architecture": "loongarch64",
+        "status": "PARTIAL_TIMEOUT",
+        "kernel_sha256": "5a2a7ce4c342798d3250d1abc2565ccaca5403affa4bbfcbb1c245dbf618141c",
+        "container_digest": "zhouzhouyi/os-contest@sha256:85dec949df7cef41fd03d30c6ad69f952204540e18d2c62bced9d2e262fef12d",
+        "qemu_version": "QEMU emulator version 10.0.2",
+        "timed_out": true,
+        "qemu_exit_code": -9,
+        "kernel_panic": false,
+        "official_disk_unchanged": true,
+        "ceiling_seconds": 1200,
+        "evidence": "tests/results/round2-b/submission-94fa0db/resume-la-records/20261202T033939.824921Z-official-release-loongarch64/result.json",
+        "result_sha256": "aa317c075921e187630b85d0a6e79c1131767a571dfd4c73508692d5dbc12a97",
+        "serial_sha256": "9f8e56e87869e62dbbdc2ebcdaf19c2920cf3401560028e09f88f2bb15868c30",
+        "groups_started": 8,
+        "groups_ended": 7,
+        "groups": {
+          "basic-glibc": {
+            "started": true,
+            "ended": true,
+            "raw_score": 102.0
+          },
+          "basic-musl": {
+            "started": true,
+            "ended": true,
+            "raw_score": 102.0
+          },
+          "busybox-glibc": {
+            "started": true,
+            "ended": true,
+            "raw_score": 54.0
+          },
+          "busybox-musl": {
+            "started": true,
+            "ended": true,
+            "raw_score": 54.0
+          },
+          "cyclictest-glibc": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0.0
+          },
+          "cyclictest-musl": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0.0
+          },
+          "iozone-glibc": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0.0
+          },
+          "iozone-musl": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0.0
+          },
+          "iperf-glibc": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0.0
+          },
+          "iperf-musl": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0.0
+          },
+          "libcbench-glibc": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0.0
+          },
+          "libcbench-musl": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0.0
+          },
+          "libctest-glibc": {
+            "started": true,
+            "ended": false,
+            "raw_score": 65.0
+          },
+          "libctest-musl": {
+            "started": true,
+            "ended": true,
+            "raw_score": 215.0
+          },
+          "lmbench-glibc": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0.0
+          },
+          "lmbench-musl": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0.0
+          },
+          "ltp-glibc": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0
+          },
+          "ltp-musl": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0
+          },
+          "lua-glibc": {
+            "started": true,
+            "ended": true,
+            "raw_score": 9.0
+          },
+          "lua-musl": {
+            "started": true,
+            "ended": true,
+            "raw_score": 9.0
+          },
+          "netperf-glibc": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0.0
+          },
+          "netperf-musl": {
+            "started": false,
+            "ended": false,
+            "raw_score": 0.0
+          }
+        }
+      }
+    },
+    "contest_sync": "BLOCKED_NO_USABLE_GIT_AUTHENTICATION",
+    "platform_job_id": null,
+    "platform_score": null,
+    "platform_evaluation": "NOT_SUBMITTED",
+    "acceptance": "FULL_DISK_REGRESSION_NOT_ACCEPTED",
+    "limitations": [
+      "RV and LA whole-disk runs each reached the 1200 second host ceiling; neither naturally shut down",
+      "LA original first attempt was interrupted before a result was saved; the 2026-12-02 run is a fresh attempt using the same verified kernel",
+      "RV last output is Bandwidth measurements; bw_pipe is the next command in the unmodified lmbench script; exact cause is not yet established",
+      "LA timed out after pthread_cond_smasher in libctest-glibc; same-kernel prefix repeat completed, so stability is unresolved",
+      "Different dates and unrelated host services prevent treating these runs as a controlled performance comparison",
+      "Local reference judge values are not platform grades; missing groups are NOT_RUN, not a valid full-suite score"
+    ],
+    "la_prefix_repeat": {
+      "stop": "ALL_8_TARGET_GROUP_END_MARKERS",
+      "elapsed_seconds": 36.37,
+      "terminated_by_host": true,
+      "kernel_sha256": "5a2a7ce4c342798d3250d1abc2565ccaca5403affa4bbfcbb1c245dbf618141c",
+      "groups": {
+        "basic-musl": {
+          "passed": 102,
+          "total": 102,
+          "score": 102
+        },
+        "basic-glibc": {
+          "passed": 102,
+          "total": 102,
+          "score": 102
+        },
+        "busybox-musl": {
+          "passed": 54,
+          "total": 55,
+          "score": 54
+        },
+        "busybox-glibc": {
+          "passed": 54,
+          "total": 55,
+          "score": 54
+        },
+        "lua-musl": {
+          "passed": 9,
+          "total": 9,
+          "score": 9
+        },
+        "lua-glibc": {
+          "passed": 9,
+          "total": 9,
+          "score": 9
+        },
+        "libctest-musl": {
+          "passed": 217,
+          "total": 220,
+          "score": 217
+        },
+        "libctest-glibc": {
+          "passed": 177,
+          "total": 220,
+          "score": 177
+        }
+      },
+      "evidence": "tests/results/round2-b/basic/integration-repeat-20261202-la/run.json",
+      "result_sha256": "4b99b305c830690d94592b39780a776100308eb1fe6f71f5930cf2360fa14496"
+    }
   }
 }

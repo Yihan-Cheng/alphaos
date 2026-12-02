@@ -1,18 +1,28 @@
 # 01 · 进度与计划
 
+## B 线整合回归与发布（2026-12-02）
+
+候选 `94fa0db`（包含上一批 `6811e4c`）已推送 GitHub `round2-basic-io`；当前 main 仍为 `f210899`，尚未合入。已提交源码在指定容器重新执行 make test：3 项宿主测试及两架构构建通过，内核 SHA 与 rename-v3 相同。
+
+未改动的官方两盘各进行 1200 秒有限整盘运行，均为 PARTIAL_TIMEOUT、无 panic、原盘 SHA 不变，未自然关机。RV 启动 17 组、完成 16 组：basic 两组 102/102，BusyBox 54/55、Lua 9/9、libctest 215/173（均 /220）；IOzone glibc 37.5359、musl 37.7646，为本地参考值，不能与旧专盘对照直接相减。最后输出为 lmbench 的 Bandwidth measurements，按原脚本下一项为 bw_pipe，确切阻塞原因未定位；后续组未覆盖。
+
+LA 启动 8 组、完成 7 组，在 libctest-glibc 的 pthread_cond_smasher 超时收尾后停滞；该次 musl 215/220，glibc 只有部分记录。随后同一内核、同一原盘复跑前八组，约 36 秒全部结束，恢复 musl 217/220、glibc 177/220，basic 两组仍 102/102。失败与成功两次均保留，**整合稳定性尚未验收**，不能用短复跑覆盖超时记录，也不能把此现象直接归因于 B 线代码。
+
+希冀 Git 当前缺少可用认证，提交网页未加载出表单；本批未同步比赛仓库、未取得新作业号或平台成绩。下一检查点为认证后核验目标 main 并受控同步，同时定位 LA 线程退出/回收停滞和 RV lmbench 带宽入口。主线整合与完整全盘通过仍待完成。原始记录在 `tests/results/round2-b/submission-94fa0db/`、`tests/results/round2-b/basic/integration-repeat-20261202-la/`；[结构化记录](baseline/round2-b-local.json) 的 integration_followup 绑定候选 SHA、产物指纹和每组覆盖。
+
 ## B 线 rename 后续修复（2026-12-01）
 
-在 `6811e4c` 上继续修复，本次提交保存，准备整合回归与送测。打开的 ext4 File 保留 inode，源路径改名不再使旧 FD 脱离对象；ftruncate、fstatat/statx 的空路径查询同样使用打开对象。LoongArch musl 的 fstatat 包装最终调用 statx（实际反汇编 syscall 291），因此不能只验证 RV。
+在 `6811e4c` 上继续修复，保存为 `94fa0db`；最新发布与整合状态见页首。打开的 ext4 File 保留 inode，源路径改名不再使旧 FD 脱离对象；ftruncate、fstatat/statx 的空路径查询同样使用打开对象。LoongArch musl 的 fstatat 包装最终调用 statx（实际反汇编 syscall 291），因此不能只验证 RV。
 
 同时修复同路径/同 inode rename、NOREPLACE 无目标时误报 EEXIST、忽略后端错误和失败时提前更新包装路径、替换旧目标脏缓存回写，以及覆盖非空目录时递归删除内容的问题。EXCHANGE/WHITEOUT 暂不支持，返回错误且不改动文件。当前仍被打开或被别名引用的 unlink/覆盖目标保守返回 EBUSY；这只是数据保护，不是完整打开文件删除/替换语义，也不是精确打开计数或 SMP 保证。
 
-最终 `rename-v3` 内核双架构各 64/64，14 个磁盘文件全部精确匹配，QEMU 正常退出；上一批缓存/截断专项各 34/34、3 个落盘文件全匹配。官方原盘前八组均结束：basic 四组合102/102，BusyBox54/55、Lua9/9、libctest RV215/173、LA217/177（均/220），与6811e4c一致；组尾由宿主停止采集。官方容器 make test（3宿主测试+双架构构建）、make check、diff检查通过。本轮未重测 IOzone、未送测。源码/内核指纹及证据入口见 [结构化结果 rename_followup](baseline/round2-b-local.json)。旧 v4 控制探针复现非空目录被删后访问 panic，早期有限 47 项控制各 22/47；不把缺少组尾的 v4 换算成完整通过率。
+最终 `rename-v3` 内核双架构各 64/64，14 个磁盘文件全部精确匹配，QEMU 正常退出；上一批缓存/截断专项各 34/34、3 个落盘文件全匹配。官方原盘前八组均结束：basic 四组合102/102，BusyBox54/55、Lua9/9、libctest RV215/173、LA217/177（均/220），与6811e4c一致；组尾由宿主停止采集。官方容器 make test（3宿主测试+双架构构建）、make check、diff检查通过。本次专项阶段未重测 IOzone、未送测；后续整合见页首。源码/内核指纹及证据入口见 [结构化结果 rename_followup](baseline/round2-b-local.json)。旧 v4 控制探针复现非空目录被删后访问 panic，早期有限 47 项控制各 22/47；不把缺少组尾的 v4 换算成完整通过率。
 
 下一范围：完整 unlink/打开目标覆盖需要后端 inode 生命周期保留；本批不引入该机制。删除目标再改名之间的错误原子性、目录移动后代路径、SMP 竞争、平台新成绩仍未验收。原始记录在 `tests/results/round2-b/rename-*`，复跑方法见 [02](02-build-and-test.md#b-线-rename-与-fd-回归)。
 
 ## B 线上一批实测（2026-12-01，6811e4c）
 
-基于 GitHub main `f210899` 的本地 `round2-basic-io`：正常日志降级、ext4 大小查询缓存、truncate 扩展/页尾补零和稀疏写落盘修复。三项宿主测试与双架构容器构建通过；最终内核为 `io-final`。本次提交保存，尚未推送/送测，平台仍只有首轮成绩。
+基于 GitHub main `f210899` 的本地 `round2-basic-io`：正常日志降级、ext4 大小查询缓存、truncate 扩展/页尾补零和稀疏写落盘修复。三项宿主测试与双架构容器构建通过；最终内核为 `io-final`。实现已保存为 `6811e4c`，随 `94fa0db` 推送开发分支；平台仍只有首轮成绩。
 
 - basic 日志版四组合 102/102（合计 408，比控制 364 增 44）。RV 独立重复复现 91→102；首次并行控制 RV-musl 为 88，test_pipe 输出交错，日志保留。BusyBox 54/55、Lua 9/9，libctest RV musl/glibc 215/173、LA 217/177（均 /220），没有新增失败。最终 io-final 内核的两架构原盘前八组复验结果相同。
 - 最终专项：RV/LA 各 34/34，关机 debugfs 对 durable/data/seed 逐字节比对全通过；控制版各 29/34，data/seed 落盘亦不符。专项使用 WSL QEMU 8.2.2 和独立 32 MiB 盘，与官方性能容器分开记录。
@@ -26,7 +36,7 @@
 | LA musl | 21.7672 | 38.9076 |
 | LA glibc | 22.3795 | 38.8919 |
 
-[本轮结构化结果与源码指纹](baseline/round2-b-local.json)。basic 与 IOzone 的本地对照合计增加约 111.39 分，不据此推算平台总分。后续检查点为团队整合后的全盘串行回归与平台送测；本地改动由本次提交保存，尚未推送。
+[本轮结构化结果与源码指纹](baseline/round2-b-local.json)。basic 与 IOzone 的本地对照合计增加约 111.39 分，不据此推算平台总分。后续检查点为团队整合后的全盘串行回归与平台送测；改动已提交并推送开发分支；最新整合结果见页首。
 
 原始证据在 `tests/results/round2-b/`（basic、build、io-correctness、io-truncate、portable-probe-control、portable-probe-final）。原盘基础回归到指定组尾由宿主停止，性能专盘则要求 runner 状态 0 并自然关机。测试复跑入口见 [02](02-build-and-test.md#b-线-ext4-缓存与截断回归)。
 
