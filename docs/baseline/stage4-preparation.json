@@ -1773,14 +1773,14 @@
       "name": "官方测例高分冲刺与首轮提交",
       "status": "IN_PROGRESS",
       "taskId": "S6-03",
-      "currentTask": "最近正式 1720.1778；新候选官方盘 LTP 301 项/组，本地折算 692.08",
-      "observedAt": "2026-12-01",
+      "currentTask": "最近正式 2128.9039；新候选 LTP 382 项/组，本地折算 753.45",
+      "observedAt": "2026-12-02",
       "source": "docs/01-progress-and-plan.md"
     },
     "nextActions": [
       {
         "id": "s6-round2-parallel",
-        "action": "A 线送测 301 项候选并定位 proc、等待与共享内存缺口；B 线验证 basic 和 IOzone",
+        "action": "A 线按批冲 LTP 满分，推进 IPC、等待及路径权限；B 线提高 basic、IOzone 与 lmbench",
         "reason": "以首轮暴露的设计缺口选题，每个独立候选与对照提交比较",
         "requiresDecision": false,
         "source": "docs/01-progress-and-plan.md"
