@@ -439,6 +439,7 @@ impl UserVmSpace {
                         if !file.writable() {
                             return Err(SysError::EACCES);
                         }
+                        file.inode()?.check_write_mount()?;
                     }
                 }
                 check_vpn = vma.range_vpn().end;
@@ -913,9 +914,9 @@ impl UserVmArea {
                     unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
                     return Ok(());
                 }
-                let old_frame = self.frames.get_mut(&vpn).unwrap();
+                let old_frame = self.frames.get_mut(&vpn).ok_or(())?;
                 if old_frame.get_owners() > 1 {
-                    let new_frame = frames_alloc(1).unwrap();
+                    let new_frame = frames_alloc(1).ok_or(())?;
                     new_frame.range_ppn.get_slice_mut::<usize>().copy_from_slice(
                         old_frame.range_ppn.get_slice()
                     );

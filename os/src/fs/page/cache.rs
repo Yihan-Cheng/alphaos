@@ -74,7 +74,7 @@ impl PageCache {
 
     /// truncate the cache
     /// reduce the cache size if given size is smaller
-    pub fn truncate(&self, tsize: usize) {
+    pub fn truncate(&self, tsize: usize) -> usize {
         if self.end() > tsize {
             let mut remove_page_idxs = Vec::new();
             let mut pages = self.pages.wlock();
@@ -83,10 +83,13 @@ impl PageCache {
                     remove_page_idxs.push(offset);
                 }
             }
+            let removed = remove_page_idxs.len();
             for page_idx in remove_page_idxs {
                 pages.remove(&page_idx);
             }
             self.end.store(tsize, Ordering::Release);
+            return removed;
         }
+        0
     }
 }

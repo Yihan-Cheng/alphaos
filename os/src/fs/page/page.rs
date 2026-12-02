@@ -23,14 +23,18 @@ pub const PAGE_SIZE: usize = Constant::PAGE_SIZE;
 impl Page {
     /// create a Page by allocating a frame
     pub fn new(index: usize) -> Arc<Self> {
-        let frame = FrameAllocator.alloc_tracker(1).expect("[Page]: allocating page failed");
+        Self::try_new(index).expect("[Page]: allocating page failed")
+    }
+
+    pub fn try_new(index: usize) -> Option<Arc<Self>> {
+        let frame = FrameAllocator.alloc_tracker(1)?;
         // clean up the page
         frame.range_ppn.get_slice_mut::<u8>().fill(0);
-        Arc::new(Self {
+        Some(Arc::new(Self {
             is_dirty: AtomicBool::new(false), // need more flags
             index,
             frame: StrongArc::new(frame),
-        })
+        }))
     }
     /// return the mutable slice of the raw data the page points to
     pub fn get_slice_mut<T>(&mut self) -> &mut [T] {

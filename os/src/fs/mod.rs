@@ -68,6 +68,10 @@ fn register_all_fs() {
     FS_MANAGER.lock().insert(tmpfs.name().to_string(), tmpfs);
 }
 
+pub fn clone_filesystem(name: &str) -> Option<Arc<dyn FSType>> {
+    FS_MANAGER.lock().get(name).cloned()
+}
+
 /// get the file system by name
 pub fn get_filesystem(name: &str) -> &'static Arc<dyn FSType> {
     let arc = FS_MANAGER.lock().get(name).unwrap().clone();

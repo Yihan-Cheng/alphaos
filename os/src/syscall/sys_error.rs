@@ -92,6 +92,8 @@ pub enum SysError {
     ENODATA = 61,
     /// Timer expired   
     ETIME = 62,
+    /// Value too large for the ABI type
+    EOVERFLOW = 75,
     /// Socket operation on non-socket
     ENOTSOCK = 88,
     /// sendmsg bigger than biggest message

@@ -24,6 +24,43 @@ impl TmpInode {
         let symlink_path = SpinNoIrqLock::new(String::new());
         Arc::new(Self { inner, cache, symlink_path, user_xattrs: SpinNoIrqLock::new(BTreeMap::new()) })
     }
+
+    fn resident_page(&self, offset: usize) -> Result<Arc<Page>, SysError> {
+        if let Some(page) = self.cache.get_page(offset) {
+            return Ok(page);
+        }
+        let mut pages = self.cache.get_pages().wlock();
+        if let Some(page) = pages.get(&offset) {
+            return Ok(page.clone());
+        }
+        let sb = self.inner.super_block.as_ref().and_then(Weak::upgrade);
+        let quota = sb.as_ref().and_then(|sb| sb.inner().page_quota.as_ref());
+        if quota.is_some_and(|quota| !quota.reserve()) {
+            return Err(SysError::ENOSPC);
+        }
+        let Some(page) = Page::try_new(offset) else {
+            if let Some(quota) = quota {
+                quota.release(1);
+            }
+            return Err(SysError::ENOMEM);
+        };
+        pages.insert(offset, page.clone());
+        Ok(page)
+    }
+
+    fn release_pages(&self, count: usize) {
+        if let Some(sb) = self.inner.super_block.as_ref().and_then(Weak::upgrade) {
+            if let Some(quota) = &sb.inner().page_quota {
+                quota.release(count);
+            }
+        }
+    }
+}
+
+impl Drop for TmpInode {
+    fn drop(&mut self) {
+        self.release_pages(self.cache.get_pages().rlock().len());
+    }
 }
 
 impl Inode for TmpInode {
@@ -46,93 +83,49 @@ impl Inode for TmpInode {
             log::debug!("[Tmp Inode]: read_page_at: reach EOF, offset: {} size: {}", offset, size);
             return None;
         }
-        let page_cache = self.cache().unwrap();
-        // since tmp file relies only on page cache
-        // if not found, may indicates that a "hole" is in the page cache
-        // due to the un-continuous write
-        // return a page filled with zero
-        let page = if let Some(page) = page_cache.get_page(offset) {
-            page.clone()
-        } else {
-            let page = Page::new(offset);
-            page_cache.insert_page(offset, page.clone());
-            page_cache.update_end(offset + PAGE_SIZE);
-            page
-        };
-        Some(page)
+        self.resident_page(offset).ok()
     }
 
     fn cache_read_at(self: Arc<Self>, offset: usize, buf: &mut [u8]) -> Result<usize, i32> {
         let size = self.inner.size();
-        log::debug!("cur size: {}, buf size: {}", size, buf.len());
-        // if offset >= size {
-        //     log::debug!("[Tmp Inode]: read_page_at: reach EOF, offset: {} size: {}", offset, size);
-        //     return Ok(0);
-        // }
-        let mut total_read_size = 0usize;
-        let mut current_offset = offset;
-        let mut buf_offset = 0usize;
-        while buf_offset < buf.len() {
-            let cache = self.cache.clone();
-            if current_offset >= cache.end() {
-                break;
-            }
-            let page_offset = current_offset / PAGE_SIZE * PAGE_SIZE;
-            let in_page_offset = current_offset % PAGE_SIZE;
-            let page = if let Some(page) = cache.get_page(page_offset) {
-                page.clone()
+        let mut read = 0;
+        while read < buf.len() && offset + read < size {
+            let pos = offset + read;
+            let within_page = pos % PAGE_SIZE;
+            let len = cmp::min(cmp::min(PAGE_SIZE - within_page, size - pos), buf.len() - read);
+            let chunk = &mut buf[read..read + len];
+            if let Some(page) = self.cache.get_page(pos - within_page) {
+                page.read_at(within_page, chunk);
             } else {
-                let page = Page::new(page_offset);
-                cache.insert_page(page_offset, page.clone());
-                // cache.update_end(page_offset + PAGE_SIZE);
-                page
-            };
-            let buf_read_size = cmp::min(cache.end() - current_offset, buf.len() - buf_offset);
-            let page_read_size = page.read_at(in_page_offset, &mut buf[buf_offset..buf_offset + buf_read_size]);
-            // should truncate the read size if larger than file size
-            // if current_offset + page_read_size > size {
-            //     assert!(size >= current_offset);
-            //     total_read_size += size - current_offset;
-            //     break;
-            // }
-            total_read_size += page_read_size;
-            buf_offset += page_read_size;
-            current_offset += page_read_size; 
+                chunk.fill(0);
+            }
+            read += len;
         }
-        Ok(total_read_size)
+        Ok(read)
     }
 
     fn cache_write_at(self: Arc<Self>, offset: usize, buf: &[u8]) -> Result<usize, i32> {
-        let mut total_write_size = 0usize;
-        let mut current_offset = offset;
-        let mut buf_offset = 0usize;
-        let cache = self.cache.clone();
-
-        while buf_offset < buf.len() {
-            let page_offset = current_offset / PAGE_SIZE * PAGE_SIZE;
-            let in_page_offset = current_offset % PAGE_SIZE;
-
-            let page = if let Some(page) = cache.get_page(page_offset) {
-                page.clone()
-            } else {
-                let page = Page::new(page_offset);
-                cache.insert_page(page_offset, page.clone());
-                page
+        self.check_write_mount().map_err(|err| -(err as i32))?;
+        offset.checked_add(buf.len()).ok_or(-(SysError::EFBIG as i32))?;
+        let mut written = 0;
+        while written < buf.len() {
+            let pos = offset + written;
+            let within_page = pos % PAGE_SIZE;
+            let page = match self.resident_page(pos - within_page) {
+                Ok(page) => page,
+                Err(err) if written == 0 => return Err(-(err as i32)),
+                Err(_) => break,
             };
-            let page_write_size = page.write_at(in_page_offset, &buf[buf_offset..]);
+            written += page.write_at(within_page, &buf[written..]);
             page.set_dirty();
-            cache.update_end(page_offset + page_write_size + in_page_offset);
-            self.inner.set_size(cache.end());
-
-            total_write_size += page_write_size;
-            buf_offset += page_write_size;
-            current_offset += page_write_size;
+            self.cache.update_end(offset + written);
+            self.inner.size.fetch_max(offset + written, core::sync::atomic::Ordering::AcqRel);
         }
-
-        Ok(total_write_size)
+        Ok(written)
     }
 
     fn create(&self, _name: &str, mode: InodeMode) -> Result<Arc<dyn Inode>, SysError> {
+        self.check_write_mount()?;
         let sb = self.inode_inner().super_block.clone().unwrap();
         Ok(TmpInode::new(sb, mode))
     }
@@ -144,24 +137,21 @@ impl Inode for TmpInode {
     }
 
     fn truncate(&self, size: usize) -> Result<usize, SysError> {
-        let old_size = self.inner.size();
-        if size > old_size {
-            // expand the page cache
-            let page_cache = self.cache.clone();
-            let offset_aligned_start = old_size / PAGE_SIZE * PAGE_SIZE;
-            for offset_aligned in (offset_aligned_start..size).step_by(PAGE_SIZE) {
-                let page = Page::new(offset_aligned);
-                page_cache.insert_page(offset_aligned, page.clone());
+        self.check_write_mount()?;
+        if size < self.inner.size() {
+            self.release_pages(self.cache.truncate(size));
+            let tail = size % PAGE_SIZE;
+            if tail != 0 {
+                if let Some(page) = self.cache.get_page(size - tail) {
+                    static ZEROES: [u8; PAGE_SIZE] = [0; PAGE_SIZE];
+                    page.write_at(tail, &ZEROES[..PAGE_SIZE - tail]);
+                }
             }
-            self.inner.set_size(size);
-            Ok(size)
-        } else if old_size == size {
-            return Ok(size)
         } else {
-            log::warn!("not support reduce size for tmp file");
-            self.inner.set_size(size);
-            return Ok(size)
+            self.cache.update_end(size);
         }
+        self.inner.set_size(size);
+        Ok(size)
     }
 
     fn getattr(&self) -> Kstat {
@@ -248,6 +238,7 @@ impl Inode for TmpInode {
 
     // call by link_path inode parent
     fn symlink(&self, target_path: &str, _link_path: &str) -> Result<Arc<dyn Inode>, SysError> {
+        self.check_write_mount()?;
         let sb = self.inode_inner().super_block.clone().unwrap();
         let inode = TmpInode::new(sb, InodeMode::LINK);
         inode.symlink_path.lock().push_str(target_path);
@@ -260,6 +251,7 @@ impl Inode for TmpInode {
     }
 
     fn link(&self, _target: &str) -> Result<usize, SysError> {
+        self.check_write_mount()?;
         // link at dentry layer
         let old_link_nums = self.inode_inner().nlink();
         self.inode_inner().set_nlink(old_link_nums + 1);

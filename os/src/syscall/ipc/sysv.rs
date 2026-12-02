@@ -6,18 +6,6 @@ use hal::{addr::{VirtAddr, VirtAddrHal, VirtPageNumHal}, constant::{Constant, Co
 use crate::{ipc::sysv::{self, ShmStat, IPC_PRIVATE}, mm::{vm::{MapFlags, UserVmFile, UserVmSpaceHal}, UserPtrRaw}, syscall::{mm::MmapFlags, SysError, SysResult}, task::current_task};
 
 bitflags! {
-    struct ShmGetFlags: i32 {
-        /// Create a new segment. If this flag is not used, then shmget() will
-        /// find the segment associated with key and check to see if the user
-        /// has permission to access the segment.
-        const IPC_CREAT = 0x200;
-        /// This flag is used with IPC_CREAT to ensure that this call creates
-        /// the segment.  If the segment already exists, the call fails.
-        const IPC_EXCL = 0x400;
-    }
-}
-
-bitflags! {
     struct ShmAtFlags: i32 {
         /// Attach the segment for read-only access.If this flag is not specified,
         /// the segment is attached for read and write access, and the process
@@ -38,39 +26,8 @@ const IPC_STAT: i32 = 2;
 
 pub fn sys_shmget(key: i32, size: usize, shmflg: i32) -> SysResult {
     let task = current_task().unwrap();
-    let shmflg = ShmGetFlags::from_bits_truncate(shmflg);
-    log::info!("[sys_shmget] {key} {size} {:?}", shmflg);
-    let validate_new_size = || {
-        if size == 0 || size.checked_add(Constant::PAGE_SIZE - 1).is_none() {
-            return Err(SysError::EINVAL);
-        }
-        Ok(())
-    };
-    if key == IPC_PRIVATE {
-        validate_new_size()?;
-        let shm = sysv::SHM_MANAGER
-            .alloc(size, task.pid())
-            .ok_or(SysError::ENOMEM)?;
-        return Ok(shm.get_id() as isize);
-    }
-    if let Some(shm) = sysv::SHM_MANAGER.get(key as usize) {
-        if shmflg.contains(ShmGetFlags::IPC_CREAT | ShmGetFlags::IPC_EXCL) {
-            return Err(SysError::EEXIST);
-        }
-        if shm.shmid_ds.lock().segsz < size {
-            return Err(SysError::EINVAL);
-        }
-        return Ok(key as isize);
-    }
-    if shmflg.contains(ShmGetFlags::IPC_CREAT) {
-        validate_new_size()?;
-        let shm = sysv::SHM_MANAGER
-            .alloc_at(size, task.pid(), key as usize)
-            .ok_or(SysError::ENOMEM)?;
-        return Ok(shm.get_id() as isize);
-    } else {
-        return Err(SysError::ENOENT);
-    }
+    let owner = (task.euid() as u32, task.egid() as u32);
+    Ok(sysv::SHM_MANAGER.get_or_create(key, size, shmflg, task.pid(), owner)? as isize)
 }
 
 pub fn sys_shmat(shmid: i32, mut shmaddr: VirtAddr, shmflg: i32) -> SysResult {
@@ -88,10 +45,18 @@ pub fn sys_shmat(shmid: i32, mut shmaddr: VirtAddr, shmflg: i32) -> SysResult {
     if shmflg.contains(ShmAtFlags::SHM_RDONLY) {
         perm.remove(MapPerm::W);
     }
-    if let Some(shm) = sysv::SHM_MANAGER.get(shmid as usize) {
+    if let Some(shm) = sysv::SHM_MANAGER.get(shmid) {
         let task = current_task().unwrap();
+        let size = {
+            let ds = shm.shmid_ds.lock();
+            let needed = if shmflg.contains(ShmAtFlags::SHM_RDONLY) { 4 } else { 6 }
+                | if shmflg.contains(ShmAtFlags::SHM_EXEC) { 1 } else { 0 };
+            if !ds.may_read_write(task.euid() as u32, task.egid() as u32, needed) {
+                return Err(SysError::EACCES);
+            }
+            ds.segsz
+        };
         let mut vm = task.get_vm_space().lock();
-        let size = shm.shmid_ds.lock().segsz;
         let mut flags = MmapFlags::MAP_SHARED;
         if shmaddr.0 != 0 {
             let end = shmaddr.0.checked_add(size).ok_or(SysError::EINVAL)?;
@@ -141,27 +106,48 @@ pub fn sys_shmdt(shmaddr: VirtAddr) -> SysResult {
 }
 
 pub fn sys_shmctl(shmid: i32, op: i32, shmid_ds: UserPtrRaw<ShmStat>) -> SysResult {
-    log::info!("[sys_shmctl] {} {} {:?}", shmid, op, shmid_ds);
+    const SHM_LOCK: i32 = 11;
+    const SHM_UNLOCK: i32 = 12;
+    let task = current_task().unwrap();
+    let uid = task.euid() as u32;
+    let gid = task.egid() as u32;
+    if op == IPC_RMID {
+        sysv::SHM_MANAGER.remove(shmid, uid)?;
+        return Ok(0);
+    }
+    let shm = sysv::SHM_MANAGER.get(shmid).ok_or(SysError::EINVAL)?;
     match op {
         IPC_STAT => {
-            let task = current_task().unwrap();
-            let shm = sysv::SHM_MANAGER.get(shmid as usize).ok_or(SysError::ENOENT)?;
-            let stat = shm.shmid_ds.lock().stat();
-            shmid_ds
-                .ensure_write(&mut task.get_vm_space().lock())
-                .ok_or(SysError::EFAULT)?
-                .write(stat);
-            Ok(0)
-        }
-        IPC_RMID => {
-            sysv::SHM_MANAGER.remove(shmid as usize).ok_or(SysError::ENOENT)?;
+            let stat = {
+                let ds = shm.shmid_ds.lock();
+                if !ds.may_read_write(uid, gid, 4) {
+                    return Err(SysError::EACCES);
+                }
+                ds.stat()
+            };
+            shmid_ds.ensure_write(&mut task.get_vm_space().lock())
+                .ok_or(SysError::EFAULT)?.write(stat);
             Ok(0)
         }
         IPC_SET => {
-            log::warn!("[sys_shmctl] unsupported IPC_SET");
-            // todo
-            Err(SysError::EINVAL)
+            if !shm.shmid_ds.lock().may_control(uid) {
+                return Err(SysError::EPERM);
+            }
+            let stat = *shmid_ds.ensure_read(&mut task.get_vm_space().lock())
+                .ok_or(SysError::EFAULT)?.to_ref();
+            let mut ds = shm.shmid_ds.lock();
+            if !ds.may_control(uid) {
+                return Err(SysError::EPERM);
+            }
+            ds.set_permissions(stat);
+            Ok(0)
         }
-        _ => Err(SysError::EINVAL)
+        SHM_LOCK | SHM_UNLOCK => {
+            if !shm.shmid_ds.lock().may_control(uid) {
+                return Err(SysError::EPERM);
+            }
+            Err(SysError::EOPNOTSUPP)
+        }
+        _ => Err(SysError::EINVAL),
     }
 }

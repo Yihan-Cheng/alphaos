@@ -27,6 +27,8 @@ pub struct DentryInner {
     pub children: SpinNoIrqLock<BTreeMap<String, Arc<dyn Dentry>>>,
     /// state
     pub state: SpinNoIrqLock<DentryState>,
+    /// A filesystem covering this directory during pathname traversal.
+    pub mounted: SpinNoIrqLock<Option<Arc<dyn SuperBlock>>>,
 }
 
 impl DentryInner {
@@ -42,6 +44,7 @@ impl DentryInner {
             parent: parent.map(|p| Arc::downgrade(&p)),
             children: SpinNoIrqLock::new(BTreeMap::new()),
             state: SpinNoIrqLock::new(DentryState::UNUSED),
+            mounted: SpinNoIrqLock::new(None),
         }
     }
 }
@@ -81,7 +84,7 @@ pub trait Dentry: Send + Sync {
     }
     /// tidier way to get parent
     fn parent(&self) -> Option<Arc<dyn Dentry>> {
-        self.dentry_inner().parent.as_ref().map(|p| p.upgrade().unwrap())
+        self.dentry_inner().parent.as_ref().and_then(Weak::upgrade)
     }
     /// get all children
     fn children(&self) -> BTreeMap<String, Arc<dyn Dentry>> {
@@ -150,6 +153,42 @@ pub trait Dentry: Send + Sync {
 }
 
 impl dyn Dentry {
+    fn mounted_view(self: Arc<Self>) -> Arc<Self> {
+        let root = self.dentry_inner().mounted.lock().as_ref().map(|sb| sb.root());
+        root.unwrap_or(self)
+    }
+
+    pub fn is_mount_root(&self) -> bool {
+        self.parent()
+            .and_then(|parent| parent.get_child(self.name()))
+            .is_some_and(|covered| {
+                covered.dentry_inner().mounted.lock().as_ref()
+                    .is_some_and(|sb| core::ptr::addr_eq(sb.root().as_ref(), self))
+            })
+    }
+
+    pub fn has_active_children(&self) -> bool {
+        self.children().values().any(|child| !child.is_negative())
+    }
+
+    pub fn contains_mount(&self) -> bool {
+        self.is_mount_root() || self.children_contain_mount()
+    }
+
+    fn children_contain_mount(&self) -> bool {
+        self.dentry_inner().children.lock().values().any(|child| {
+            child.dentry_inner().mounted.lock().is_some() || child.children_contain_mount()
+        })
+    }
+
+    pub fn mount_tree_busy(&self) -> bool {
+        self.dentry_inner().children.lock().values().any(|child| {
+            Arc::strong_count(child) > 1
+                || child.dentry_inner().mounted.lock().is_some()
+                || child.mount_tree_busy()
+        })
+    }
+
     
     /// find the dentry by given path
     /// first look up the dcache
@@ -158,45 +197,11 @@ impl dyn Dentry {
     pub fn find(self: &Arc<Self>, path: &str) -> Result<Option<Arc<dyn Dentry>>, SysError> {
         // the path should be relative!
         let path = path.trim_start_matches("/");
-        let mut current = self.clone();
+        let current = self.clone();
         if path.is_empty() {
             return Ok(Some(current))
         }
-        log::debug!("path {}", path);
-        let normalize_path = {
-            let mut compoents = Vec::new();
-            for compoent in path.split("/") {
-                match compoent {
-                    "" | "." => continue,
-                    ".." => {
-                        current = current.parent().ok_or(SysError::ENOENT)?;
-                    }
-                    name => {
-                        compoents.push(name);
-                    }
-                }
-            }
-
-            compoents.join("/")
-        };
-        log::debug!("normalize path: {}", normalize_path);
-
-        // dcache lock must be release before calling other dentry trait
-        {
-            let cache = DCACHE.lock();
-            let abs_path = current.path() + &normalize_path;
-            //info!("[DCACHE] try to get {}", abs_path);
-            if let Some(dentry) = cache.get(&abs_path) {
-                //info!("[DCACHE] hit one: {:?}", dentry.name());
-                if dentry.state() == DentryState::NEGATIVE {
-                    return Ok(None);
-                } else {
-                    return Ok(Some(dentry.clone()));
-                }  
-            }
-        }
-        //info!("[DCACHE] miss one: {:?}, start to search from {}", path, self.path());
-        let dentry = current.clone().walk(path)?;
+        let dentry = current.walk(path)?;
         if dentry.state() == DentryState::NEGATIVE {
             info!("[DENTRY] invalid path! {}", dentry.path());
             Ok(None)
@@ -227,13 +232,13 @@ impl dyn Dentry {
             {
                 // first look into self children field
                 // if find, just keep walking
-                current_dentry = child_dentry;
+                current_dentry = child_dentry.mounted_view();
             } else {
                 // not found, try to update the children
                 current_dentry.clone().load_child_dentry()?;
                 if let Some(child_dentry) = current_dentry.get_child(name) {
                     // after update find child
-                    current_dentry = child_dentry;
+                    current_dentry = child_dentry.mounted_view();
                 } else {
                     // child not exist
                     // create a negative dentry

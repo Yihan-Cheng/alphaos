@@ -172,6 +172,12 @@ pub fn sys_mmap(
                 Ok(start_va.0 as _)
             } else {
                 let file = task.with_fd_table(|t| t.get_file(fd))?;
+                if perm.contains(MapPerm::W) {
+                    if !file.writable() {
+                        return Err(SysError::EACCES);
+                    }
+                    file.inode()?.check_write_mount()?;
+                }
                 let start_va = task.with_mut_vm_space(|m| {
                     m.alloc_mmap_area(addr, length, perm, flags, file, offset)
                 })?;

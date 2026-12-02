@@ -9,10 +9,10 @@ export LTPROOT="$PWD/ltp"
 export PATH="$PATH:$LTPROOT/testcases/bin"
 "$bb" mkdir -p /etc || exit 1
 if [ ! -e /etc/passwd ]; then
-    printf '%s\n' 'root:x:0:0:root:/:/bin/sh' 'nobody:x:65534:65534:nobody:/:/bin/false' > /etc/passwd || exit 1
+    printf '%s\n' 'root:x:0:0:root:/:/bin/sh' 'daemon:x:1:1:daemon:/:/bin/false' 'nobody:x:65534:65534:nobody:/:/bin/false' > /etc/passwd || exit 1
 fi
 if [ ! -e /etc/group ]; then
-    printf '%s\n' 'root:x:0:' 'nogroup:x:65534:' > /etc/group || exit 1
+    printf '%s\n' 'root:x:0:' 'daemon:x:1:' 'bin:x:2:' 'users:x:100:' 'nogroup:x:65534:' > /etc/group || exit 1
 fi
 echo "#### OS COMP TEST GROUP START ltp-${PWD##*/} ####"
 run_case() {
