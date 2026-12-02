@@ -516,6 +516,9 @@ pub fn sys_getdents64(fd: usize, buf: usize, len: usize) -> SysResult {
 /// (todo): now only remove, but not check for remaining referred.
 pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult {
     const AT_REMOVEDIR: i32 = 0x200;
+    if flags & !AT_REMOVEDIR != 0 {
+        return Err(SysError::EINVAL);
+    }
     let task = current_task().unwrap().clone();
     let path = user_path_to_string(
             UserPtrRaw::new(pathname), 
