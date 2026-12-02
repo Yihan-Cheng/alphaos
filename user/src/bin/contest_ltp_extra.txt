@@ -7,6 +7,9 @@ fchmodat02
 fgetxattr01
 flistxattr03
 fsetxattr01
+futex_wait02
+futex_wait03
+futex_wake03
 getitimer01
 getitimer02
 getpriority01
@@ -22,6 +25,7 @@ mknod01
 mknod02
 personality01
 personality02
+pipe13
 readahead01
 readlinkat01
 readlinkat02
@@ -69,8 +73,10 @@ setsockopt02
 setsockopt03
 setsockopt04
 shmat01
+signal01
 statvfs02
 timer_delete01
 timer_delete02
 timer_getoverrun01
 timer_gettime01
+wait401

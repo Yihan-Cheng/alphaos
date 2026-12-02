@@ -11,6 +11,7 @@ pub mod superblock;
 pub mod selfdir;
 pub mod mounts;
 pub mod meminfo;
+mod process;
 pub mod sys;
 pub mod interrupt;
 pub mod cpuinfo;

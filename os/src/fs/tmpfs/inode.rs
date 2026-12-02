@@ -391,6 +391,14 @@ impl Inode for TmpSysInode {
         }
     }
 
+    fn truncate(&self, _size: usize) -> Result<usize, SysError> {
+        Err(SysError::EROFS)
+    }
+
+    fn link(&self, _target: &str) -> Result<usize, SysError> {
+        Err(SysError::EPERM)
+    }
+
     fn is_unlinkable(&self) -> Result<(), SysError> {
         Err(SysError::EPERM)
     }

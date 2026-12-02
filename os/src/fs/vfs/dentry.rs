@@ -129,6 +129,11 @@ pub trait Dentry: Send + Sync {
             String::from("/")
         }
     }
+    /// Look up a virtual child that should not be retained in the directory cache.
+    fn lookup_uncached_child(self: Arc<Self>, _name: &str) -> Option<Arc<dyn Dentry>> {
+        None
+    }
+
     /// load all child dentry 
     /// can also be use to update
     /// since the on-disk fs dentry dont know child until lookup by inode
@@ -217,7 +222,9 @@ impl dyn Dentry {
         // if the element exist, keeping walking
         // if not exist, stop.
         for name in name_vec.iter() {
-            if let Some(child_dentry) = current_dentry.get_child(name) {
+            if let Some(child_dentry) = current_dentry.get_child(name)
+                .or_else(|| current_dentry.clone().lookup_uncached_child(name))
+            {
                 // first look into self children field
                 // if find, just keep walking
                 current_dentry = child_dentry;
