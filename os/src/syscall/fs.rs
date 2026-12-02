@@ -1099,30 +1099,46 @@ pub async fn sys_readv(fd: usize, iov: usize, iovcnt: usize) -> SysResult {
 /// from the iovcnt buffers specified by the members of the iov array:
 /// iov[0], iov[1], ..., iov[iovcnt-1].
 pub async fn sys_writev(fd: usize, iov: usize, iovcnt: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
-    let file = task.with_fd_table(|t| t.get_writable_file(fd))?;
+    let task = current_task().unwrap();
+    let file = task.with_fd_table(|table| table.get_writable_file(fd))?;
+    if iovcnt > IOV_MAX {
+        return Err(SysError::EINVAL);
+    }
+    if iovcnt == 0 {
+        return Ok(0);
+    }
     let iovs = UserSliceRaw::new(iov as *const IoVec, iovcnt)
         .ensure_read(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EINVAL)?;
-    let mut totol_len = 0usize;
-    for (i, iov) in iovs.to_ref().iter().enumerate() {
-        if iov.len == 0 {
+        .ok_or(SysError::EFAULT)?;
+    let iovs = iovs.to_ref();
+    if iovs.iter().any(|iov| (iov.len as isize) < 0) {
+        return Err(SysError::EINVAL);
+    }
+    let mut written = 0;
+    let limit = i32::MAX as usize & !(PAGE_SIZE - 1);
+    for iov in iovs {
+        let len = iov.len.min(limit - written);
+        if len == 0 {
             continue;
         }
-        if (iov.len as isize) < 0 {
-            return Err(SysError::EINVAL)
+        let data = UserSliceRaw::new(iov.base as *const u8, len)
+            .ensure_read(&mut task.get_vm_space().lock());
+        let result = match data {
+            Some(data) => file.write(data.to_ref()).await,
+            None => Err(SysError::EFAULT),
+        };
+        match result {
+            Ok(count) => {
+                written += count;
+                if count < len || written == limit {
+                    break;
+                }
+            }
+            Err(error) if written == 0 => return Err(error),
+            Err(_) => break,
         }
-
-        log::debug!("[sys_writev]: iov[{}], ptr: {:#x}, len: {}, file pos {}", i, iov.base, iov.len, file.pos());
-
-        let iov_buf =
-            UserSliceRaw::new(iov.base as *mut u8, iov.len)
-                .ensure_read(&mut task.get_vm_space().lock())
-                .ok_or(SysError::EFAULT)?;
-        let ret = file.write(iov_buf.to_ref()).await?;
-        totol_len += ret;
     }
-    Ok(totol_len as isize)
+    Ok(written as isize)
 }
 
 /// pread() reads up to count bytes from file descriptor fd at offset

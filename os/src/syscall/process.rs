@@ -315,24 +315,44 @@ pub fn sys_gettid() -> SysResult {
 }
 
 pub fn sys_setuid(uid: i32) -> SysResult {
-    let task = current_task().unwrap().clone();
-    log::warn!("task {} set its uid to {}", task.tid(), uid);
+    let task = current_task().unwrap();
+    if uid == -1 {
+        return Err(SysError::EINVAL);
+    }
+    if task.euid() == 0 {
+        task.set_ruid(uid);
+        task.set_suid(uid);
+    } else if uid != task.ruid() && uid != task.suid() {
+        return Err(SysError::EPERM);
+    }
     task.set_euid(uid);
-    task.set_suid(uid);
-    task.set_ruid(uid);
     Ok(0)
 }
 
 pub fn sys_setgid(gid: i32) -> SysResult {
-    let task = current_task().unwrap().clone();
-    task.set_rgid(gid);
+    let task = current_task().unwrap();
+    if gid == -1 {
+        return Err(SysError::EINVAL);
+    }
+    if task.euid() == 0 {
+        task.set_rgid(gid);
+        task.set_sgid(gid);
+    } else if gid != task.rgid() && gid != task.sgid() {
+        return Err(SysError::EPERM);
+    }
     task.set_egid(gid);
-    task.set_sgid(gid);
     Ok(0)
 }
 
+fn allowed_ids(real: i32, effective: i32, saved: i32, requested: [i32; 3]) -> bool {
+    requested.iter().all(|id| [-1, real, effective, saved].contains(id))
+}
+
 pub fn sys_setresgid(rgid: i32, egid: i32, sgid: i32) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
+    if task.euid() != 0 && !allowed_ids(task.rgid(), task.egid(), task.sgid(), [rgid, egid, sgid]) {
+        return Err(SysError::EPERM);
+    }
     if rgid != -1 {
         task.set_rgid(rgid);
     }
@@ -346,9 +366,14 @@ pub fn sys_setresgid(rgid: i32, egid: i32, sgid: i32) -> SysResult {
 }
 
 pub fn sys_setregid(rgid: i32, egid: i32) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     let old_rgid = task.rgid();
     let old_egid = task.egid();
+    if task.euid() != 0 && (![-1, old_rgid, old_egid].contains(&rgid)
+        || !allowed_ids(old_rgid, old_egid, task.sgid(), [egid, -1, -1]))
+    {
+        return Err(SysError::EPERM);
+    }
     if rgid != -1 {
         task.set_rgid(rgid);
     }
@@ -356,18 +381,16 @@ pub fn sys_setregid(rgid: i32, egid: i32) -> SysResult {
         task.set_egid(egid);
     }
     if rgid != -1 || (egid != -1 && egid != old_rgid) {
-        if egid == -1 {
-            task.set_sgid(old_egid);
-        } else {
-            task.set_sgid(egid);
-        }
+        task.set_sgid(task.egid());
     }
     Ok(0)
 }
 
-
 pub fn sys_setresuid(ruid: i32, euid: i32, suid: i32) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
+    if task.euid() != 0 && !allowed_ids(task.ruid(), task.euid(), task.suid(), [ruid, euid, suid]) {
+        return Err(SysError::EPERM);
+    }
     if ruid != -1 {
         task.set_ruid(ruid);
     }
@@ -381,9 +404,14 @@ pub fn sys_setresuid(ruid: i32, euid: i32, suid: i32) -> SysResult {
 }
 
 pub fn sys_setreuid(ruid: i32, euid: i32) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     let old_ruid = task.ruid();
     let old_euid = task.euid();
+    if old_euid != 0 && (![-1, old_ruid, old_euid].contains(&ruid)
+        || !allowed_ids(old_ruid, old_euid, task.suid(), [euid, -1, -1]))
+    {
+        return Err(SysError::EPERM);
+    }
     if ruid != -1 {
         task.set_ruid(ruid);
     }
@@ -391,11 +419,7 @@ pub fn sys_setreuid(ruid: i32, euid: i32) -> SysResult {
         task.set_euid(euid);
     }
     if ruid != -1 || (euid != -1 && euid != old_ruid) {
-        if euid == -1 {
-            task.set_suid(old_euid);
-        } else {
-            task.set_suid(euid);
-        }
+        task.set_suid(task.euid());
     }
     Ok(0)
 }

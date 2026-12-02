@@ -11,7 +11,7 @@ use xmas_elf::program::Flags;
 
 use super::{SysError, SysResult};
 use crate::{
-    fs::{procfs::interrupt, tmpfs::{dentry::TmpDentry, inode::{EmptyFile, TmpSysInode}}, vfs::{inode::InodeMode, File, FileInner}, OpenFlags}, mm::UserPtrRaw, processor::context::SumGuard, signal::msg_queue::Sigevent, sync::mutex::SpinNoIrqLock, task::{
+    fs::{procfs::interrupt, tmpfs::{dentry::TmpDentry, inode::{EmptyFile, TmpSysInode}}, vfs::{inode::InodeMode, File, FileInner}, OpenFlags}, mm::UserPtrRaw, processor::context::SumGuard, signal::{msg_queue::{Sigevent, Sigval, SIGEV_NONE, SIGEV_SIGNAL}, SIGALRM}, sync::mutex::SpinNoIrqLock, task::{
         current_task, fs::{FdFlags, FdInfo}, task::{new_shared, Shared}
     }, timer::{
         clock::{
@@ -540,43 +540,41 @@ pub fn sys_clock_adjtime(clock_id: usize, timex: usize) -> SysResult {
 }
 
 pub fn sys_timer_create(clockid: usize, sevp: usize, timerid_ptr: usize) -> SysResult {
-    // // clockid 检查 (目前只支持 CLOCK_REALTIME)
-    // if clockid != 0 && clockid != CLOCK_MONOTONIC {
-    //     // CLOCK_REALTIME is 0
-    //     return Err(SysError::EINVAL);
-    // }
-    log::info!("[timer_create] clock_id is {}", clockid);
+    log::debug!("[timer_create] clock_id is {}", clockid);
     let task = current_task().unwrap();
-    let mut sigevent: Sigevent = *(UserPtrRaw::new(sevp as *const Sigevent)
-        .ensure_read(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?
-        .to_ref());
-    log::info!("[timer_create] sevp is signo {}, notify is {} ", sigevent.sigev_signo, sigevent.sigev_notify);
-    // 分配一个新的 timer_id
-    let timer_id = task.alloc_timer_id();
-    log::info!("[timer_create] timer_id write {}", timer_id);
-    // like linux set timer_id in sigevent
-    sigevent.sigev_value.sival_ptr = timer_id;
-
-    let posix_timer = PosixTimer {
+    let mut vm = task.get_vm_space().lock();
+    let timerid_user_ptr = UserPtrRaw::new(timerid_ptr as *mut TimerId)
+        .ensure_write(&mut vm).ok_or(SysError::EFAULT)?;
+    let id = task.alloc_timer_id();
+    let sigevent = if sevp == 0 {
+        Sigevent {
+            sigev_value: Sigval { sival_int: id as i32 },
+            sigev_signo: SIGALRM as i32,
+            sigev_notify: SIGEV_SIGNAL,
+            reserved: [0; 48],
+        }
+    } else {
+        let event = *UserPtrRaw::new(sevp as *const Sigevent)
+            .ensure_read(&mut vm).ok_or(SysError::EFAULT)?.to_ref();
+        if event.sigev_notify != SIGEV_NONE
+            && (event.sigev_notify != SIGEV_SIGNAL || !(1..=64).contains(&event.sigev_signo))
+        {
+            return Err(SysError::EINVAL);
+        }
+        event
+    };
+    drop(vm);
+    let timer = PosixTimer {
+        id,
         task: Arc::downgrade(&task),
         sigevent,
         interval: Duration::ZERO,
         next_expire: Duration::ZERO,
-        interval_id: 0, // 初始 internal_id
+        interval_id: 0,
         last_overrun: 0,
     };
-
-    // 将新的 timer 存入任务的 BTreeMap
-    // task.posix_timers.lock().insert(timer_id, posix_timer);
-    task.with_mut_posix_timers(|timers_map| timers_map.insert(timer_id, posix_timer));
-
-    // 将 timer_id 写回用户空间
-    let timerid_user_ptr = UserPtrRaw::new(timerid_ptr as *mut TimerId)
-        .ensure_write(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?;
-    timerid_user_ptr.write(timer_id);
-
+    task.with_mut_posix_timers(|timers| timers.insert(id, timer));
+    timerid_user_ptr.write(id);
     Ok(0)
 }
 
@@ -630,6 +628,7 @@ pub fn sys_timer_settime(
             let next_expire = get_current_time_duration() + new_expire_duration;
             timer.next_expire = next_expire;
             let event_box = Box::new(PosixTimer {
+                id: timerid,
                 task: Arc::downgrade(&task),
                 sigevent: timer.sigevent,
                 interval: timer.interval,
