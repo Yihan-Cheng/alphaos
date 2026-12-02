@@ -172,6 +172,14 @@ impl RLimit {
 }
 
 
+/// Read a resource limit through the same resource table as prlimit64.
+pub fn sys_getrlimit(resource: i32, limit: usize) -> SysResult {
+    if limit == 0 {
+        return Err(SysError::EFAULT);
+    }
+    sys_prlimit64(0, resource, 0, limit)
+}
+
 /// syscall: prlimit64
 pub fn sys_prlimit64(pid: usize, resource: i32, new_limit: usize, old_limit: usize) -> SysResult {
     

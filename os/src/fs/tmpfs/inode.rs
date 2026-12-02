@@ -30,6 +30,11 @@ impl Inode for TmpInode {
         &self.inner
     }
 
+    fn sync(&self) -> Result<(), SysError> {
+        // The resident pages are the file's storage. There is no backing device.
+        Ok(())
+    }
+
     fn cache(&self) -> Option<Arc<PageCache>> {
         Some(self.cache.clone())
     }

@@ -504,7 +504,7 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_SCHED_SETATTR => sys_temp(syscall_id),
         SYSCALL_RENAMEAT2 => sys_renameat2(args[0] as isize, args[1] as *const u8, args[2] as isize, args[3] as *const u8, args[4] as i32),
         SYSCALL_GETRANDOM => sys_getrandom(args[0], args[1], args[2]),
-        SYSCALL_GETRLIMIT => sys_temp(syscall_id),
+        SYSCALL_GETRLIMIT => sys_getrlimit(args[0] as i32, args[1]),
         SYSCALL_PREADV2 => sys_preadv2(args[0], args[1], args[2], args[3], args[4] as i32).await,
         SYSCALL_PWRITEV2 => sys_pwritev2(args[0], args[1], args[2], args[3], args[4] as i32).await,
         SYSCALL_PKEY_DISABLEACCESS => sys_temp(syscall_id),
