@@ -2,7 +2,7 @@
 use alloc::sync::Arc;
 
 use crate::{
-    fs::{vfs::Dentry, AtFlags},
+    fs::{vfs::{Dentry, Inode}, AtFlags},
     mm::UserPtrRaw,
     syscall::{at_helper, SysError, SysResult},
     task::current_task,
@@ -12,7 +12,7 @@ const AT_HANDLE_FID: i32 = 0x200;
 const HANDLE_BYTES: u32 = 8;
 const HANDLE_TYPE: i32 = 1;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct FileHandle {
     pub filesystem_id: [i32; 2],
     inode: u64,
@@ -24,14 +24,20 @@ impl FileHandle {
             return Err(SysError::ENOENT);
         }
         let inode = dentry.inode().ok_or(SysError::ENOENT)?;
+        Self::from_inode(inode.as_ref())
+    }
+
+    pub fn from_inode(inode: &dyn Inode) -> Result<Self, SysError> {
         let inner = inode.inode_inner();
         let superblock = inner.super_block.as_ref().and_then(|sb| sb.upgrade()).ok_or(SysError::EOPNOTSUPP)?;
         let filesystem = superblock.inner().fs_type.upgrade().ok_or(SysError::EOPNOTSUPP)?;
-        if filesystem.name() != "tmpfs" {
-            // A disk filesystem must supply its own persistent inode identity.
-            return Err(SysError::EOPNOTSUPP);
-        }
-        Ok(Self { filesystem_id: superblock.inner().filesystem_id(), inode: inner.ino as u64 })
+        let identity = if filesystem.name() == "tmpfs" {
+            inner.ino as u64
+        } else {
+            inode.downcast_ref::<crate::fs::ext4::Ext4Inode>()
+                .and_then(|ext| ext.persistent_id()).ok_or(SysError::EOPNOTSUPP)?
+        };
+        Ok(Self { filesystem_id: superblock.inner().filesystem_id(), inode: identity })
     }
 
     pub fn encoded(self) -> [u8; 16] {

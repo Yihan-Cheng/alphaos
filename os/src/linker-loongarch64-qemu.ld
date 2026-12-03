@@ -1,7 +1,7 @@
 OUTPUT_ARCH("loongarch")
 ENTRY(_start)
-/* QEMU virt high RAM starts at physical 0x90000000. */
-BASE_ADDRESS = 0x9000000090000000;
+/* QEMU virt high RAM starts at 0x80000000. Leave the initial 2 MiB free. */
+BASE_ADDRESS = 0x9000000080200000;
 
 SECTIONS
 {

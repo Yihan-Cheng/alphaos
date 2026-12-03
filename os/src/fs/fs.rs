@@ -30,7 +30,7 @@ impl CNXFS {
                     let parent = dentry.parent().unwrap();
                     let new_inode = parent.inode()
                         .ok_or(SysError::EINVAL)?
-                        .create(dentry.name(), mode)?;
+                        .create(&dentry.name(), mode)?;
                     dentry.set_inode(new_inode);
                     parent.add_child(dentry.clone());
                     dentry.open(OpenFlags::empty()).expect("should not failed")
@@ -38,7 +38,7 @@ impl CNXFS {
                 InodeMode::SOCKET => {
                     let parent = dentry.parent().unwrap();
                     let new_inode= Arc::new(SocketInode::new());
-                    let new_dentry = Arc::new(SocketDentry::new(dentry.name(), Some(parent.clone())));
+                    let new_dentry = Arc::new(SocketDentry::new(&dentry.name(), Some(parent.clone())));
                     new_dentry.set_inode(new_inode);
                     parent.add_child(new_dentry.clone());
                     DCACHE.lock().insert(new_dentry.path(), new_dentry.clone());

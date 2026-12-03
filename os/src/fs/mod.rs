@@ -60,6 +60,10 @@ fn register_all_fs() {
     let sdcardfs = DiskFSType::new(SDCARD_NAME);
     FS_MANAGER.lock().insert(sdcardfs.name().to_string(), sdcardfs);
 
+    for name in ["ext2", "ext3"] {
+        FS_MANAGER.lock().insert(name.to_string(), Ext4FSType::new(name));
+    }
+
     let devfs = DevFsType::new();
     FS_MANAGER.lock().insert(devfs.name().to_string(), devfs);
 

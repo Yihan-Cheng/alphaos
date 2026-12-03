@@ -80,8 +80,8 @@ pub fn sys_chdir(path: *const u8) -> isize {
     syscall(SYSCALL_CHDIR, [path as usize, 0, 0, 0, 0, 0])
 }
 
-pub fn sys_openat(dirfd: isize, path: &str, flags: u32) -> isize {
-    syscall(SYSCALL_OPENAT, [dirfd as usize, path.as_ptr() as usize, flags as usize, 0, 0, 0])
+pub fn sys_openat(dirfd: isize, path: &str, flags: u32, mode: u32) -> isize {
+    syscall(SYSCALL_OPENAT, [dirfd as usize, path.as_ptr() as usize, flags as usize, mode as usize, 0, 0])
 }
 
 pub fn sys_close(fd: usize) -> isize {

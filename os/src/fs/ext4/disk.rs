@@ -9,15 +9,20 @@ use virtio_drivers::transport::{DeviceType, Transport};
 
 use log::*;
 
-use crate::devices::BlockDevice;
+use crate::{devices::BlockDevice, fs::devfs::loop_dev::LoopMount};
 
 const BLOCK_SIZE: usize = 512;
+
+enum DiskSource {
+    Block(Arc<dyn BlockDevice>),
+    Loop(LoopMount),
+}
 
 /// A disk device with a cursor.
 pub struct Disk {
     block_id: usize,
     offset: usize,
-    dev: Arc<dyn BlockDevice>,
+    source: DiskSource,
 }
 
 impl Disk {
@@ -26,14 +31,21 @@ impl Disk {
         Self {
             block_id: 0,
             offset: 0,
-            dev,
+            source: DiskSource::Block(dev),
         }
+    }
+
+    pub fn from_loop(device: LoopMount) -> Self {
+        Self { block_id: 0, offset: 0, source: DiskSource::Loop(device) }
     }
 
     /// Get the size of the disk.
     /// capacity() 以512 byte为单位
     pub fn size(&self) -> u64 {
-        self.dev.size()
+        match &self.source {
+            DiskSource::Block(dev) => dev.size(),
+            DiskSource::Loop(device) => device.size as u64,
+        }
     }
 
     /// Get the position of the cursor.
@@ -49,12 +61,20 @@ impl Disk {
 
     /// Read within one or more blocks, returns the number of bytes read.
     pub fn read_one(&mut self, buf: &mut [u8]) -> Result<usize, i32> {
+        let dev = match &self.source {
+            DiskSource::Block(dev) => dev,
+            DiskSource::Loop(device) => {
+                let count = device.read(self.position() as usize, buf)?;
+                self.set_position(self.position() + count as u64);
+                return Ok(count);
+            }
+        };
         let read_size = if self.offset == 0 && buf.len() >= BLOCK_SIZE {
             // batch whole blocks (up to 64 blocks = 32KB per VirtIO request)
             let max_blocks = 64;
             let blocks = (buf.len() / BLOCK_SIZE).min(max_blocks);
             let bytes = blocks * BLOCK_SIZE;
-            self.dev.read_block(self.block_id, &mut buf[0..bytes]);
+            dev.read_block(self.block_id, &mut buf[0..bytes]);
             self.block_id += blocks;
             bytes
         } else {
@@ -63,7 +83,7 @@ impl Disk {
             let start = self.offset;
             let count = buf.len().min(BLOCK_SIZE - self.offset);
 
-            self.dev.read_block(self.block_id, &mut data);
+            dev.read_block(self.block_id, &mut data);
             buf[..count].copy_from_slice(&data[start..start + count]);
 
             self.offset += count;
@@ -78,12 +98,20 @@ impl Disk {
 
     /// Write within one or more blocks, returns the number of bytes written.
     pub fn write_one(&mut self, buf: &[u8]) -> Result<usize, i32> {
+        let dev = match &self.source {
+            DiskSource::Block(dev) => dev,
+            DiskSource::Loop(device) => {
+                let count = device.write(self.position() as usize, buf)?;
+                self.set_position(self.position() + count as u64);
+                return Ok(count);
+            }
+        };
         let write_size = if self.offset == 0 && buf.len() >= BLOCK_SIZE {
             // batch whole blocks (up to 64 blocks = 32KB per VirtIO request)
             let max_blocks = 64;
             let blocks = (buf.len() / BLOCK_SIZE).min(max_blocks);
             let bytes = blocks * BLOCK_SIZE;
-            self.dev.write_block(self.block_id, &buf[0..bytes]);
+            dev.write_block(self.block_id, &buf[0..bytes]);
             self.block_id += blocks;
             bytes
         } else {
@@ -92,9 +120,9 @@ impl Disk {
             let start = self.offset;
             let count = buf.len().min(BLOCK_SIZE - self.offset);
 
-            self.dev.read_block(self.block_id, &mut data);
+            dev.read_block(self.block_id, &mut data);
             data[start..start + count].copy_from_slice(&buf[..count]);
-            self.dev.write_block(self.block_id, &data);
+            dev.write_block(self.block_id, &data);
 
             self.offset += count;
             if self.offset >= BLOCK_SIZE {

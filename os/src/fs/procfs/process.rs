@@ -13,13 +13,14 @@ use crate::{
         OpenFlags,
     },
     syscall::SysError,
-    task::{manager::TASK_MANAGER, task::{TaskControlBlock, TaskStatus}},
+    task::{current_task, fs::FdFlags, manager::TASK_MANAGER, task::{TaskControlBlock, TaskStatus}},
 };
 
 enum Node {
     Root,
     Process(Weak<TaskControlBlock>),
-    Stat(Arc<dyn Dentry>),
+    FdInfo(Option<Weak<TaskControlBlock>>, Arc<dyn Dentry>),
+    File(Arc<dyn Dentry>),
 }
 
 pub struct ProcDentry {
@@ -34,6 +35,15 @@ impl ProcDentry {
             node: Node::Root,
         })
     }
+
+    pub fn fdinfo(parent: Arc<dyn Dentry>, task: Option<Weak<TaskControlBlock>>) -> Arc<dyn Dentry> {
+        let entry = Arc::new(Self {
+            inner: DentryInner::new("fdinfo", Some(parent.clone())),
+            node: Node::FdInfo(task, parent),
+        });
+        entry.set_inode(TmpSysInode::new(InodeMode::DIR | InodeMode::from_bits_truncate(0o550), Arc::new(EmptyFile)));
+        entry
+    }
 }
 
 impl Dentry for ProcDentry {
@@ -47,13 +57,13 @@ impl Dentry for ProcDentry {
 
     fn parent(&self) -> Option<Arc<dyn Dentry>> {
         match &self.node {
-            Node::Stat(parent) => Some(parent.clone()),
-            _ => self.inner.parent.as_ref().and_then(Weak::upgrade),
+            Node::File(parent) | Node::FdInfo(_, parent) => Some(parent.clone()),
+            _ => self.inner.parent_dentry(),
         }
     }
 
     fn open(self: Arc<Self>, flags: OpenFlags) -> Option<Arc<dyn File>> {
-        if matches!(self.node, Node::Stat(_)) && flags.intersects(OpenFlags::O_WRONLY | OpenFlags::O_RDWR) {
+        if matches!(self.node, Node::File(_)) && flags.intersects(OpenFlags::O_WRONLY | OpenFlags::O_RDWR) {
             return None;
         }
         Some(Arc::new(TmpFile::new(self)))
@@ -75,10 +85,33 @@ impl Dentry for ProcDentry {
                 task.upgrade()?;
                 let entry = Arc::new(Self {
                     inner: DentryInner::new(name, Some(self.clone())),
-                    node: Node::Stat(self.clone()),
+                    node: Node::File(self.clone()),
                 });
                 let content = Arc::new(ProcessStat(task.clone()));
                 entry.set_inode(TmpSysInode::new(InodeMode::FILE | InodeMode::from_bits_truncate(0o444), content));
+                Some(entry)
+            }
+            Node::Process(task) if name == "fdinfo" => {
+                task.upgrade()?;
+                Some(Self::fdinfo(self.clone(), Some(task.clone())))
+            }
+            Node::FdInfo(task, _) => {
+                let fd = name.parse().ok()?;
+                let caller = current_task()?;
+                let task = match task {
+                    Some(task) => task.upgrade()?,
+                    None => caller.clone(),
+                };
+                if caller.euid() != 0 && caller.euid() != task.euid() {
+                    return None;
+                }
+                task.with_fd_table(|table| table.get_file(fd)).ok()?;
+                let entry = Arc::new(Self {
+                    inner: DentryInner::new(name, Some(self.clone())),
+                    node: Node::File(self.clone()),
+                });
+                let content = Arc::new(DescriptorInfo(Arc::downgrade(&task), fd));
+                entry.set_inode(TmpSysInode::new(InodeMode::FILE | InodeMode::from_bits_truncate(0o400), content));
                 Some(entry)
             }
             _ => None,
@@ -87,7 +120,7 @@ impl Dentry for ProcDentry {
 
     fn load_child_dentry(self: Arc<Self>) -> Result<Vec<Arc<dyn Dentry>>, SysError> {
         match self.node {
-            Node::Stat(_) => Err(SysError::ENOTDIR),
+            Node::File(_) => Err(SysError::ENOTDIR),
             _ => Ok(self.children().into_values().collect()),
         }
     }
@@ -119,5 +152,28 @@ impl InodeContent for ProcessStat {
             });
         let parent = task.parent().and_then(|p| p.upgrade()).map_or(0, |p| p.pid());
         format!("{} ({}) {} {} {}\n", task.tid(), comm, state, parent, task.pgid())
+    }
+}
+
+struct DescriptorInfo(Weak<TaskControlBlock>, usize);
+
+impl InodeContent for DescriptorInfo {
+    fn serialize(&self) -> String {
+        let Some(task) = self.0.upgrade() else { return String::new(); };
+        let Ok(descriptor) = task.with_fd_table(|table| table.get_fd_info(self.1)) else {
+            return String::new();
+        };
+        let file = descriptor.file;
+        let mut flags = file.flags();
+        if descriptor.flags.contains(FdFlags::CLOEXEC) {
+            flags |= OpenFlags::O_CLOEXEC;
+        }
+        let inode = file.inode().ok();
+        let number = inode.as_ref().map_or(0, |inode| inode.inode_inner().ino);
+        let mount = inode.and_then(|inode| inode.inode_inner().super_block.as_ref()?.upgrade())
+            .map_or(0, |sb| sb.inner().filesystem_id()[0]);
+        let mut output = format!("pos:\t{}\nflags:\t0{:o}\nmnt_id:\t{}\nino:\t{}\n", file.pos(), flags.bits(), mount, number);
+        crate::fs::fanotify::write_fdinfo(&file, &mut output);
+        output
     }
 }

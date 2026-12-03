@@ -22,9 +22,17 @@ export CARGO_TARGET_DIR="$PROJECT_ROOT/target/baseline"
 export IP="${IP:-10.250.225.200}" GATEWAY="${GATEWAY:-10.250.0.1}"
 features=net
 if [[ "${ALPHAOS_SMP:-0}" == 1 ]]; then features=net,smp; fi
-cargo build --locked --offline --release --target "$target" -p user_lib --bin contest_init
 ALPHAOS_NATIVE_CC="$(python3 -c 'import json,sys; print(json.load(open(".cache/native/toolchains.json"))[sys.argv[1]]["compiler"])' "$arch")"
 export ALPHAOS_NATIVE_CC
+cargo build --locked --offline --release --target "$target" -p lwext4_rust
+lwext4="$PROJECT_ROOT/third_party/lwext4_rust/c/lwext4"
+native="$PROJECT_ROOT/target/native/$arch"
+export ALPHAOS_MKFS_EXT="$native/mkfs-ext"
+"$ALPHAOS_NATIVE_CC" -Os -static -fno-pie -no-pie -Wl,--gc-sections \
+  -I"$lwext4/include" -I"$native/include" -I"$lwext4/blockdev/linux" \
+  user/src/mkfs_ext.c "$lwext4/blockdev/linux/file_dev.c" "$native/src/liblwext4.a" \
+  -o "$ALPHAOS_MKFS_EXT"
+cargo build --locked --offline --release --target "$target" -p user_lib --bin contest_init
 export ALPHAOS_CONTEST_INIT="$CARGO_TARGET_DIR/$target/release/contest_init"
 cargo build --locked --offline --release --target "$target" -p alphaos-kernel --features "$features"
 elf="$CARGO_TARGET_DIR/$target/release/alphaos-kernel"

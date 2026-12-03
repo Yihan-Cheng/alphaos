@@ -34,10 +34,10 @@ impl Dentry for TmpDentry {
             if !path.ends_with('/') {
                 path.push('/');
             }
-            path.push_str(self.name());
+            path.push_str(&self.name());
             path
         } else if self.name().starts_with("/memfd:") {
-            alloc::string::String::from(self.name())
+            self.name()
         } else {
             alloc::string::String::from("/")
         }

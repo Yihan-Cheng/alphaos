@@ -39,6 +39,7 @@ pub struct Ext4Inode {
     inner: InodeInner,
     file: SpinLock<Ext4File>,
     cache: Arc<PageCache>,
+    persistent_id: Option<u64>,
 }
 
 unsafe impl Send for Ext4Inode {}
@@ -62,6 +63,16 @@ impl Ext4Inode {
             0
         };
 
+        let persistent_id = if path.starts_with("vol") {
+            let path = file.get_path();
+            let mut number = 0;
+            let mut raw = core::mem::MaybeUninit::<lwext4_rust::bindings::ext4_inode>::uninit();
+            let rc = unsafe { lwext4_rust::bindings::ext4_raw_inode_fill(path.as_ptr(), &mut number, raw.as_mut_ptr()) };
+            (rc == 0).then(|| ((unsafe { raw.assume_init() }.generation as u64) << 32) | number as u64)
+        } else {
+            None
+        };
+
         let cache = Arc::new(PageCache::new());
         if mode.get_type() == InodeMode::FILE {
             cache.register_disk_cache();
@@ -70,7 +81,56 @@ impl Ext4Inode {
             inner: InodeInner::new(Some(super_block.clone()), mode, size as usize),
             file: SpinLock::new(file),
             cache,
+            persistent_id,
         }
+    }
+
+    pub fn persistent_id(&self) -> Option<u64> {
+        self.persistent_id
+    }
+
+    pub fn child_path(&self, name: &str) -> Result<String, SysError> {
+        let path = self.file.lock().get_path();
+        Self::backend_path(path.to_str().map_err(|_| SysError::EINVAL)?, name)
+    }
+
+    fn backend_path(parent: &str, name: &str) -> Result<String, SysError> {
+        if parent.starts_with('/') {
+            return rel_path_to_abs(parent, name).ok_or(SysError::EINVAL);
+        }
+        Ok(alloc::format!("{}/{}", parent.trim_end_matches('/'), name))
+    }
+
+    pub fn move_to(&self, target: &str) -> Result<(), SysError> {
+        let mut file = self.file.lock();
+        let path = file.get_path();
+        let path = path.to_str().map_err(|_| SysError::EINVAL)?;
+        let kind = file.get_type();
+        let result = match kind {
+            InodeTypes::EXT4_DE_DIR => file.dir_mv(path, target),
+            InodeTypes::EXT4_DE_REG_FILE | InodeTypes::EXT4_DE_SYMLINK => file.file_rename(path, target),
+            _ => return Err(SysError::EOPNOTSUPP),
+        };
+        if let Err(error) = result {
+            *file = Ext4File::new(path, kind);
+            return Err(SysError::from_i32(error));
+        }
+        *file = Ext4File::new(target, kind);
+        Ok(())
+    }
+
+    pub fn rebase(&self, old: &str, new: &str) {
+        let mut file = self.file.lock();
+        let path = file.get_path();
+        if let Ok(path) = path.to_str() {
+            if let Some(suffix) = path.strip_prefix(old).filter(|suffix| suffix.starts_with('/')) {
+                *file = Ext4File::new(&alloc::format!("{new}{suffix}"), file.get_type());
+            }
+        }
+    }
+
+    pub fn path(&self) -> Result<String, SysError> {
+        self.file.lock().get_path().into_string().map_err(|_| SysError::EINVAL)
     }
 
     #[allow(unused)]
@@ -365,7 +425,7 @@ impl Inode for Ext4Inode {
         let ty: InodeTypes = mode.get_type().into();
         let mut file = self.file.lock();
         let parent_path = file.get_path().to_str().expect("cpath failed").to_string();
-        let fpath = rel_path_to_abs(&parent_path, name).unwrap();
+        let fpath = Self::backend_path(&parent_path, name)?;
         log::debug!("create {:?} on Ext4fs: {}", ty, fpath);
         //let fpath = self.path_deal_with(&fpath);
         let fpath = fpath.as_str();
@@ -384,8 +444,7 @@ impl Inode for Ext4Inode {
                 file.dir_mk(fpath)
             } else {
                 file.file_open(fpath, O_WRONLY | O_CREAT | O_TRUNC)
-                    .expect("create file failed");
-                file.file_close()
+                    .and_then(|_| file.file_close())
             }
         };
 
@@ -569,7 +628,7 @@ impl Inode for Ext4Inode {
         let ty = InodeTypes::from(mode);
         let mut file = self.file.lock();
         let parent_path = String::from(file.get_path().to_str().unwrap());
-        let fpath = rel_path_to_abs(&parent_path, name).unwrap();
+        let fpath = Self::backend_path(&parent_path, name).map_err(|e| e as i32)?;
 
         log::debug!("[Ext4Inode] remove {}", fpath);
         //let fpath = self.path_deal_with(&fpath);

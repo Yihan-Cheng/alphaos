@@ -8,6 +8,12 @@ test -x "$bb" || exit 1
 [ -e /bin/busybox ] || "$bb" ln -s "$bb" /bin/busybox || exit 1
 [ -e /busybox ] || "$bb" ln -s "$bb" /busybox || exit 1
 
+if [ -x /tmp/alphaos-mkfs-ext ]; then
+    for utility in mkfs.ext3 mkfs.ext4; do
+        [ -e "/bin/$utility" ] || "$bb" ln -s /tmp/alphaos-mkfs-ext "/bin/$utility"
+    done
+fi
+
 # Install the ELF interpreter names used on the public disk.
 arch=$ALPHAOS_ARCH
 case "$arch" in

@@ -2,11 +2,12 @@
 use alloc::{
     boxed::Box,
     collections::VecDeque,
+    string::{String, ToString},
     sync::{Arc, Weak},
     vec::Vec,
 };
 use async_trait::async_trait;
-use core::{future::poll_fn, mem::size_of, sync::atomic::AtomicUsize, task::{Poll, Waker}};
+use core::{fmt::Write, future::poll_fn, mem::size_of, sync::atomic::AtomicUsize, task::{Poll, Waker}};
 
 use crate::{
     fs::{file_handle::FileHandle, tmpfs::dentry::TmpDentry, vfs::{file::PollEvents, Dentry, File, FileInner, Inode}, AtFlags, FanotifyFlags, OpenFlags, SuperBlock},
@@ -18,13 +19,30 @@ use crate::{
 
 pub const ACCESS: u64 = 0x01;
 pub const MODIFY: u64 = 0x02;
+pub const ATTRIB: u64 = 0x04;
 pub const CLOSE_WRITE: u64 = 0x08;
 pub const CLOSE_NOWRITE: u64 = 0x10;
 pub const OPEN: u64 = 0x20;
+pub const MOVED_FROM: u64 = 0x40;
+pub const MOVED_TO: u64 = 0x80;
+pub const CREATE: u64 = 0x100;
+pub const DELETE: u64 = 0x200;
+pub const DELETE_SELF: u64 = 0x400;
+pub const MOVE_SELF: u64 = 0x800;
 const OVERFLOW: u64 = 0x4000;
+const RENAME: u64 = 0x10000000;
 const EVENT_ON_CHILD: u64 = 0x08000000;
 const ONDIR: u64 = 0x40000000;
-const EVENTS: u64 = ACCESS | MODIFY | CLOSE_WRITE | CLOSE_NOWRITE | OPEN;
+const FILE_EVENTS: u64 = ACCESS | MODIFY | CLOSE_WRITE | CLOSE_NOWRITE | OPEN;
+const ENTRY_EVENTS: u64 = CREATE | DELETE | MOVED_FROM | MOVED_TO | RENAME;
+const SELF_EVENTS: u64 = DELETE_SELF | MOVE_SELF;
+const INODE_EVENTS: u64 = ENTRY_EVENTS | SELF_EVENTS | ATTRIB;
+const EVENTS: u64 = FILE_EVENTS | INODE_EVENTS;
+const FID: u8 = 1;
+const DFID_NAME: u8 = 2;
+const DFID: u8 = 3;
+const OLD_DFID_NAME: u8 = 10;
+const NEW_DFID_NAME: u8 = 12;
 
 const ADD: u32 = 0x001;
 const REMOVE: u32 = 0x002;
@@ -35,6 +53,8 @@ const IGNORED_MASK: u32 = 0x020;
 const IGNORED_SURV_MODIFY: u32 = 0x040;
 const FLUSH: u32 = 0x080;
 const FILESYSTEM: u32 = 0x100;
+const IGNORE: u32 = 0x400;
+const IGNORE_FLAGS: u32 = IGNORED_MASK | IGNORE;
 const MAX_EVENTS: usize = 16384;
 const MAX_MARKS: usize = 8192;
 
@@ -42,7 +62,7 @@ static GROUPS: SpinNoIrqLock<Vec<Weak<Group>>> = SpinNoIrqLock::new(Vec::new());
 
 enum Subject {
     Inode(Weak<dyn Inode>),
-    Mount(Weak<dyn SuperBlock>),
+    Mount(Weak<dyn Dentry>),
     Filesystem(Weak<dyn SuperBlock>),
 }
 
@@ -58,14 +78,16 @@ impl Subject {
     fn alive(&self) -> bool {
         match self {
             Self::Inode(inode) => inode.strong_count() != 0,
-            Self::Mount(sb) | Self::Filesystem(sb) => sb.strong_count() != 0,
+            Self::Mount(root) => root.strong_count() != 0,
+            Self::Filesystem(sb) => sb.strong_count() != 0,
         }
     }
 
     fn matches(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Inode(a), Self::Inode(b)) => a.ptr_eq(b),
-            (Self::Mount(a), Self::Mount(b)) | (Self::Filesystem(a), Self::Filesystem(b)) => a.ptr_eq(b),
+            (Self::Mount(a), Self::Mount(b)) => a.ptr_eq(b),
+            (Self::Filesystem(a), Self::Filesystem(b)) => a.ptr_eq(b),
             _ => false,
         }
     }
@@ -76,13 +98,62 @@ struct Mark {
     mask: u64,
     ignore: u64,
     persistent_ignore: bool,
+    ignore_with_event_flags: bool,
 }
 
 struct Event {
     object: Option<Arc<dyn Dentry>>,
-    handle: Option<FileHandle>,
+    records: Vec<Record>,
     mask: u64,
     pid: i32,
+}
+
+#[derive(PartialEq, Eq)]
+struct Record {
+    kind: u8,
+    handle: FileHandle,
+    name: Option<String>,
+}
+
+impl Record {
+    fn len(&self) -> usize {
+        (28 + self.name.as_ref().map_or(0, |name| name.len() + 1)).next_multiple_of(4)
+    }
+
+    fn write(&self, output: &mut [u8]) {
+        output.fill(0);
+        output[0] = self.kind;
+        let len = output.len() as u16;
+        output[2..4].copy_from_slice(&len.to_ne_bytes());
+        output[4..8].copy_from_slice(&self.handle.filesystem_id[0].to_ne_bytes());
+        output[8..12].copy_from_slice(&self.handle.filesystem_id[1].to_ne_bytes());
+        output[12..28].copy_from_slice(&self.handle.encoded());
+        if let Some(name) = &self.name {
+            output[28..28 + name.len()].copy_from_slice(name.as_bytes());
+        }
+    }
+}
+
+struct Location<'a> {
+    directory: &'a Arc<dyn Dentry>,
+    name: &'a str,
+}
+
+struct Notification<'a> {
+    object: &'a Arc<dyn Dentry>,
+    inode: &'a Arc<dyn Inode>,
+    location: Option<Location<'a>>,
+    destination: Option<Location<'a>>,
+    mask: u64,
+    pid: i32,
+}
+
+fn mount_root(mut dentry: Arc<dyn Dentry>) -> Arc<dyn Dentry> {
+    while !dentry.is_mount_root() {
+        let Some(parent) = dentry.parent() else { break; };
+        dentry = parent;
+    }
+    dentry
 }
 
 #[repr(C)]
@@ -107,7 +178,7 @@ struct GroupState {
 struct Group {
     inner: FileInner,
     event_flags: OpenFlags,
-    report_fid: bool,
+    flags: FanotifyFlags,
     state: SpinNoIrqLock<GroupState>,
 }
 
@@ -130,59 +201,146 @@ impl File for EventFile {
 }
 
 impl Group {
-    fn emit(
-        &self, subject: &Weak<dyn Inode>, parent: Option<&Weak<dyn Inode>>,
-        sb: Option<&Weak<dyn SuperBlock>>, event: u64, is_dir: bool, object: &Arc<dyn Dentry>, pid: i32,
-    ) {
+    fn reports_handles(&self) -> bool {
+        self.flags.intersects(FanotifyFlags::FAN_REPORT_FID | FanotifyFlags::FAN_REPORT_DIR_FID)
+    }
+
+    fn emit(&self, event: &Notification<'_>) {
+        let is_dir = event.inode.inode_type().is_dir();
+        let dirent = event.mask & ENTRY_EVENTS != 0;
+        let self_event = event.mask & SELF_EVENTS != 0;
+        let subject = Arc::downgrade(event.inode);
+        let parent = event.location.as_ref().and_then(|loc| loc.directory.inode()).map(|inode| Arc::downgrade(&inode));
+        let destination = event.destination.as_ref().and_then(|loc| loc.directory.inode()).map(|inode| Arc::downgrade(&inode));
+        let sb = event.inode.inode_inner().super_block.as_ref();
         let mut state = self.state.lock();
         let mut mask = 0;
         let mut ignore = 0;
+        let mut old_watched = false;
+        let mut new_watched = false;
+        let mut mount = None;
         state.marks.retain(|mark| mark.subject.alive());
         for mark in &mut state.marks {
-            let matched = match &mark.subject {
-                Subject::Inode(inode) => inode.ptr_eq(subject)
-                    || (mark.mask & EVENT_ON_CHILD != 0 && parent.is_some_and(|p| inode.ptr_eq(p))),
-                Subject::Mount(mount) | Subject::Filesystem(mount) => sb.is_some_and(|sb| mount.ptr_eq(sb)),
+            let (matched, old, new) = match &mark.subject {
+                Subject::Inode(inode) => {
+                    let old = parent.as_ref().is_some_and(|dir| inode.ptr_eq(dir));
+                    let new = destination.as_ref().is_some_and(|dir| inode.ptr_eq(dir));
+                    let matched = if dirent {
+                        old || new
+                    } else {
+                        inode.ptr_eq(&subject)
+                            || (!self_event && (mark.mask | mark.ignore) & EVENT_ON_CHILD != 0 && old)
+                    };
+                    (matched, old, new)
+                }
+                Subject::Mount(root) => {
+                    let matched = !dirent && !self_event && root.ptr_eq(
+                        mount.get_or_insert_with(|| Arc::downgrade(&mount_root(event.object.clone()))),
+                    );
+                    (matched, false, false)
+                }
+                Subject::Filesystem(fs) => {
+                    let matched = sb.is_some_and(|sb| fs.ptr_eq(sb));
+                    (matched, matched, matched)
+                }
             };
             if !matched {
                 continue;
             }
-            if event == MODIFY && !mark.persistent_ignore {
+            if event.mask == MODIFY && !mark.persistent_ignore {
                 mark.ignore = 0;
             }
+            let selected = mark.mask & event.mask;
             if !is_dir || mark.mask & ONDIR != 0 {
-                mask |= mark.mask & event;
+                mask |= selected;
+                old_watched |= old && selected != 0;
+                new_watched |= new && selected != 0;
+            }
+            let watched_child = matches!(&mark.subject, Subject::Inode(inode) if old && !dirent && !inode.ptr_eq(&subject));
+            if (!mark.ignore_with_event_flags || !is_dir || mark.ignore & ONDIR != 0)
+                && (!mark.ignore_with_event_flags || !watched_child || mark.ignore & EVENT_ON_CHILD != 0)
+            {
                 ignore |= mark.ignore;
             }
         }
         if mask & !ignore == 0 {
             return;
         }
-        if state.queue.iter().rev().any(|pending| {
-            pending.mask == event && pending.pid == pid
-                && pending.object.as_ref().is_some_and(|entry| Arc::ptr_eq(entry, object))
+
+        let records = if self.reports_handles() {
+            let Some(records) = self.records(event, old_watched, new_watched) else { return; };
+            records
+        } else {
+            Vec::new()
+        };
+        let object = (!self.reports_handles()).then(|| event.object.clone());
+        let mut mask = mask & !ignore;
+        if is_dir && self.reports_handles() {
+            mask |= ONDIR;
+        }
+        if let Some(pending) = state.queue.iter_mut().rev().find(|pending| {
+            if pending.pid != event.pid || (pending.mask ^ mask) & ONDIR != 0 {
+                return false;
+            }
+            if let Some(object) = &object {
+                return pending.mask == mask && pending.object.as_ref().is_some_and(|old| Arc::ptr_eq(old, object));
+            }
+            pending.mask & (OVERFLOW | RENAME) == 0 && mask & RENAME == 0 && pending.records == records
         }) {
+            pending.mask |= mask;
             return;
         }
         let count = state.queue.len();
         if count < MAX_EVENTS {
-            let handle = if self.report_fid {
-                match FileHandle::of(object) {
-                    Ok(handle) => Some(handle),
-                    Err(_) => return,
-                }
-            } else {
-                None
-            };
-            state.queue.push_back(Event { object: Some(object.clone()), handle, mask: event, pid });
+            state.queue.push_back(Event { object, records, mask, pid: event.pid });
         } else if count == MAX_EVENTS {
-            state.queue.push_back(Event { object: None, handle: None, mask: OVERFLOW, pid: 0 });
+            state.queue.push_back(Event { object: None, records: Vec::new(), mask: OVERFLOW, pid: 0 });
         }
         let waiting = core::mem::take(&mut state.waiters);
         drop(state);
         for waker in waiting {
             waker.wake();
         }
+    }
+
+    fn records(&self, event: &Notification<'_>, old_watched: bool, new_watched: bool) -> Option<Vec<Record>> {
+        let mut records = Vec::new();
+        let child = FileHandle::from_inode(event.inode.as_ref()).ok()?;
+        let dirent = event.mask & ENTRY_EVENTS != 0;
+        let self_event = event.mask & SELF_EVENTS != 0;
+        let dir_fid = self.flags.contains(FanotifyFlags::FAN_REPORT_DIR_FID);
+        let named = self.flags.contains(FanotifyFlags::FAN_REPORT_NAME);
+        let target = self.flags.contains(FanotifyFlags::FAN_REPORT_TARGET_FID);
+        let fid = self.flags.contains(FanotifyFlags::FAN_REPORT_FID);
+        let is_dir = event.inode.inode_type().is_dir();
+        if event.mask == RENAME {
+            for (watched, kind, location) in [
+                (old_watched, OLD_DFID_NAME, event.location.as_ref()),
+                (new_watched, NEW_DFID_NAME, event.destination.as_ref()),
+            ] {
+                if let (true, Some(loc)) = (watched, location) {
+                    records.push(Record { kind, handle: FileHandle::of(loc.directory).ok()?, name: Some(loc.name.to_string()) });
+                }
+            }
+        } else if dir_fid && !self_event && (dirent || !is_dir) {
+            if let Some(loc) = &event.location {
+                let kind = if named { DFID_NAME } else { DFID };
+                if let Ok(handle) = FileHandle::of(loc.directory) {
+                    records.push(Record { kind, handle, name: named.then(|| loc.name.to_string()) });
+                }
+            }
+        } else if dirent && fid {
+            let loc = event.location.as_ref()?;
+            records.push(Record { kind: FID, handle: FileHandle::of(loc.directory).ok()?, name: None });
+        } else if dir_fid && is_dir {
+            let kind = if named { DFID_NAME } else { DFID };
+            records.push(Record { kind, handle: child, name: named.then(|| ".".to_string()) });
+        }
+        let report_child = if dirent { target } else { fid && (!is_dir || records.is_empty()) };
+        if report_child {
+            records.push(Record { kind: FID, handle: child, name: None });
+        }
+        (!records.is_empty()).then_some(records)
     }
 
     fn mark(&self, command: u32, kind: u32, flags: u32, mask: u64, subject: Option<Subject>) -> SysResult {
@@ -197,7 +355,7 @@ impl Group {
         if command == REMOVE {
             let index = index.ok_or(SysError::ENOENT)?;
             let mark = &mut state.marks[index];
-            if flags & IGNORED_MASK != 0 {
+            if flags & IGNORE_FLAGS != 0 {
                 mark.ignore &= !mask;
             } else {
                 mark.mask &= !mask;
@@ -210,13 +368,19 @@ impl Group {
         let mark = if let Some(index) = index {
             &mut state.marks[index]
         } else if state.marks.len() < MAX_MARKS {
-            state.marks.push(Mark { subject, mask: 0, ignore: 0, persistent_ignore: false });
+            state.marks.push(Mark {
+                subject, mask: 0, ignore: 0, persistent_ignore: false, ignore_with_event_flags: false,
+            });
             state.marks.last_mut().unwrap()
         } else {
             return Err(SysError::ENOSPC);
         };
-        if flags & IGNORED_MASK != 0 {
+        if flags & IGNORE_FLAGS != 0 {
+            if flags & IGNORED_MASK != 0 && mark.ignore_with_event_flags {
+                return Err(SysError::EEXIST);
+            }
             mark.ignore |= mask;
+            mark.ignore_with_event_flags |= flags & IGNORE != 0;
             mark.persistent_ignore |= flags & IGNORED_SURV_MODIFY != 0;
         } else {
             mark.mask |= mask;
@@ -225,15 +389,12 @@ impl Group {
     }
 
     fn read_event(&self, event: &Event, output: &mut [u8]) -> Result<usize, SysError> {
-        const FID_RECORD_LEN: usize = 28;
-        let extra = event.handle.is_some().then_some(FID_RECORD_LEN).unwrap_or(0);
-        let len = size_of::<Metadata>() + extra;
+        let len = size_of::<Metadata>() + event.records.iter().map(Record::len).sum::<usize>();
         if output.len() < len {
             return Err(SysError::EINVAL);
         }
 
-        let fd = if event.handle.is_none() && event.object.is_some() {
-            let object = event.object.as_ref().unwrap();
+        let fd = if let Some(object) = &event.object {
             let file = object.clone().open(self.event_flags).ok_or(SysError::ENOENT)?;
             file.set_flags(self.event_flags);
             install_file(Arc::new(EventFile(file)), FdFlags::empty())? as i32
@@ -250,14 +411,11 @@ impl Group {
             pid: event.pid,
         };
         unsafe { (output.as_mut_ptr() as *mut Metadata).write_unaligned(metadata); }
-        if let Some(handle) = event.handle {
-            let record = &mut output[size_of::<Metadata>()..len];
-            record[0] = 1; // FAN_EVENT_INFO_TYPE_FID
-            record[1] = 0;
-            record[2..4].copy_from_slice(&(FID_RECORD_LEN as u16).to_ne_bytes());
-            record[4..8].copy_from_slice(&handle.filesystem_id[0].to_ne_bytes());
-            record[8..12].copy_from_slice(&handle.filesystem_id[1].to_ne_bytes());
-            record[12..28].copy_from_slice(&handle.encoded());
+        let mut offset = size_of::<Metadata>();
+        for record in &event.records {
+            let end = offset + record.len();
+            record.write(&mut output[offset..end]);
+            offset = end;
         }
         Ok(len)
     }
@@ -334,7 +492,9 @@ pub fn sys_fanotify_init(flags: u32, event_flags: u32) -> SysResult {
     let task = current_task().unwrap();
     let flags = FanotifyFlags::from_bits(flags).ok_or(SysError::EINVAL)?;
     flags.validate()?;
-    let allowed = FanotifyFlags::FAN_CLOEXEC | FanotifyFlags::FAN_NONBLOCK | FanotifyFlags::FAN_REPORT_FID;
+    let allowed = FanotifyFlags::FAN_CLOEXEC | FanotifyFlags::FAN_NONBLOCK
+        | FanotifyFlags::FAN_REPORT_FID | FanotifyFlags::FAN_REPORT_DIR_FID
+        | FanotifyFlags::FAN_REPORT_NAME | FanotifyFlags::FAN_REPORT_TARGET_FID;
     if !(flags - allowed).is_empty() {
         return Err(SysError::EINVAL);
     }
@@ -356,7 +516,7 @@ pub fn sys_fanotify_init(flags: u32, event_flags: u32) -> SysResult {
             flags: SpinNoIrqLock::new(open_flags),
         },
         event_flags,
-        report_fid: flags.contains(FanotifyFlags::FAN_REPORT_FID),
+        flags,
         state: SpinNoIrqLock::new(GroupState { marks: Vec::new(), queue: VecDeque::new(), waiters: Vec::new() }),
     });
     let fd = install_file(group.clone(), fd_flags)?;
@@ -368,7 +528,7 @@ pub fn sys_fanotify_init(flags: u32, event_flags: u32) -> SysResult {
 
 pub fn sys_fanotify_mark(fd: usize, flags: u32, mask: u64, dirfd: isize, path: *const u8) -> SysResult {
     const KNOWN: u32 = ADD | REMOVE | DONT_FOLLOW | ONLYDIR | MOUNT | IGNORED_MASK
-        | IGNORED_SURV_MODIFY | FLUSH | FILESYSTEM;
+        | IGNORED_SURV_MODIFY | FLUSH | FILESYSTEM | IGNORE;
     let task = current_task().unwrap();
     let file = task.with_fd_table(|table| table.get_file(fd))?;
     let group = file.downcast_ref::<Group>().ok_or(SysError::EINVAL)?;
@@ -377,7 +537,8 @@ pub fn sys_fanotify_mark(fd: usize, flags: u32, mask: u64, dirfd: isize, path: *
     if flags & !KNOWN != 0 || !matches!(cmd, ADD | REMOVE | FLUSH)
         || !matches!(kind, 0 | MOUNT | FILESYSTEM)
         || mask & !(EVENTS | EVENT_ON_CHILD | ONDIR) != 0
-        || (cmd != FLUSH && mask & EVENTS == 0)
+        || (cmd == ADD && mask & EVENTS == 0)
+        || flags & IGNORE_FLAGS == IGNORE_FLAGS
     {
         return Err(SysError::EINVAL);
     }
@@ -390,39 +551,127 @@ pub fn sys_fanotify_mark(fd: usize, flags: u32, mask: u64, dirfd: isize, path: *
         return Err(SysError::ENOENT);
     }
     let inode = dentry.inode().ok_or(SysError::ENOENT)?;
-    if flags & ONLYDIR != 0 && !inode.inode_type().is_dir() {
+    if !inode.inode_type().is_dir()
+        && (flags & ONLYDIR != 0
+            || kind == 0
+                && (group.flags.contains(FanotifyFlags::FAN_REPORT_TARGET_FID) || flags & IGNORE != 0)
+                && mask & (ENTRY_EVENTS | ONDIR | EVENT_ON_CHILD) != 0)
+    {
         return Err(SysError::ENOTDIR);
     }
-    if group.report_fid {
-        if kind == MOUNT {
+    if flags & IGNORE != 0 && flags & IGNORED_SURV_MODIFY == 0 {
+        if kind != 0 {
             return Err(SysError::EINVAL);
         }
+        if inode.inode_type().is_dir() {
+            return Err(SysError::EISDIR);
+        }
+    }
+    if kind != 0 && inode.inode_inner().super_block.is_none() {
+        return Err(SysError::EINVAL);
+    }
+    if mask & INODE_EVENTS != 0 && (!group.reports_handles() || kind == MOUNT) {
+        return Err(SysError::EINVAL);
+    }
+    if mask & RENAME != 0 && !group.flags.contains(FanotifyFlags::FAN_REPORT_NAME) {
+        return Err(SysError::EINVAL);
+    }
+    if group.reports_handles() {
         FileHandle::of(&dentry)?;
     }
     let subject = match kind {
-        MOUNT | FILESYSTEM => {
-            let sb = inode.inode_inner().super_block.clone().ok_or(SysError::ENODEV)?;
-            if kind == MOUNT { Subject::Mount(sb) } else { Subject::Filesystem(sb) }
-        }
+        MOUNT => Subject::Mount(Arc::downgrade(&mount_root(dentry))),
+        FILESYSTEM => Subject::Filesystem(inode.inode_inner().super_block.clone().ok_or(SysError::ENODEV)?),
         _ => Subject::Inode(Arc::downgrade(&inode)),
     };
     group.mark(cmd, kind, flags, mask, Some(subject))
 }
 
 pub fn emit(file: &Arc<dyn File>, event: u64) {
-    let mut groups = GROUPS.lock();
-    groups.retain(|group| group.strong_count() != 0);
-    if groups.is_empty() || file.downcast_ref::<EventFile>().is_some() {
+    if file.downcast_ref::<EventFile>().is_some() {
+        return;
+    }
+    if GROUPS.lock().is_empty() {
         return;
     }
     let Some(dentry) = file.dentry() else { return; };
-    let Some(inode) = dentry.inode() else { return; };
-    let subject = Arc::downgrade(&inode);
-    let parent = dentry.parent().and_then(|p| p.inode()).map(|p| Arc::downgrade(&p));
-    let sb = inode.inode_inner().super_block.as_ref();
-    let is_dir = inode.inode_type().is_dir();
+    let Ok(inode) = file.inode() else { return; };
+    entry(&dentry, &inode, event);
+}
+
+pub fn entry(dentry: &Arc<dyn Dentry>, inode: &Arc<dyn Inode>, mask: u64) {
+    let mut groups = GROUPS.lock();
+    groups.retain(|group| group.strong_count() != 0);
+    if groups.is_empty() {
+        return;
+    }
     let Some(task) = current_task() else { return; };
+    let (name, directory) = dentry.location();
+    let location = directory.as_ref().map(|directory| Location { name: &name, directory });
+    let event = Notification { object: dentry, inode, location, destination: None, mask, pid: task.pid() as i32 };
     for group in groups.iter().filter_map(Weak::upgrade) {
-        group.emit(&subject, parent.as_ref(), sb, event, is_dir, &dentry, task.pid() as i32);
+        group.emit(&event);
+    }
+}
+
+pub fn moved(
+    object: &Arc<dyn Dentry>,
+    inode: &Arc<dyn Inode>,
+    source: &(String, Arc<dyn Dentry>),
+    destination: &(String, Arc<dyn Dentry>),
+) {
+    let mut groups = GROUPS.lock();
+    groups.retain(|group| group.strong_count() != 0);
+    if groups.is_empty() {
+        return;
+    }
+    let Some(task) = current_task() else { return; };
+    let old = || Location { directory: &source.1, name: &source.0 };
+    let new = || Location { directory: &destination.1, name: &destination.0 };
+    let pid = task.pid() as i32;
+    for group in groups.iter().filter_map(Weak::upgrade) {
+        for (mask, location, destination) in [
+            (RENAME, Some(old()), Some(new())),
+            (MOVED_FROM, Some(old()), None),
+            (MOVED_TO, Some(new()), None),
+            (MOVE_SELF, None, None),
+        ] {
+            group.emit(&Notification { object, inode, location, destination, mask, pid });
+        }
+    }
+}
+
+pub fn write_fdinfo(file: &Arc<dyn File>, output: &mut String) {
+    let Some(group) = file.downcast_ref::<Group>() else { return; };
+    let state = group.state.lock();
+    let _ = writeln!(output, "fanotify flags:{:x} event-flags:{:x}", group.flags.bits(), group.event_flags.bits());
+    for mark in &state.marks {
+        let flags = if mark.persistent_ignore { IGNORED_SURV_MODIFY } else { 0 }
+            | if mark.ignore_with_event_flags { IGNORE } else { 0 };
+        let mask = mark.mask;
+        let ignore = mark.ignore;
+        match &mark.subject {
+            Subject::Inode(inode) => {
+                let Some(inode) = inode.upgrade() else { continue; };
+                let inner = inode.inode_inner();
+                let device = inner.super_block.as_ref().and_then(Weak::upgrade)
+                    .map_or(0, |sb| sb.inner().filesystem_id()[0]);
+                let _ = writeln!(output, "fanotify ino:{:x} sdev:{device:x} mflags: {flags:x} mask:{mask:x} ignored_mask:{ignore:x}", inner.ino);
+            }
+            Subject::Mount(root) => {
+                let id = root.upgrade().and_then(|entry| entry.inode())
+                    .and_then(|inode| inode.inode_inner().super_block.as_ref()?.upgrade())
+                    .map(|sb| sb.inner().filesystem_id()[0]);
+                if let Some(id) = id {
+                    let _ = writeln!(output, "fanotify mnt_id:{id:x} mflags: {flags:x} mask:{mask:x} ignored_mask:{ignore:x}");
+                }
+            }
+            Subject::Filesystem(fs) => {
+                if let Some(sb) = fs.upgrade() {
+                    let id = sb.inner().filesystem_id()[0];
+                    let _ = writeln!(output, "fanotify sdev:{id:x} mflags: {flags:x} mask:{mask:x} ignored_mask:{ignore:x}");
+                }
+            }
+        }
     }
 }

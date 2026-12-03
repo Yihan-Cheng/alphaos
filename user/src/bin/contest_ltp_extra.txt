@@ -211,6 +211,7 @@ clock_settime02
 copy_file_range03
 fanotify04
 fanotify08
+fanotify09
 fanotify20
 fcntl02_64
 fcntl03_64
@@ -305,6 +306,16 @@ in6_01
 rtc02
 copy_file_range01
 fanotify01
+fanotify04
+fanotify08
+fanotify09
+fanotify12
+fanotify13
+fanotify15
+fanotify16
+mount05
+mount06
+mknod09
 fanotify14
 fremovexattr02
 link08
@@ -312,4 +323,5 @@ mkdirat02
 mount03
 statvfs01
 memfd_create01
+pkey01
 memfd_create02

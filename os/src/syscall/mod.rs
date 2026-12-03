@@ -336,7 +336,7 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_IOCTL => sys_ioctl(args[0], args[1], args[2]),
         SYSCALL_IOPRIO_SET => sys_temp(syscall_id),
         SYSCALL_IOPRIO_GET => sys_temp(syscall_id),
-        SYSCALL_MKNODAT => sys_temp(syscall_id),
+        SYSCALL_MKNODAT => sys_mknodat(args[0] as isize, args[1] as *const u8, args[2] as u32),
         SYSCALL_FLOCK => sys_temp(syscall_id),
         SYSCALL_OPENAT => sys_openat(args[0] as isize , args[1] as *const u8, args[2] as i32, args[3] as u32),
         SYSCALL_MKDIR => sys_mkdirat(args[0] as isize, args[1] as *const u8, args[2] as usize),

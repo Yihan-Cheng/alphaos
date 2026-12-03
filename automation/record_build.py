@@ -15,7 +15,7 @@ target, name, machine = {'riscv64': ('riscv64gc-unknown-none-elf', 'kernel-rv', 
 elf = root / f'target/baseline/{target}/release/alphaos-kernel'
 header = elf.read_bytes()[:64]
 assert header[:6] == b'\x7fELF\x02\x01' and struct.unpack_from('<H', header, 18)[0] == machine
-expected_entry = {'riscv64': 0x80200000, 'loongarch64': 0x9000000090000000}[arch]
+expected_entry = {'riscv64': 0x80200000, 'loongarch64': 0x9000000080200000}[arch]
 assert (root / name).read_bytes()[:64] == header, 'published kernel is not the linked ELF'
 assert struct.unpack_from('<Q', header, 24)[0] == expected_entry, 'ELF entry differs from the QEMU boot contract'
 paths = [root / n for n in ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', 'config/native-toolchains.lock.json']]

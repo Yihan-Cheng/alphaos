@@ -94,9 +94,38 @@ impl TmpInode {
         Ok(())
     }
 
+    pub fn seek_extent(&self, offset: usize, seek_data: bool) -> Result<usize, SysError> {
+        if self.inode_type() != InodeMode::FILE {
+            return Err(SysError::EINVAL);
+        }
+        let pages = self.cache.get_pages().rlock();
+        let size = self.inner.size();
+        if offset >= size {
+            return Err(SysError::ENXIO);
+        }
+
+        let page_start = offset / PAGE_SIZE * PAGE_SIZE;
+        if seek_data {
+            return pages.range(page_start..size).next()
+                .map(|(&page, _)| page.max(offset)).ok_or(SysError::ENXIO);
+        }
+        let mut next = page_start;
+        for (&page, _) in pages.range(page_start..size) {
+            if page != next {
+                break;
+            }
+            next += PAGE_SIZE;
+        }
+        Ok(next.max(offset).min(size))
+    }
+
     pub fn allocate_range(&self, mode: u32, offset: usize, len: usize) -> Result<(), SysError> {
         const KEEP_SIZE: u32 = 1;
         const PUNCH_HOLE: u32 = 2;
+        const ZERO_RANGE: u32 = 0x10;
+        if self.inode_type() != InodeMode::FILE {
+            return Err(SysError::ENODEV);
+        }
         self.check_write_mount()?;
         let end = offset.checked_add(len).ok_or(SysError::EFBIG)?;
         let state = self.memfd.as_ref().map(|memfd| memfd.lock());
@@ -107,12 +136,26 @@ impl TmpInode {
                 return Err(SysError::EPERM);
             }
             self.punch_hole(offset, end.min(size));
-        } else if mode & !KEEP_SIZE == 0 {
-            if end > size && seals & SEAL_GROW != 0 {
+        } else if mode & !(KEEP_SIZE | ZERO_RANGE) == 0 {
+            let zero = mode & ZERO_RANGE != 0;
+            if (end > size && seals & SEAL_GROW != 0)
+                || (zero && seals & (SEAL_WRITE | SEAL_FUTURE_WRITE) != 0)
+            {
                 return Err(SysError::EPERM);
             }
             self.preallocate_pages(offset, end)?;
-            if mode == 0 && end > size {
+            if zero {
+                static ZEROES: [u8; PAGE_SIZE] = [0; PAGE_SIZE];
+                let pages = self.cache.get_pages().rlock();
+                let start = offset / PAGE_SIZE * PAGE_SIZE;
+                for (&page_start, page) in pages.range(start..end) {
+                    let first = offset.saturating_sub(page_start);
+                    let last = PAGE_SIZE.min(end - page_start);
+                    page.write_at(first, &ZEROES[..last - first]);
+                    page.set_dirty();
+                }
+            }
+            if mode & KEEP_SIZE == 0 && end > size {
                 self.cache.update_end(end);
                 self.inner.set_size(end);
             }
@@ -347,7 +390,7 @@ impl Inode for TmpInode {
             st_size: size as _,
             _pad1: 0,
             st_blksize: BLOCK_SIZE as _,
-            st_blocks: (size / BLOCK_SIZE) as _,
+            st_blocks: (self.cache.get_pages().rlock().len() * (PAGE_SIZE / 512)) as _,
             st_atime_sec: inner.atime().tv_sec as _,
             st_atime_nsec: inner.atime().tv_nsec as _,
             st_mtime_sec: inner.mtime().tv_sec as _,
@@ -381,7 +424,7 @@ impl Inode for TmpInode {
             stx_mode: inner.mode().bits() as _,
             stx_ino: inner.ino as u64,
             stx_size: size as _,
-            stx_blocks: (size / BLOCK_SIZE) as _,
+            stx_blocks: (self.cache.get_pages().rlock().len() * (PAGE_SIZE / 512)) as _,
             stx_attributes_mask: 0,
             stx_atime: StatxTimestamp {
                 tv_sec: inner.atime().tv_sec as _,
