@@ -448,7 +448,7 @@ int ext4_umount(const char *mount_point)
 	struct ext4_mountpoint *mp = 0;
 
 	for (i = 0; i < CONFIG_EXT4_MOUNTPOINTS_COUNT; ++i) {
-		if (!strcmp(s_mp[i].name, mount_point)) {
+		if (s_mp[i].mounted && !strcmp(s_mp[i].name, mount_point)) {
 			mp = &s_mp[i];
 			break;
 		}
@@ -474,16 +474,20 @@ Finish:
 
 static struct ext4_mountpoint *ext4_get_mount(const char *path)
 {
-	for (size_t i = 0; i < CONFIG_EXT4_MOUNTPOINTS_COUNT; ++i) {
+	struct ext4_mountpoint *match = NULL;
+	size_t match_len = 0;
 
+	for (size_t i = 0; i < CONFIG_EXT4_MOUNTPOINTS_COUNT; ++i) {
 		if (!s_mp[i].mounted)
 			continue;
 
-		if (!strncmp(s_mp[i].name, path, strlen(s_mp[i].name)))
-			return &s_mp[i];
+		size_t len = strlen(s_mp[i].name);
+		if (len > match_len && !strncmp(s_mp[i].name, path, len)) {
+			match = &s_mp[i];
+			match_len = len;
+		}
 	}
-
-	return NULL;
+	return match;
 }
 
 __unused

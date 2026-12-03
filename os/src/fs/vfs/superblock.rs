@@ -1,6 +1,6 @@
 //! vfs super block
 //! 
-use core::mem::MaybeUninit;
+use core::{mem::MaybeUninit, sync::atomic::{AtomicU32, AtomicUsize, Ordering}};
 
 use alloc::sync::{Arc, Weak};
 use spin::Once;
@@ -8,7 +8,7 @@ use spin::Once;
 use crate::devices::BlockDevice;
 use crate::fs::vfs::Inode;
 
-use super::fstype::FSType;
+use super::fstype::{FSType, MountFlags};
 use super::Dentry;
 
 /// the base of super block of all file system
@@ -19,16 +19,60 @@ pub struct SuperBlockInner {
     pub fs_type: Weak<dyn FSType>,
     /// the root dentry to the mount point
     pub root: Once<Arc<dyn Dentry>>,
+    mount_flags: AtomicU32,
+    id: u32,
+    pub page_quota: Option<PageQuota>,
 }
 
 impl SuperBlockInner {
     /// create a super block inner with device
     pub fn new(device: Option<Arc<dyn BlockDevice>>, fs_type: Arc<dyn FSType>) -> Self {
+        static NEXT_FS_ID: AtomicU32 = AtomicU32::new(1);
         Self {
+            id: NEXT_FS_ID.fetch_add(1, Ordering::Relaxed),
             device,
             fs_type: Arc::downgrade(&fs_type),
             root: Once::new(),
+            mount_flags: AtomicU32::new(0),
+            page_quota: None,
         }
+    }
+
+    pub fn filesystem_id(&self) -> [i32; 2] {
+        [self.id as i32, 0]
+    }
+
+    pub fn mount_flags(&self) -> MountFlags {
+        MountFlags::from_bits_truncate(self.mount_flags.load(Ordering::Acquire))
+    }
+
+    pub fn set_mount_flags(&self, flags: MountFlags) {
+        self.mount_flags.store(flags.bits(), Ordering::Release);
+    }
+}
+
+pub struct PageQuota {
+    limit: usize,
+    used: AtomicUsize,
+}
+
+impl PageQuota {
+    pub fn new(limit: usize) -> Self {
+        Self { limit, used: AtomicUsize::new(0) }
+    }
+
+    pub fn reserve(&self, pages: usize) -> bool {
+        self.used.fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            (pages <= self.limit - used).then(|| used + pages)
+        }).is_ok()
+    }
+
+    pub fn release(&self, pages: usize) {
+        self.used.fetch_sub(pages, Ordering::AcqRel);
+    }
+
+    pub fn counts(&self) -> (usize, usize) {
+        (self.limit, self.limit - self.used.load(Ordering::Acquire))
     }
 }
 

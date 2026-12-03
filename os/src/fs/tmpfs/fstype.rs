@@ -1,6 +1,6 @@
 use alloc::sync::Arc;
 
-use crate::{devices::BlockDevice, fs::{vfs::{fstype::{FSType, FSTypeInner, MountFlags}, inode::InodeMode, Dentry, DentryState, DCACHE}, SuperBlock, SuperBlockInner}};
+use crate::{devices::BlockDevice, fs::{vfs::{fstype::{FSType, FSTypeInner, MountFlags}, inode::InodeMode, Dentry, DCACHE}, SuperBlock, SuperBlockInner}};
 
 use super::{dentry::TmpDentry, inode::TmpInode, superblock::TmpSuperBlock};
 
@@ -15,6 +15,25 @@ impl TmpFSType {
             inner: FSTypeInner::new("tmpfs"),
         })
     }
+
+    pub fn create_mount(
+        fs_type: Arc<dyn FSType>,
+        name: &str,
+        parent: Option<Arc<dyn Dentry>>,
+        mode: InodeMode,
+        flags: MountFlags,
+        max_pages: Option<usize>,
+        dev: Option<Arc<dyn BlockDevice>>,
+    ) -> Arc<dyn SuperBlock> {
+        let mut inner = SuperBlockInner::new(dev, fs_type);
+        inner.set_mount_flags(flags);
+        inner.page_quota = max_pages.map(crate::fs::vfs::superblock::PageQuota::new);
+        let sb = TmpSuperBlock::new(inner);
+        let root = TmpDentry::new(name, parent);
+        root.set_inode(TmpInode::new(Arc::downgrade(&sb), InodeMode::DIR | mode));
+        sb.set_root_dentry(root);
+        sb
+    }
 }
 
 impl FSType for TmpFSType {
@@ -22,17 +41,14 @@ impl FSType for TmpFSType {
         &self.inner
     }
 
-    fn mount(&'static self, name: &str, parent: Option<Arc<dyn Dentry>>, _flags: MountFlags, dev: Option<Arc<dyn BlockDevice>>) -> Option<Arc<dyn Dentry>> {
+    fn mount(&'static self, name: &str, parent: Option<Arc<dyn Dentry>>, flags: MountFlags, dev: Option<Arc<dyn BlockDevice>>) -> Option<Arc<dyn Dentry>> {
         let fs_type = unsafe {
             let ptr: *const dyn FSType = self;
             Arc::from_raw(ptr)
         };
-        let sb = TmpSuperBlock::new(SuperBlockInner::new(dev, fs_type.clone()));
-        let root_inode = TmpInode::new(Arc::downgrade(&sb), InodeMode::DIR);
-        let root_dentry = TmpDentry::new(name, parent.clone());
-        root_dentry.set_inode(root_inode);
-        root_dentry.set_state(DentryState::USED);
-        sb.set_root_dentry(root_dentry.clone());
+        let sb = Self::create_mount(fs_type.clone(), name, parent, InodeMode::empty(), flags, None, dev);
+        core::mem::forget(fs_type);
+        let root_dentry = sb.root();
         DCACHE.lock().insert(root_dentry.path(), root_dentry.clone());
         self.add_sb(&root_dentry.path(), sb);
         Some(root_dentry)

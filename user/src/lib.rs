@@ -92,8 +92,9 @@ bitflags! {
         const RDONLY = 0;
         const WRONLY = 1 << 0;
         const RDWR = 1 << 1;
-        const CREATE = 1 << 9;
-        const TRUNC = 1 << 10;
+        const CREATE = 0x40;
+        const EXCL = 0x80;
+        const TRUNC = 0x200;
     }
     pub struct CloneFlags: u64 {
         /// Set if VM shared between processes.
@@ -155,8 +156,13 @@ pub fn chdir(path: &str) -> isize {
 
 pub const AT_FDCWD: isize = -100;
 pub fn open(path: &str, flags: OpenFlags) -> isize {
-    sys_openat(AT_FDCWD, path, flags.bits)
+    open_with_mode(path, flags, 0)
 }
+
+pub fn open_with_mode(path: &str, flags: OpenFlags, mode: u32) -> isize {
+    sys_openat(AT_FDCWD, path, flags.bits, mode)
+}
+
 pub fn close(fd: usize) -> isize {
     sys_close(fd)
 }

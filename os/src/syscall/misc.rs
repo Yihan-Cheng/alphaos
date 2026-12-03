@@ -8,10 +8,8 @@ use hal::instruction::{Instruction, InstructionHal};
 use strum::FromRepr;
 use lazy_static::lazy_static;
 
-use crate::fs::FanotifyFlags;
 use crate::mm::{UserPtrRaw, UserSliceRaw};
 use crate::sync::mutex::SpinNoIrqLock;
-use crate::syscall::fd::tmp_fd;
 use crate::syscall::SysError;
 use crate::{fs::devfs::urandom::RNG, task::{current_task, manager::TASK_MANAGER}, timer::{get_current_time,ffi::TimeVal}};
 
@@ -171,6 +169,14 @@ impl RLimit {
     }
 }
 
+
+/// Read a resource limit through the same resource table as prlimit64.
+pub fn sys_getrlimit(resource: i32, limit: usize) -> SysResult {
+    if limit == 0 {
+        return Err(SysError::EFAULT);
+    }
+    sys_prlimit64(0, resource, 0, limit)
+}
 
 /// syscall: prlimit64
 pub fn sys_prlimit64(pid: usize, resource: i32, new_limit: usize, old_limit: usize) -> SysResult {
@@ -459,14 +465,4 @@ pub fn sys_setdomainname(buf_ptr: usize, len: usize) -> SysResult {
     let domainname = String::from_utf8(buf.to_ref().to_vec()).map_err(|_| SysError::EINVAL)?;
     UTS.lock().set_domainname(&domainname);
     Ok(0)
-}
-
-pub fn sys_fanotify_init(flags: u32, _event_flags: u32) -> SysResult {
-    let fano_flags = FanotifyFlags::from_bits_truncate(flags);
-    fano_flags.validate()?;
-    Ok(tmp_fd()? as isize)
-}
-
-pub fn sys_fanotify_mark(_fd: usize, _flags: u32, _mask: usize, _dirfd: usize, _pathname_ptr: usize) -> SysResult {
-    return Ok(0)
 }

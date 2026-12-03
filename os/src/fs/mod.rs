@@ -14,6 +14,8 @@ pub mod fs;
 // pub mod simplefs;
 pub mod procfs;
 pub mod tmpfs;
+pub mod fanotify;
+pub mod file_handle;
 
 use devfs::{fstype::DevFsType, init_devfs};
 use ext4::Ext4FSType;
@@ -58,6 +60,10 @@ fn register_all_fs() {
     let sdcardfs = DiskFSType::new(SDCARD_NAME);
     FS_MANAGER.lock().insert(sdcardfs.name().to_string(), sdcardfs);
 
+    for name in ["ext2", "ext3"] {
+        FS_MANAGER.lock().insert(name.to_string(), Ext4FSType::new(name));
+    }
+
     let devfs = DevFsType::new();
     FS_MANAGER.lock().insert(devfs.name().to_string(), devfs);
 
@@ -66,6 +72,10 @@ fn register_all_fs() {
 
     let tmpfs = TmpFSType::new();
     FS_MANAGER.lock().insert(tmpfs.name().to_string(), tmpfs);
+}
+
+pub fn clone_filesystem(name: &str) -> Option<Arc<dyn FSType>> {
+    FS_MANAGER.lock().get(name).cloned()
 }
 
 /// get the file system by name

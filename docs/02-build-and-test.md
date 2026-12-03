@@ -504,6 +504,8 @@ make submission-sync BRANCH=实际评测分支
 sudo docker run --rm --network none -v "$PWD:/work" -w /work zhouzhouyi/os-contest:20260510 python3 automation/eval_official.py --arch riscv64 --timeout 360 --container-digest zhouzhouyi/os-contest@sha256:85dec949df7cef41fd03d30c6ad69f952204540e18d2c62bced9d2e262fef12d
 ```
 
+LTP 近期候选仍使用同一入口。正常启动执行盘内官方清单中已验证的用例，按两种 libc 串行运行。独立诊断的启动脚本、原盘命令、短超时与用例明细随 `tests/results/proc-state-1796171667` 保存。独立诊断的结束状态用于定位，LTP 折算须取正常启动的两架构原判分结果。
+
 LA改为 `--arch loongarch64`。360秒是本轮有限采集窗口，未自然结束即标PARTIAL_TIMEOUT；完整采集默认3600秒。脚本核对原盘SHA和原版judge内容，使用snapshot保护盘，保存原串口、每组起止状态、逐项评分、错误与缺失项。两架构合并时先按组求原始分，再按参考runner对LTP组应用映射；逐架构数值不可直接相加当作平台总分。平台权重仍以线上报告为准。
 
 参赛init对原脚本自然串行执行，将LTP放在最后。曾试验的逐组BusyBox timeout会遗留子进程，因此已撤销，不包含在候选版；旧试验只保留诊断记录。仅将4处tmpfs/futex高频INFO改DEBUG，官方程序输出与错误日志保留。

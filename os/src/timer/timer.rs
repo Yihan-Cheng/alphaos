@@ -23,7 +23,7 @@ use crate::{
     fs::vfs::{File, FileInner},
     processor::processor::current_processor,
     signal::{
-        msg_queue::{Sigevent, SIGEV_SIGNAL},
+        msg_queue::{Sigevent, SIGEV_NONE, SIGEV_SIGNAL},
         SigInfo, SIGALRM,
     },
     sync::mutex::SpinNoIrqLock,
@@ -291,6 +291,7 @@ pub type TimerId = u32;
 
 pub struct PosixTimer {
     /// tcb in PosixTimer
+    pub id: TimerId,
     pub task: Weak<TaskControlBlock>,
     pub sigevent: Sigevent,
     pub interval: Duration,
@@ -310,7 +311,7 @@ impl TimerEvent for PosixTimer {
 
         let mut posix_timers = task.posix_timers.lock();
 
-        let timer_id = unsafe { self.sigevent.sigev_value.sival_ptr } as TimerId;
+        let timer_id = self.id;
 
         // 定时器可能已被删除
         let timer_entry = match posix_timers.get_mut(&timer_id) {
@@ -358,6 +359,7 @@ impl TimerEvent for PosixTimer {
                     };
                     task.recv_sigs_process_level(sig_info);
                 }
+                SIGEV_NONE => {}
                 _ => {
                     log::warn!(
                         "Unsupported sigev_notify value: {}",

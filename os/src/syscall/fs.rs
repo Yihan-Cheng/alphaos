@@ -1,7 +1,7 @@
 //! File and filesystem-related syscalls
 use core::{any::Any, cmp, ops::DerefMut, ptr::copy_nonoverlapping};
 
-use alloc::{string::{String, ToString}, sync::Arc, vec};
+use alloc::{collections::VecDeque, string::{String, ToString}, sync::Arc, vec, vec::Vec};
 use hal::{addr::{PhysAddrHal, PhysPageNumHal, VirtAddr, VirtAddrHal}, constant::{Constant, ConstantsHal}, instruction::{Instruction, InstructionHal}, pagetable::PageTableHal, println};
 use log::{info, warn};
 use strum::FromRepr;
@@ -14,6 +14,7 @@ use crate::utils::{
     string::*,
 };
 use super::{SysResult,SysError};
+use crate::fs::{ext4::Ext4Inode, fanotify, tmpfs::inode::TmpInode, vfs::Inode};
 use crate::processor::processor::{current_processor,current_task,current_user_token};
 
 /// syscall: write
@@ -30,6 +31,7 @@ pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
             .ok_or(SysError::EFAULT)?;
     let buf = user_buf.to_ref();
     let ret = file.write(buf).await?;
+    if ret != 0 { fanotify::emit(&file, fanotify::MODIFY); }
 
     // let start = buf & !(Constant::PAGE_SIZE - 1);
     // let end = buf + len;
@@ -78,6 +80,7 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
     match result {
         SelectOutput::Output1(read_ret) => {
            let read_size = read_ret?;
+           if read_size != 0 { fanotify::emit(&file, fanotify::ACCESS); }
            return Ok(read_size as isize)
         }
         SelectOutput::Output2(_) => {
@@ -112,7 +115,15 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
 pub fn sys_close(fd: usize) -> SysResult {
     log::debug!("[sys_close]: close on fd: {}", fd);
     let task = current_task().unwrap();
-    task.with_mut_fd_table(|table| table.remove(fd))?;
+    let file = task.with_mut_fd_table(|table| {
+        let file = table.get_file(fd)?;
+        table.remove(fd)?;
+        Ok::<_, SysError>(file)
+    })?;
+    if Arc::strong_count(&file) == 1 {
+        let event = if file.writable() { fanotify::CLOSE_WRITE } else { fanotify::CLOSE_NOWRITE };
+        fanotify::emit(&file, event);
+    }
     Ok(0)
 }
 
@@ -125,7 +136,7 @@ pub fn sys_lseek(fd: usize, offset: isize, whence: usize) -> SysResult {
         SeekCur = 1,
         SeekEnd = 2,
         SeekData = 3,
-        SeekHold = 4,
+        SeekHole = 4,
     }
     let task = current_task().unwrap().clone();
     let file = task.with_fd_table(|t| t.get_file(fd))?;
@@ -139,8 +150,15 @@ pub fn sys_lseek(fd: usize, offset: isize, whence: usize) -> SysResult {
         }
         Whence::SeekCur => file.seek(SeekFrom::Current(offset as i64))?,
         Whence::SeekEnd => file.seek(SeekFrom::End(offset as i64))?,
-        _ => {
-            return Err(SysError::EINVAL)
+        Whence::SeekData | Whence::SeekHole => {
+            if offset < 0 {
+                return Err(SysError::ENXIO);
+            }
+            let inode = file.inode()?;
+            let tmpfs = inode.downcast_ref::<TmpInode>().ok_or(SysError::EINVAL)?;
+            let next = tmpfs.seek_extent(offset as usize, matches!(whence, Whence::SeekData))?;
+            file.set_pos(next);
+            next
         }
     };
     log::debug!("[sys_lseek]: ret: {}, file: {}", ret, fd);
@@ -202,6 +220,46 @@ pub fn sys_dup3(old_fd: usize, new_fd: usize, flags: u32) -> SysResult {
     Ok(new_fd as isize)
 }
 
+/// Create an unnamed tmpfs inode whose lifetime follows its open descriptors and VMAs.
+pub fn sys_memfd_create(name: *const u8, flags: u32) -> SysResult {
+    const CLOEXEC: u32 = 1;
+    const ALLOW_SEALING: u32 = 2;
+    const HUGETLB: u32 = 4;
+    if flags & HUGETLB != 0 {
+        return Err(SysError::EOPNOTSUPP);
+    }
+    if flags & !(CLOEXEC | ALLOW_SEALING) != 0 {
+        return Err(SysError::EINVAL);
+    }
+    let task = current_task().unwrap();
+    if name.is_null() {
+        return Err(SysError::EFAULT);
+    }
+    let mut vm = task.get_vm_space().lock();
+    let raw_name = UserPtrRaw::new(name).cstr_slice_with_limit(&mut vm, 250)
+        .map_err(|err| if err == SysError::ENAMETOOLONG { SysError::EINVAL } else { err })?;
+    let visible_name = alloc::format!("/memfd:{} (deleted)", String::from_utf8_lossy(raw_name.to_ref()));
+    drop(raw_name);
+    drop(vm);
+    let fs = crate::fs::clone_filesystem("tmpfs").ok_or(SysError::ENODEV)?;
+    let sb = fs.get_sb("/tmp").ok_or(SysError::ENODEV)?;
+    let inode = TmpInode::new_memfd(Arc::downgrade(&sb), flags & ALLOW_SEALING != 0);
+    inode.inode_inner().set_uid(task.euid() as u32);
+    inode.inode_inner().set_gid(task.egid() as u32);
+    inode.inode_inner().set_nlink(0);
+    let dentry = crate::fs::tmpfs::dentry::TmpDentry::new(&visible_name, None);
+    dentry.set_inode(inode);
+    let file = dentry.open(OpenFlags::O_RDWR).ok_or(SysError::EIO)?;
+    file.set_flags(OpenFlags::O_RDWR);
+    let fd_flags = if flags & CLOEXEC != 0 { FdFlags::CLOEXEC } else { FdFlags::empty() };
+    let fd = task.with_mut_fd_table(|table| {
+        let fd = table.alloc_fd()?;
+        table.put_file(fd, FdInfo { file, flags: fd_flags })?;
+        Ok::<usize, SysError>(fd)
+    })?;
+    Ok(fd as isize)
+}
+
 /// syscall: openat
 /// If the pathname given in pathname is relative, 
 /// then it is interpreted relative to the directory referred to by the file descriptor dirfd 
@@ -210,7 +268,7 @@ pub fn sys_dup3(old_fd: usize, new_fd: usize, flags: u32) -> SysResult {
 /// If pathname is relative and dirfd is the special value AT_FDCWD, 
 /// then pathname is interpreted relative to the current working directory of the calling process (like open(2)).
 /// If pathname is absolute, then dirfd is ignored.
-pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, _mode: u32) -> SysResult {
+pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> SysResult {
     let open_flags = OpenFlags::from_bits_truncate(flags as i32);
     let at_flags = AtFlags::from_bits_truncate(flags as i32);
     let task = current_task().unwrap().clone();
@@ -231,10 +289,7 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, _mode: u32) -> 
             if path_name != dentry_name {
                 return Err(SysError::ENOENT);
             }
-            let parent = dentry.parent().ok_or(SysError::ENOENT)?;
-            let new_inode = parent.inode().ok_or(SysError::ENOENT)?.create(&path_name, InodeMode::FILE)?;
-            dentry.set_inode(new_inode);
-            parent.add_child(dentry.clone());
+            create_entry(&task, &dentry, &path_name, mode, InodeMode::FILE)?;
         }
     }
     if dentry.state() == DentryState::NEGATIVE {
@@ -242,17 +297,23 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, _mode: u32) -> 
         return Err(SysError::ENOENT);
     }
     let inode = dentry.inode().ok_or(SysError::ENOENT)?;
+    if open_flags.writable() || (open_flags.contains(OpenFlags::O_TRUNC) || open_flags.contains(OpenFlags::O_TMPFILE)) {
+        inode.check_write_mount()?;
+    }
     if open_flags.contains(OpenFlags::O_DIRECTORY) && inode.inode_type() != InodeMode::DIR {
         return Err(SysError::ENOTDIR);
     }
     if open_flags.contains(OpenFlags::O_TRUNC) && inode.inode_type() == InodeMode::FILE {
-        let _ = inode.truncate(0);
+        inode.truncate(0)?;
     }
     let file = dentry.open(open_flags).ok_or(SysError::ENOENT)?;
     file.set_flags(open_flags);
     let fd = task.with_mut_fd_table(|table| table.alloc_fd())?;
-    let fd_info = FdInfo { file, flags: open_flags.into() };
+    let fd_info = FdInfo { file: file.clone(), flags: open_flags.into() };
     task.with_mut_fd_table(|t|t.put_file(fd, fd_info))?;
+    if !open_flags.contains(OpenFlags::O_PATH) {
+        fanotify::emit(&file, fanotify::OPEN);
+    }
     log::debug!("return fd {fd}");
     return Ok(fd as isize)
 }
@@ -271,19 +332,51 @@ pub fn sys_mkdirat(dirfd: isize, pathname: *const u8, mode: usize) -> SysResult 
             UserPtrRaw::new(pathname), 
             &mut task.get_vm_space().lock()
     )?;
-    let _mode = InodeMode::from_bits_truncate(mode as u32);
-    let task = current_task().unwrap().clone();
-    let dentry = at_helper(task, dirfd, pathname, AtFlags::empty())?;
+    let dentry = at_helper(task.clone(), dirfd, pathname, AtFlags::AT_SYMLINK_NOFOLLOW)?;
     if dentry.state() != DentryState::NEGATIVE {
         return Err(SysError::EEXIST);
     }
-    let parent = dentry.parent().ok_or(SysError::ENOENT)?;
     let name = abs_path_to_name(&path).ok_or(SysError::EINVAL)?;
-    let new_inode = parent.inode().ok_or(SysError::ENOENT)?.create(&name, InodeMode::DIR)?;
-    // new_inode.inode_inner().set_mode(mode);
-    dentry.set_inode(new_inode);
-    dentry.set_state(DentryState::USED);
-    parent.add_child(dentry);
+    create_entry(&task, &dentry, &name, mode as u32, InodeMode::DIR)
+}
+
+pub fn sys_mknodat(dirfd: isize, pathname: *const u8, mode: u32) -> SysResult {
+    let task = current_task().unwrap();
+    let kind = InodeMode::from_bits_truncate(mode) & InodeMode::TYPE_MASK;
+    let kind = if kind.is_empty() { InodeMode::FILE } else { kind };
+    if !matches!(kind, InodeMode::FILE | InodeMode::FIFO | InodeMode::SOCKET) {
+        return Err(if matches!(kind, InodeMode::BLOCK | InodeMode::CHAR) { SysError::EPERM } else { SysError::EINVAL });
+    }
+    // Creating a special inode requires a backend that implements its data path.
+    if kind != InodeMode::FILE {
+        return Err(SysError::EOPNOTSUPP);
+    }
+    let _topology = MOUNT_TOPOLOGY.lock();
+    let path = user_path_to_string(UserPtrRaw::new(pathname), &mut task.get_vm_space().lock())?;
+    let dentry = at_helper(task.clone(), dirfd, pathname, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+    if !dentry.is_negative() {
+        return Err(SysError::EEXIST);
+    }
+    let name = abs_path_to_name(&path).ok_or(SysError::EINVAL)?;
+    create_entry(&task, &dentry, &name, mode, kind)
+}
+
+fn create_entry(
+    task: &TaskControlBlock, dentry: &Arc<dyn Dentry>, name: &str, mode: u32, kind: InodeMode,
+) -> SysResult {
+    if dentry.name() != name {
+        return Err(SysError::ENOENT);
+    }
+    let parent = dentry.parent().ok_or(SysError::ENOENT)?;
+    let parent_inode = parent.inode().ok_or(SysError::ENOENT)?;
+    let (mode, gid) = creation_attrs(task, mode, kind, parent_inode.as_ref());
+    let inode = parent_inode.create(name, mode)?;
+    inode.inode_inner().set_mode(mode);
+    inode.inode_inner().set_uid(task.euid() as u32);
+    inode.inode_inner().set_gid(gid);
+    dentry.set_inode(inode.clone());
+    parent.add_child(dentry.clone());
+    fanotify::entry(dentry, &inode, fanotify::CREATE);
     Ok(0)
 }
 
@@ -297,7 +390,6 @@ pub fn sys_fstatat(dirfd: isize, pathname: *const u8, stat_buf: usize, flags: i3
     log::debug!("fstatat dirfd {}, path {}, at_flags {:?}, oflags {:?}", dirfd, dentry.path(), at_flags, o_flags);
     let inode = dentry.inode().ok_or(SysError::ENOENT)?;
     // debug_assert!(dentry.is_negative() == false);
-    inode.clone().access()?;
     let stat = inode.getattr();
     // log::info!("[sys_fstatat]: {} size {}", dentry.path(), stat.st_size);
     let stat_ptr = UserPtrRaw::new(stat_buf as *const Kstat)
@@ -317,24 +409,15 @@ pub fn sys_chdir(path: *const u8) -> SysResult {
             UserPtrRaw::new(path), 
             &mut task.get_vm_space().lock()
         )?;
-    log::debug!("try to switch to path {}", path);
-    let old_dentry = task.cwd();
-    let new_dentry = if path.starts_with("/") {
-        global_find_dentry(&path)?
-    } else {
-        old_dentry.find(&path)?.ok_or(SysError::ENOENT)?
-    };
-    if new_dentry.is_negative() {
-        log::warn!("[sys_chdir]: dentry not found");
-        return Err(SysError::ENOENT);
-    } else if !new_dentry.inode().unwrap().inode_type().contains(InodeMode::DIR) {
-        log::warn!("[sys_chdir]: path is not dir");
+    let identity = (task.euid(), task.egid());
+    let new_dentry = resolve_search_path(&task, AtFlags::AT_FDCWD.bits() as isize, &path, false, identity)?;
+    let inode = new_dentry.inode().ok_or(SysError::ENOENT)?;
+    if inode.inode_type() != InodeMode::DIR {
         return Err(SysError::ENOTDIR);
-    } else {
-        let task = current_task().unwrap().clone();
-        task.set_cwd(new_dentry);
-        return Ok(0);
     }
+    check_mode(inode.as_ref(), identity, X_OK)?;
+    task.set_cwd(new_dentry);
+    Ok(0)
 }
 
 /// The fchdir() function shall be equivalent to chdir() except that
@@ -397,67 +480,82 @@ pub fn sys_fstat(fd: usize, stat_buf: usize) -> SysResult {
     Ok(0)
 }
 
-/// syscall statfs
-/// TODO
+/// Return the filesystem for a resolved path, including paths relative to cwd.
 pub fn sys_statfs(path: usize, buf_ptr: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
-    let path = user_path_to_string(
-        UserPtrRaw::new(path as *const u8),
-        &mut task.get_vm_space().lock()
-    )?;
-    let dentry = global_find_dentry(&path)?;
-    if dentry.path() != path {
-        return Err(SysError::ENOTDIR)
-    }
+    let task = current_task().unwrap();
+    let dentry = at_helper(task.clone(), AtFlags::AT_FDCWD.bits() as isize, path as *const u8, AtFlags::empty())?;
     if dentry.is_negative() {
-        return Err(SysError::ENOENT)
+        return Err(SysError::ENOENT);
     }
-    let buf_ptr = UserPtrRaw::new(buf_ptr as *mut StatFs)
-        .ensure_write(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?;
-    let info = StatFs {
-        f_type: 0x2011BAB0 as i64,
-        f_bsize: BLOCK_SIZE as i64,
-        f_blocks: 1 << 27,
-        f_bfree: 1 << 26,
-        f_bavail: 1 << 20,
+    write_statfs(&task, dentry.inode().ok_or(SysError::ENOENT)?, buf_ptr)
+}
+
+pub fn sys_fstatfs(fd: usize, buf_ptr: usize) -> SysResult {
+    let task = current_task().unwrap();
+    let file = task.with_fd_table(|table| table.get_file(fd))?;
+    write_statfs(&task, file.inode()?, buf_ptr)
+}
+
+fn write_statfs(task: &TaskControlBlock, inode: Arc<dyn crate::fs::vfs::Inode>, buf: usize) -> SysResult {
+    let sb = inode.inode_inner().super_block.as_ref()
+        .and_then(|sb| sb.upgrade()).ok_or(SysError::ENODEV)?;
+    let fs = sb.inner().fs_type.upgrade().ok_or(SysError::ENODEV)?;
+    let magic = match fs.name() {
+        "tmpfs" => 0x0102_1994,
+        "ext2" | "ext3" | "ext4" | "sdcard" => 0xef53,
+        "proc" | "procfs" => 0x9fa0,
+        "devfs" => 0x0102_1994,
+        "fat32" => 0x4d44,
+        _ => return Err(SysError::ENODEV),
+    };
+    let buf = UserPtrRaw::new(buf as *mut StatFs)
+        .ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+    let (blocks, free) = sb.inner().page_quota.as_ref()
+        .map(|quota| quota.counts()).unwrap_or((1 << 27, 1 << 26));
+    buf.write(StatFs {
+        f_type: magic,
+        f_bsize: PAGE_SIZE as i64,
+        f_blocks: blocks as _,
+        f_bfree: free as _,
+        f_bavail: free as _,
         f_files: 1 << 10,
         f_ffree: 1 << 9,
-        f_fsid: [0; 2],
-        f_namelen: 1 << 8,
-        f_frsize: 1 << 9,
-        f_flags: 1 << 1 as i64,
+        f_fsid: sb.inner().filesystem_id(),
+        f_namelen: 255,
+        f_frsize: PAGE_SIZE as isize,
+        f_flags: (sb.inner().mount_flags() & MountFlags::MS_RDONLY).bits() as _,
         f_spare: [0; 4],
-    };
-    buf_ptr.write(info);
+    });
     Ok(0)
 }
 
 /// syscall statx
 pub fn sys_statx(dirfd: isize, pathname: *const u8, flags: i32, mask: u32, statx_buf: VirtAddr) -> SysResult {
-    let _sum_guard = SumGuard::new();
-    let open_flags = OpenFlags::from_bits(flags).ok_or(SysError::EINVAL)?;
+    const STATX_RESERVED: u32 = 0x8000_0000;
+    let supported = AtFlags::AT_SYMLINK_NOFOLLOW | AtFlags::AT_NO_AUTOMOUNT
+        | AtFlags::AT_EMPTY_PATH | AtFlags::AT_STATX_SYNC_TYPE;
     let at_flags = AtFlags::from_bits_truncate(flags);
-    let mask = XstatMask::from_bits_truncate(mask);
-    let task = current_task().unwrap().clone();
-    let path = UserPtrRaw::new(pathname)
-        .cstr_slice(&mut task.vm_space.lock())?
-        .to_str()
-        .unwrap()
-        .to_string();
-
-    log::debug!("[sys_statx]: statx dirfd: {}, path: {}, at_flags {:?}, open_flags: {:?}", dirfd, path, at_flags, open_flags);
-
-    let dentry = at_helper(task.clone(), dirfd, pathname, at_flags)?;
-    if dentry.state() == DentryState::NEGATIVE && dentry.inode().is_none() {
-        return Err(SysError::ENOENT);
+    if flags & !supported.bits() != 0 || at_flags.contains(AtFlags::AT_STATX_SYNC_TYPE)
+        || mask & STATX_RESERVED != 0
+    {
+        return Err(SysError::EINVAL);
     }
-    let inode = dentry.inode().unwrap();
-    let statx_ptr = statx_buf.0 as *mut Xstat;
-    let statx = inode.getxattr(mask);
-    unsafe {
-        statx_ptr.write(statx);
-    }
+    let task = current_task().unwrap();
+    let path = if pathname.is_null() && at_flags.contains(AtFlags::AT_EMPTY_PATH) {
+        String::new()
+    } else {
+        user_path_to_string(UserPtrRaw::new(pathname), &mut task.get_vm_space().lock())?
+    };
+    let dentry = if path.is_empty() && at_flags.contains(AtFlags::AT_EMPTY_PATH) {
+        at_helper1(task.clone(), dirfd, &path, at_flags)?
+    } else {
+        resolve_search_path(&task, dirfd, &path, at_flags.contains(AtFlags::AT_SYMLINK_NOFOLLOW),
+            (task.euid(), task.egid()))?
+    };
+    let inode = dentry.inode().ok_or(SysError::ENOENT)?;
+    let statx = inode.getxattr(XstatMask::from_bits_truncate(mask));
+    UserPtrRaw::new(statx_buf.0 as *mut Xstat)
+        .ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?.write(statx);
     Ok(0)
 }
 
@@ -486,7 +584,8 @@ pub fn sys_getdents64(fd: usize, buf: usize, len: usize) -> SysResult {
     let output = user_buf.to_mut();
     let mut written = 0;
     for (index, child) in children.iter().enumerate().skip(file.pos()) {
-        let name = child.name().as_bytes();
+        let entry_name = child.name();
+        let name = entry_name.as_bytes();
         let size = (NAME_OFFSET + name.len() + 1 + 7) & !7;
         if size > output.len() - written {
             if written == 0 {
@@ -520,6 +619,9 @@ pub fn sys_getdents64(fd: usize, buf: usize, len: usize) -> SysResult {
 /// (todo): now only remove, but not check for remaining referred.
 pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult {
     const AT_REMOVEDIR: i32 = 0x200;
+    if flags & !AT_REMOVEDIR != 0 {
+        return Err(SysError::EINVAL);
+    }
     let task = current_task().unwrap().clone();
     let path = user_path_to_string(
             UserPtrRaw::new(pathname), 
@@ -528,8 +630,12 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     if path == "." {
         return Err(SysError::EINVAL)
     }
+    let _topology = MOUNT_TOPOLOGY.lock();
     log::debug!("[sys_unlinkat]: task {} unlink {}", task.tid(), path);
     let dentry = at_helper(task.clone(), dirfd, pathname, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+    if dentry.is_mount_root() {
+        return Err(SysError::EBUSY);
+    }
     if dentry.parent().is_none() {
         warn!("cannot unlink root!");
         return Err(SysError::ENOENT);
@@ -538,13 +644,14 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
         return Err(SysError::ENOENT);
     }
     let inode = dentry.inode().unwrap();
+    inode.check_write_mount()?;
     inode.is_unlinkable()?;
     let inode_mode = inode.inode_inner().mode();
-    let is_dir = inode_mode == InodeMode::DIR;
+    let is_dir = inode_mode.get_type() == InodeMode::DIR;
     if flags == AT_REMOVEDIR && !is_dir {
         return Err(SysError::ENOTDIR);
     } else if flags != AT_REMOVEDIR && is_dir {
-        // return Err(SysError::EPERM);
+        return Err(SysError::EISDIR);
     }
 
     // further error check
@@ -552,23 +659,38 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
         if dentry.path() == task.cwd().path() {
             return Err(SysError::EINVAL)
         }
-        if !dentry.children().is_empty() {
+        if dentry.has_active_children() {
             return Err(SysError::ENOTEMPTY)
         }
     }
 
-    // should clear inode first to drop inode (flush datas to disk)
-    dentry.clear_inode();
-    inode.clean_cached();
-    drop(inode);
-    // use parent inode to remove the inode in the fs
     let name = dentry.name();
-    let parent = dentry.parent().unwrap();
-    parent.inode().unwrap().remove(&name, inode_mode)
+    let parent = dentry.parent().ok_or(SysError::ENOENT)?;
+    let directory = parent.inode().ok_or(SysError::ENOENT)?;
+    inode.clean_cached();
+    directory.remove(&name, inode_mode)
         .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
+    dentry.clear_inode();
     parent.remove_child(&name);
+    fanotify::entry(&dentry, &inode, fanotify::DELETE);
+    notify_unlink(&dentry, &inode);
+    dentry::global_uncache_dentry(&dentry);
 
     Ok(0)
+}
+
+fn notify_unlink(dentry: &Arc<dyn Dentry>, inode: &Arc<dyn Inode>) {
+    if inode.downcast_ref::<TmpInode>().is_none()
+        && !inode.downcast_ref::<Ext4Inode>().is_some_and(|ext| ext.persistent_id().is_some())
+    {
+        return;
+    }
+    let inner = inode.inode_inner();
+    let links = inner.nlink().saturating_sub(1);
+    inner.set_nlink(links);
+    if links == 0 || inode.inode_type().is_dir() {
+        fanotify::entry(dentry, inode, fanotify::DELETE_SELF);
+    }
 }
 
 /// syscall: symlinkat
@@ -584,53 +706,62 @@ pub fn sys_symlinkat(old_path_ptr: *const u8, new_dirfd: isize, new_path_ptr: *c
         return Err(SysError::ENOENT);
     }
     log::info!("[sys_symlinkat] task {}, sym-link old path {} to new path {}, fd {new_dirfd}", task.tid(), old_path, new_path);
-    let new_dentry = at_helper(task, new_dirfd, new_path_ptr, AtFlags::AT_SYMLINK_NOFOLLOW)?;
-    let new_path = new_dentry.path();
-    let parent = new_dentry.parent().unwrap().inode().unwrap();
-    // let old_path = old_dentry.path();
-    let new_inode = parent.symlink(&old_path, &new_path)?;
-    if new_dentry.inode().is_some() && !new_dentry.is_negative() {
-        return Err(SysError::EEXIST);
-    } else {
-        log::info!("create a new symlink, path {}", new_dentry.path());
-        new_dentry.set_inode(new_inode.clone());
+    let (parent_path, name) = match new_path.rsplit_once('/') {
+        Some(("", name)) => ("/", name),
+        Some(parts) => parts,
+        None => (".", new_path.as_str()),
+    };
+    if name.is_empty() || name == "." || name == ".." {
+        let existing = at_helper1(task, new_dirfd, &new_path, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+        return Err(if existing.is_negative() { SysError::ENOENT } else { SysError::EEXIST });
     }
-    // global_update_dentry(&new_path, new_inode)?;
+    let parent = at_helper1(task, new_dirfd, parent_path, AtFlags::empty())?;
+    let directory = parent.inode().ok_or(SysError::ENOENT)?;
+    if directory.inode_type() != InodeMode::DIR {
+        return Err(SysError::ENOTDIR);
+    }
+    let link = parent.clone().walk(name)?;
+    if !link.is_negative() {
+        return Err(SysError::EEXIST);
+    }
+    let inode = directory.symlink(&old_path, &link.path())?;
+    link.set_inode(inode);
+    parent.add_child(link);
     Ok(0)
 }
 
-/// Modify the permissions of a file or directory relative to a certain
-/// directory or location
+fn chmod_inode(inode: &dyn crate::fs::vfs::Inode, uid: i32, mode: u32) -> SysResult {
+    inode.check_write_mount()?;
+    let metadata = inode.inode_inner();
+    if uid != 0 && uid as u32 != metadata.uid() {
+        return Err(SysError::EPERM);
+    }
+    let permissions = InodeMode::from_bits_truncate(mode & 0o7777);
+    metadata.set_mode(inode.inode_type() | permissions);
+    Ok(0)
+}
+
+/// Modify the permissions of a file relative to a directory descriptor.
 pub fn sys_fchmodat(dirfd: isize, pathname: *const u8, mode: u32, flags: i32) -> SysResult {
     let task = current_task().unwrap().clone();
-    let mode = InodeMode::from_bits_truncate(mode);
-    let at_flags = AtFlags::from_bits_truncate(flags);
-    let path = UserPtrRaw::new(pathname)
-        .cstr_slice(&mut task.vm_space.lock())?
-        .to_str()
-        .unwrap()
-        .to_string();
-    log::info!("[sys_fchmodat] task {} change {} mode to {:?}, flags", task.tid(), path, mode);
-    let dentry = at_helper(task, dirfd, pathname, at_flags)?;
-    if dentry.is_negative() && dentry.inode().is_none() {
+    let uid = task.euid();
+    let dentry = at_helper(task, dirfd, pathname, AtFlags::from_bits_truncate(flags))?;
+    if dentry.is_negative() {
         return Err(SysError::ENOENT);
     }
-    let inode = dentry.inode().unwrap();
-    let inode_type = inode.inode_type();
-    inode.inode_inner().set_mode(mode | inode_type);
+    let inode = dentry.inode().ok_or(SysError::ENOENT)?;
+    chmod_inode(inode.as_ref(), uid, mode)?;
+    fanotify::entry(&dentry, &inode, fanotify::ATTRIB);
     Ok(0)
 }
 
-/// The fchmod() function shall be equivalent to chmod() except that
-/// the file whose permissions are changed is specified by the file
-/// descriptor fildes.
+/// Modify the permissions of an open file.
 pub fn sys_fchmod(fd: isize, mode: u32) -> SysResult {
-    let task = current_task().unwrap().clone();
-    let file = task.with_fd_table(|t| t.get_file(fd as usize))?;
-    let mode = InodeMode::from_bits_truncate(mode);
-    let inode = file.inode().unwrap();
-    let inode_type = inode.inode_type();
-    inode.inode_inner().set_mode(mode | inode_type);
+    let task = current_task().unwrap();
+    let file = task.with_fd_table(|table| table.get_file(fd as usize))?;
+    let inode = file.inode()?;
+    chmod_inode(inode.as_ref(), task.euid(), mode)?;
+    fanotify::emit(&file, fanotify::ATTRIB);
     Ok(0)
 }
 
@@ -652,6 +783,7 @@ pub fn sys_fchownat(dirfd: isize, pathname: *const u8, uid: i32, gid: i32, flags
         return Err(SysError::ENOENT);
     }
     let inode = dentry.inode().unwrap();
+    inode.check_write_mount()?;
     if gid != -1 {
         inode.inode_inner().set_gid(gid as u32);
     }
@@ -666,6 +798,7 @@ pub fn sys_fchownat(dirfd: isize, pathname: *const u8, uid: i32, gid: i32, flags
         old_mode.intersection(!(InodeMode::SET_GID | InodeMode::SET_UID))
     };
     inode.inode_inner().set_mode(new_mode | inode_type);
+    fanotify::entry(&dentry, &inode, fanotify::ATTRIB);
     Ok(0)
 }
 
@@ -673,7 +806,8 @@ pub fn sys_fchownat(dirfd: isize, pathname: *const u8, uid: i32, gid: i32, flags
 pub fn sys_fchown(fd: isize, uid: i32, gid: i32) -> SysResult {
     let task = current_task().unwrap().clone();
     let file = task.with_fd_table(|t| t.get_file(fd as usize))?;
-    let inode = file.inode().unwrap();
+    let inode = file.inode()?;
+    inode.check_write_mount()?;
     if gid != -1 {
         inode.inode_inner().set_gid(gid as u32);
     }
@@ -688,6 +822,7 @@ pub fn sys_fchown(fd: isize, uid: i32, gid: i32) -> SysResult {
         old_mode.intersection(!(InodeMode::SET_GID | InodeMode::SET_UID))
     };
     inode.inode_inner().set_mode(new_mode | inode_type);
+    fanotify::emit(&file, fanotify::ATTRIB);
     Ok(0)
 }
 
@@ -756,18 +891,27 @@ pub fn sys_utimensat(dirfd: isize, pathname: *const u8, times: usize, flags: i32
     
     let inner = inode.inode_inner();
     
-    let current_time = TimeSpec::from(get_current_time_duration());
+    let current_time = TimeSpec::from(unsafe {
+        crate::timer::clock::CLOCK_DEVIATION[crate::timer::clock::CLOCK_REALTIME]
+    } + get_current_time_duration());
     if times == 0 {
+        inode.check_write_mount()?;
         inner.set_atime(current_time);
         inner.set_ctime(current_time);
         inner.set_mtime(current_time);
     } else {
         let times_ptr =
             UserSliceRaw::new(times as *mut TimeSpec, 2)
-            .ensure_write(&mut task.get_vm_space().lock())
+            .ensure_read(&mut task.get_vm_space().lock())
             .ok_or(SysError::EFAULT)?;
-        let times = times_ptr.to_mut();
-        log::debug!("[sys_utimensat] times {:?}", times);
+        let times = times_ptr.to_ref();
+        if times.iter().any(|ts| ts.tv_nsec >= 1_000_000_000 && !matches!(ts.tv_nsec, UTIME_NOW | UTIME_OMIT)) {
+            return Err(SysError::EINVAL);
+        }
+        if times.iter().all(|ts| ts.tv_nsec == UTIME_OMIT) {
+            return Ok(0);
+        }
+        inode.check_write_mount()?;
         match times[0].tv_nsec {
             UTIME_NOW => inner.set_atime(current_time),
             UTIME_OMIT => {}
@@ -783,47 +927,233 @@ pub fn sys_utimensat(dirfd: isize, pathname: *const u8, times: usize, flags: i32
     Ok(0)
 }
 
-/// syscall: mount
-/// (todo)
+/// Serialize mount topology changes with removal and replacement of mount points.
+static MOUNT_TOPOLOGY: crate::sync::mutex::SpinNoIrqLock<()> =
+    crate::sync::mutex::SpinNoIrqLock::new(());
+
 pub fn sys_mount(
     source: *const u8,
     target: *const u8,
     fstype: *const u8,
-    _flags: u32,
-    _data: usize,
+    flags: u32,
+    data: usize,
 ) -> SysResult {
-    let task = current_task().unwrap().clone();
-    let source_path = user_path_to_string(
-        UserPtrRaw::new(source),
-        &mut task.get_vm_space().lock()
-    )?;
-    let target_path = user_path_to_string(
-        UserPtrRaw::new(target),
-        &mut task.get_vm_space().lock()
-    )?;
-    let fs_type = user_path_to_string(
-        UserPtrRaw::new(fstype),
-        &mut task.get_vm_space().lock()
-    )?;
-    log::info!("source {}, target {}, fstype {}", source_path, target_path, fs_type);
-    /*
-    let _source_path = user_path_to_string(source).unwrap();
-    let target_path = user_path_to_string(target).unwrap();
-    let flags = MountFlags::from_bits(flags).unwrap();
-    let fat32_type = get_filesystem("fat32");
-    let dev = Some(BLOCK_DEVICE.clone());
-    let parent_path = abs_path_to_parent(&target_path).unwrap();
-    let name = abs_path_to_name(&target_path).unwrap();
-    let parent = global_find_dentry(&parent_path);
-
-    fat32_type.mount(&name, Some(parent), flags, dev);
-    */
+    let task = current_task().unwrap();
+    if task.euid() != 0 {
+        return Err(SysError::EPERM);
+    }
+    let flags = MountFlags::from_bits(flags).ok_or(SysError::EINVAL)?;
+    if flags == MountFlags::MS_BIND {
+        let _topology = MOUNT_TOPOLOGY.lock();
+        let cwd = AtFlags::AT_FDCWD.bits() as isize;
+        let source = at_helper(task.clone(), cwd, source, AtFlags::empty())?;
+        let cover = at_helper(task.clone(), cwd, target, AtFlags::empty())?;
+        return crate::fs::vfs::bind::attach(source, cover);
+    }
+    if flags == MountFlags::MS_PRIVATE {
+        let _topology = MOUNT_TOPOLOGY.lock();
+        let root = at_helper(task.clone(), AtFlags::AT_FDCWD.bits() as isize, target, AtFlags::empty())?;
+        // Mounts in the single namespace are private.
+        if root.is_negative() {
+            return Err(SysError::ENOENT);
+        }
+        return if root.is_mount_root() || root.parent().is_none() { Ok(0) } else { Err(SysError::EINVAL) };
+    }
+    if flags == MountFlags::MS_MOVE {
+        let _topology = MOUNT_TOPOLOGY.lock();
+        let cwd = AtFlags::AT_FDCWD.bits() as isize;
+        let root = at_helper(task.clone(), cwd, source, AtFlags::empty())?;
+        let cover = at_helper(task.clone(), cwd, target, AtFlags::empty())?;
+        return move_mount(&root, cover);
+    }
+    let supported = MountFlags::MS_RELATIME | MountFlags::MS_SILENT
+        | MountFlags::MS_RDONLY | MountFlags::MS_REMOUNT;
+    if !(flags - supported).is_empty() {
+        return Err(SysError::EOPNOTSUPP);
+    }
+    if flags.contains(MountFlags::MS_REMOUNT) {
+        if data != 0 {
+            return Err(SysError::EOPNOTSUPP);
+        }
+        let _topology = MOUNT_TOPOLOGY.lock();
+        let root = at_helper(task.clone(), AtFlags::AT_FDCWD.bits() as isize, target, AtFlags::empty())?;
+        let covered = covered_mountpoint(&root)?;
+        let mount = covered.dentry_inner().mounted.lock();
+        let sb = mount.as_ref().ok_or(SysError::EINVAL)?;
+        if root.inode().is_some_and(|inode| inode.downcast_ref::<Ext4Inode>().is_some()) {
+            return Err(SysError::EOPNOTSUPP);
+        }
+        if flags.contains(MountFlags::MS_RDONLY) && !sb.inner().mount_flags().contains(MountFlags::MS_RDONLY) {
+            check_mount_idle(&root, sb)?;
+        }
+        sb.inner().set_mount_flags(flags - MountFlags::MS_REMOUNT);
+        return Ok(0);
+    }
+    let (kind, options) = {
+        let mut vm = task.get_vm_space().lock();
+        let kind = user_path_to_string(UserPtrRaw::new(fstype), &mut vm)?;
+        let options = if data == 0 {
+            String::new()
+        } else {
+            user_path_to_string(UserPtrRaw::new(data as *const u8), &mut vm)?
+        };
+        (kind, options)
+    };
+    if matches!(kind.as_str(), "ext2" | "ext3" | "ext4") {
+        if !options.is_empty() {
+            return Err(SysError::EOPNOTSUPP);
+        }
+        let _topology = MOUNT_TOPOLOGY.lock();
+        let cwd = AtFlags::AT_FDCWD.bits() as isize;
+        let cover = at_helper(task.clone(), cwd, target, AtFlags::empty())?;
+        check_mountpoint(&cover)?;
+        let source = at_helper(task.clone(), cwd, source, AtFlags::empty())?;
+        let device = source.inode().ok_or(SysError::ENOENT)?
+            .downcast_arc::<crate::fs::devfs::loop_dev::LoopDevInode>()
+            .map_err(|_| SysError::ENOTBLK)?;
+        let device = device.pin(flags.contains(MountFlags::MS_RDONLY))?;
+        let fs = crate::fs::clone_filesystem(&kind).ok_or(SysError::ENODEV)?;
+        let sb = crate::fs::ext4::Ext4FSType::create_mount(fs, device, &cover, flags)?;
+        crate::fs::procfs::mounts::mounted(&sb);
+        *cover.dentry_inner().mounted.lock() = Some(sb);
+        return Ok(0);
+    }
+    if kind != "tmpfs" {
+        return Err(SysError::ENODEV);
+    }
+    let mut mode = 0o1777;
+    let mut max_pages = None;
+    for option in options.split(',').filter(|option| !option.is_empty()) {
+        let (key, value) = option.split_once('=').ok_or(SysError::EINVAL)?;
+        match key {
+            "mode" => mode = u32::from_str_radix(value, 8).map_err(|_| SysError::EINVAL)? & 0o7777,
+            "size" => {
+                let (digits, multiplier) = match value.as_bytes().last() {
+                    Some(b'k' | b'K') => (&value[..value.len()-1], 1 << 10),
+                    Some(b'm' | b'M') => (&value[..value.len()-1], 1 << 20),
+                    Some(b'g' | b'G') => (&value[..value.len()-1], 1 << 30),
+                    _ => (value, 1),
+                };
+                let bytes = digits.parse::<usize>().ok()
+                    .and_then(|n| n.checked_mul(multiplier)).ok_or(SysError::EINVAL)?;
+                max_pages = (bytes != 0).then_some(bytes.div_ceil(PAGE_SIZE));
+            }
+            _ => return Err(SysError::EINVAL),
+        }
+    }
+    let _topology = MOUNT_TOPOLOGY.lock();
+    let mountpoint = at_helper(task.clone(), AtFlags::AT_FDCWD.bits() as isize, target, AtFlags::empty())?;
+    check_mountpoint(&mountpoint)?;
+    let sb = crate::fs::tmpfs::fstype::TmpFSType::create_mount(
+        crate::fs::clone_filesystem("tmpfs").ok_or(SysError::ENODEV)?,
+        &mountpoint.name(),
+        mountpoint.parent(),
+        InodeMode::from_bits_truncate(mode),
+        flags,
+        max_pages,
+        None,
+    );
+    crate::fs::procfs::mounts::mounted(&sb);
+    *mountpoint.dentry_inner().mounted.lock() = Some(sb);
     Ok(0)
 }
 
-/// fake unmount
-pub fn sys_umount2(_target: *const u8, _flags: u32) -> SysResult {
+fn check_mountpoint(cover: &Arc<dyn Dentry>) -> Result<(), SysError> {
+    if cover.is_negative() {
+        return Err(SysError::ENOENT);
+    }
+    if cover.inode().ok_or(SysError::ENOENT)?.inode_type() != InodeMode::DIR {
+        return Err(SysError::ENOTDIR);
+    }
+    if cover.is_mount_root() || cover.parent().is_none() {
+        return Err(SysError::EBUSY);
+    }
+    Ok(())
+}
+
+fn move_mount(root: &Arc<dyn Dentry>, cover: Arc<dyn Dentry>) -> SysResult {
+    if root.is_negative() || cover.is_negative() {
+        return Err(SysError::ENOENT);
+    }
+    let parent = cover.parent().ok_or(SysError::EINVAL)?;
+    if cover.is_mount_root() {
+        return Err(SysError::EBUSY);
+    }
+    if root.inode().ok_or(SysError::ENOENT)?.inode_type().is_dir()
+        != cover.inode().ok_or(SysError::ENOENT)?.inode_type().is_dir()
+    {
+        return Err(SysError::ENOTDIR);
+    }
+    let mut ancestor = Some(parent.clone());
+    while let Some(dir) = ancestor {
+        if Arc::ptr_eq(&dir, root) {
+            return Err(SysError::EINVAL);
+        }
+        ancestor = dir.parent();
+    }
+    prune_mount_cache(root);
+    prune_mount_cache(&cover);
+    if let Some(old_cover) = crate::fs::vfs::bind::cover_of(root.as_ref()) {
+        return crate::fs::vfs::bind::move_mount(root, old_cover.as_ref(), cover);
+    }
+    let old_cover = covered_mountpoint(root)?;
+    let mut mounted = old_cover.dentry_inner().mounted.lock();
+    let sb = mounted.take().ok_or(SysError::EINVAL)?;
+    root.relocate(&parent, cover.name());
+    *cover.dentry_inner().mounted.lock() = Some(sb);
     Ok(0)
+}
+
+pub fn sys_umount2(target: *const u8, flags: u32) -> SysResult {
+    let task = current_task().unwrap();
+    if task.euid() != 0 {
+        return Err(SysError::EPERM);
+    }
+    if flags != 0 {
+        return Err(SysError::EINVAL);
+    }
+    let _topology = MOUNT_TOPOLOGY.lock();
+    let root = at_helper(task.clone(), AtFlags::AT_FDCWD.bits() as isize, target, AtFlags::empty())?;
+    if let Some(cover) = crate::fs::vfs::bind::cover_of(root.as_ref()) {
+        prune_mount_cache(&root);
+        return crate::fs::vfs::bind::detach(&root, cover.as_ref());
+    }
+    let covered = covered_mountpoint(&root)?;
+    let mut mounted = covered.dentry_inner().mounted.lock();
+    check_mount_idle(&root, mounted.as_ref().ok_or(SysError::EINVAL)?)?;
+    let sb = mounted.take().ok_or(SysError::EINVAL)?;
+    crate::fs::procfs::mounts::unmounted(&sb);
+    drop(mounted);
+    drop(root);
+    drop(sb);
+    Ok(0)
+}
+
+fn covered_mountpoint(root: &Arc<dyn Dentry>) -> Result<Arc<dyn Dentry>, SysError> {
+    if root.is_negative() {
+        return Err(SysError::ENOENT);
+    }
+    if !root.is_mount_root() {
+        return Err(SysError::EINVAL);
+    }
+    root.parent().and_then(|dir| dir.get_child(&root.name())).ok_or(SysError::EINVAL)
+}
+
+fn check_mount_idle(root: &Arc<dyn Dentry>, sb: &Arc<dyn crate::fs::SuperBlock>) -> Result<(), SysError> {
+    prune_mount_cache(root);
+    // The mounted directory owns the filesystem. Open files pin the superblock,
+    // including those that have already been unlinked from the directory tree.
+    if Arc::strong_count(sb) > 1 || Arc::strong_count(root) > 2 || root.mount_tree_busy() {
+        return Err(SysError::EBUSY);
+    }
+    Ok(())
+}
+
+fn prune_mount_cache(root: &Arc<dyn Dentry>) {
+    let path = root.path();
+    crate::fs::vfs::DCACHE.lock().retain(|cached, _| {
+        cached != &path && !cached.strip_prefix(&path).is_some_and(|suffix| suffix.starts_with('/'))
+    });
 }
 
 /// syscall: ioctl
@@ -865,6 +1195,8 @@ pub enum FcntlOp {
     F_DUPFD_CLOEXEC = 1030,
     F_SETPIPE_SZ = 1031,
     F_GETPIPE_SZ = 1032,
+    F_ADD_SEALS = 1033,
+    F_GET_SEALS = 1034,
     #[default]
     F_UNIMPL,
 }
@@ -913,6 +1245,19 @@ pub fn sys_fnctl(fd: usize, op: isize, arg: usize) -> SysResult {
             let file = task.with_fd_table(|table| table.get_file(fd))?;
             let old_flags = file.flags();
             file.set_flags(old_flags.masked_set_flags(flags, mask));
+            Ok(0)
+        }
+        FcntlOp::F_ADD_SEALS | FcntlOp::F_GET_SEALS => {
+            let file = task.with_fd_table(|table| table.get_file(fd))?;
+            let inode = file.inode()?;
+            let tmp = inode.downcast_ref::<TmpInode>().ok_or(SysError::EINVAL)?;
+            if op == FcntlOp::F_GET_SEALS {
+                return Ok(tmp.seals()? as isize);
+            }
+            if !file.writable() || file.flags().contains(OpenFlags::O_PATH) {
+                return Err(SysError::EPERM);
+            }
+            tmp.add_seals(arg as u32)?;
             Ok(0)
         }
         _ => {
@@ -969,30 +1314,46 @@ pub async fn sys_readv(fd: usize, iov: usize, iovcnt: usize) -> SysResult {
 /// from the iovcnt buffers specified by the members of the iov array:
 /// iov[0], iov[1], ..., iov[iovcnt-1].
 pub async fn sys_writev(fd: usize, iov: usize, iovcnt: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
-    let file = task.with_fd_table(|t| t.get_writable_file(fd))?;
+    let task = current_task().unwrap();
+    let file = task.with_fd_table(|table| table.get_writable_file(fd))?;
+    if iovcnt > IOV_MAX {
+        return Err(SysError::EINVAL);
+    }
+    if iovcnt == 0 {
+        return Ok(0);
+    }
     let iovs = UserSliceRaw::new(iov as *const IoVec, iovcnt)
         .ensure_read(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EINVAL)?;
-    let mut totol_len = 0usize;
-    for (i, iov) in iovs.to_ref().iter().enumerate() {
-        if iov.len == 0 {
+        .ok_or(SysError::EFAULT)?;
+    let iovs = iovs.to_ref();
+    if iovs.iter().any(|iov| (iov.len as isize) < 0) {
+        return Err(SysError::EINVAL);
+    }
+    let mut written = 0;
+    let limit = i32::MAX as usize & !(PAGE_SIZE - 1);
+    for iov in iovs {
+        let len = iov.len.min(limit - written);
+        if len == 0 {
             continue;
         }
-        if (iov.len as isize) < 0 {
-            return Err(SysError::EINVAL)
+        let data = UserSliceRaw::new(iov.base as *const u8, len)
+            .ensure_read(&mut task.get_vm_space().lock());
+        let result = match data {
+            Some(data) => file.write(data.to_ref()).await,
+            None => Err(SysError::EFAULT),
+        };
+        match result {
+            Ok(count) => {
+                written += count;
+                if count < len || written == limit {
+                    break;
+                }
+            }
+            Err(error) if written == 0 => return Err(error),
+            Err(_) => break,
         }
-
-        log::debug!("[sys_writev]: iov[{}], ptr: {:#x}, len: {}, file pos {}", i, iov.base, iov.len, file.pos());
-
-        let iov_buf =
-            UserSliceRaw::new(iov.base as *mut u8, iov.len)
-                .ensure_read(&mut task.get_vm_space().lock())
-                .ok_or(SysError::EFAULT)?;
-        let ret = file.write(iov_buf.to_ref()).await?;
-        totol_len += ret;
     }
-    Ok(totol_len as isize)
+    Ok(written as isize)
 }
 
 /// pread() reads up to count bytes from file descriptor fd at offset
@@ -1329,46 +1690,87 @@ pub async fn sys_splice(in_fd: usize, in_off_ptr: usize, out_fd: usize, out_off_
 /// file descriptor fd_in to the target file descriptor fd_out,
 /// overwriting any data that exists within the requested range of the
 /// target file.
-pub async fn sys_copy_file_range(in_fd: usize, in_off_ptr: usize, out_fd: usize, out_off_ptr: usize, len: usize, _flags: u32) -> SysResult {
-    let task = current_task().unwrap().clone();
-    log::info!("[sys_copy_file_range] in fd {in_fd}, in_off_ptr {:#x}, out fd {out_fd}, out_off_ptr {:#x}, len {len}", in_off_ptr, out_off_ptr);
-    let in_file = task.with_fd_table(|t| t.get_readable_file(in_fd))?;
-    let out_file = task.with_fd_table(|t| t.get_writable_file(out_fd))?;
-    let mut buf = vec![0u8; len];
-
-    let read_size = if in_off_ptr == 0 {
-        in_file.read(&mut buf).await?
-    } else {
-        let in_off_ptr = UserPtrRaw::new(in_off_ptr as *mut isize)
-            .ensure_write(&mut task.get_vm_space().lock())
-            .ok_or(SysError::EFAULT)?;
-        let in_off = in_off_ptr.to_mut();
-        if *in_off < 0 {
+pub async fn sys_copy_file_range(
+    in_fd: usize, in_off_ptr: usize, out_fd: usize, out_off_ptr: usize, len: usize, flags: u32,
+) -> SysResult {
+    if flags != 0 {
+        return Err(SysError::EINVAL);
+    }
+    let task = current_task().unwrap();
+    let src = task.with_fd_table(|table| table.get_readable_file(in_fd))?;
+    let dst = task.with_fd_table(|table| table.get_writable_file(out_fd))?;
+    if dst.flags().contains(OpenFlags::O_APPEND) {
+        return Err(SysError::EBADF);
+    }
+    let src_inode = src.inode().map_err(|_| SysError::EINVAL)?;
+    let dst_inode = dst.inode().map_err(|_| SysError::EINVAL)?;
+    for inode in [&src_inode, &dst_inode] {
+        let kind = inode.inode_type();
+        kind.is_dir_err()?;
+        if kind != InodeMode::FILE || inode.cache().is_none() {
             return Err(SysError::EINVAL);
         }
-        let read_size = in_file.read_at(*in_off as usize, &mut buf).await?;
-        *in_off += read_size as isize;
-        read_size
-    };
-
-    let write_size = if out_off_ptr == 0{
-        out_file.write(&buf[..read_size]).await?
-    } else {
-        let out_off_ptr = UserPtrRaw::new(out_off_ptr as *mut isize)
-            .ensure_write(&mut task.get_vm_space().lock())
-            .ok_or(SysError::EFAULT)?;
-        let out_off = out_off_ptr.to_mut();
-        if *out_off < 0 {
-            return Err(SysError::EINVAL);
+    }
+    dst_inode.check_write_mount()?;
+    let user_offset = |address: usize| {
+        if address == 0 {
+            Ok(None)
+        } else {
+            UserPtrRaw::new(address as *mut isize).ensure_write(&mut task.get_vm_space().lock())
+                .map(Some).ok_or(SysError::EFAULT)
         }
-        let write_size = out_file.write_at(*out_off as usize, &buf[..read_size]).await?;
-        *out_off += write_size as isize;
-        write_size
     };
-
-    log::info!("read size {read_size}, write size {write_size}");
-
-    Ok(read_size as isize)
+    let mut src_offset = user_offset(in_off_ptr)?;
+    let mut dst_offset = user_offset(out_off_ptr)?;
+    let from = src_offset.as_ref().map_or(src.pos(), |ptr| *ptr.to_ref() as usize);
+    let to = dst_offset.as_ref().map_or(dst.pos(), |ptr| *ptr.to_ref() as usize);
+    if (from as isize) < 0 || (to as isize) < 0 {
+        return Err(SysError::EINVAL);
+    }
+    from.checked_add(len).ok_or(SysError::EOVERFLOW)?;
+    let end = to.checked_add(len).ok_or(SysError::EOVERFLOW)?;
+    if end > isize::MAX as usize {
+        return Err(SysError::EFBIG);
+    }
+    let count = len.min(src_inode.inode_inner().size().saturating_sub(from));
+    if count == 0 {
+        return Ok(0);
+    }
+    if Arc::ptr_eq(&src_inode, &dst_inode) && from < to + count && to < from + count {
+        return Err(SysError::EINVAL);
+    }
+    // Reuse a bounded buffer. Offsets advance only by bytes written.
+    let mut buf = vec![0; count.min(64 * 1024)];
+    let mut copied = 0;
+    while copied < count {
+        let chunk = buf.len().min(count - copied);
+        let nread = match src.read_at(from + copied, &mut buf[..chunk]).await {
+            Ok(0) => break,
+            Ok(nread) => nread,
+            Err(err) if copied == 0 => return Err(err),
+            Err(_) => break,
+        };
+        let nwritten = match dst.write_at(to + copied, &buf[..nread]).await {
+            Ok(nwritten) => nwritten,
+            Err(err) if copied == 0 => return Err(err),
+            Err(_) => break,
+        };
+        copied += nwritten;
+        if nwritten < nread {
+            break;
+        }
+    }
+    if let Some(ptr) = src_offset.as_mut() {
+        *ptr.to_mut() = (from + copied) as isize;
+    } else {
+        src.set_pos(from + copied);
+    }
+    if let Some(ptr) = dst_offset.as_mut() {
+        *ptr.to_mut() = (to + copied) as isize;
+    } else {
+        dst.set_pos(to + copied);
+    }
+    Ok(copied as isize)
 }
 
 /// syscall: linkat
@@ -1380,15 +1782,37 @@ pub fn sys_linkat(old_dirfd: isize, old_pathname: *const u8, new_dirfd: isize, n
     let old_dentry = at_helper(task.clone(), old_dirfd, old_pathname, at_flags)?;
     let new_dentry = at_helper(task.clone(), new_dirfd, new_pathname, at_flags)?;
     log::debug!("[sys_linkat]: try to create hard link between {} {}", old_dentry.path(), new_dentry.path());
+    if old_dentry.is_negative() {
+        return Err(SysError::ENOENT);
+    }
+    if !new_dentry.is_negative() {
+        return Err(SysError::EEXIST);
+    }
     let old_inode = old_dentry.inode().ok_or(SysError::ENOENT)?;
-    log::debug!("[sys_linkat]: old inode size {}", old_inode.inode_inner().size());
-    log::debug!("[sys_linkat]: old inode getattr size {}", old_inode.getattr().st_size);
+    if old_inode.inode_type() == InodeMode::DIR {
+        return Err(SysError::EPERM);
+    }
+    let parent = new_dentry.parent().ok_or(SysError::ENOENT)?;
+    let directory = parent.inode().ok_or(SysError::ENOENT)?;
+    directory.check_write_mount()?;
+    check_same_filesystem(old_inode.as_ref(), directory.as_ref())?;
     old_inode.link(&new_dentry.path())?;
     new_dentry.set_inode(old_inode);
-    new_dentry.set_state(DentryState::USED);
-    let parent = new_dentry.parent().ok_or(SysError::ENOENT)?;
     parent.add_child(new_dentry);
     Ok(0)
+}
+
+fn check_same_filesystem(
+    inode: &dyn crate::fs::vfs::Inode,
+    parent: &dyn crate::fs::vfs::Inode,
+) -> Result<(), SysError> {
+    let source = &inode.inode_inner().super_block;
+    let destination = &parent.inode_inner().super_block;
+    match (source, destination) {
+        (Some(source), Some(destination)) if source.ptr_eq(destination) => Ok(()),
+        (None, None) => Ok(()),
+        _ => Err(SysError::EXDEV),
+    }
 }
 
 pub const F_OK: i32 = 0;
@@ -1398,50 +1822,259 @@ pub const R_OK: i32 = 4;
 /// syscall: faccessat
 /// access() checks whether the calling process can access the file
 /// pathname.  If pathname is a symbolic link, it is dereferenced.
-/// TODO: now do nothing
-pub fn sys_faccessat(dirfd: isize, pathname: *const u8, _mode: usize, flags: i32) -> SysResult {
-    let at_flags = AtFlags::from_bits_truncate(flags);
-    let task = current_task().unwrap();
-    let path = user_path_to_string(
-            UserPtrRaw::new(pathname), 
-            &mut task.get_vm_space().lock()
-    )?;
-    log::debug!("[faccessat] path {:?}",path);
+pub const AT_EACCESS: i32 = 0x200;
+
+pub fn sys_faccessat2(dirfd: isize, pathname: *const u8, mode: i32, flags: i32) -> SysResult {
+    let lookup_flags = AtFlags::AT_EMPTY_PATH | AtFlags::AT_SYMLINK_NOFOLLOW;
+    if flags & !(AT_EACCESS | lookup_flags.bits()) != 0 || mode & !(R_OK | W_OK | X_OK) != 0 {
+        return Err(SysError::EINVAL);
+    }
     let task = current_task().unwrap().clone();
-    let dentry = at_helper(task, dirfd, pathname, at_flags)?;
-    if dentry.is_negative() {
-        log::debug!("[faccessat] dentry is negative");
-        return Err(SysError::ENOENT);
+    let (uid, gid) = if flags & AT_EACCESS != 0 {
+        (task.euid(), task.egid())
+    } else {
+        (task.ruid(), task.rgid())
+    };
+    let at_flags = AtFlags::from_bits_truncate(flags) & lookup_flags;
+    let path = if pathname.is_null() && at_flags.contains(AtFlags::AT_EMPTY_PATH) {
+        String::new()
+    } else {
+        user_path_to_string(UserPtrRaw::new(pathname), &mut task.get_vm_space().lock())?
+    };
+    let dentry = if path.is_empty() && at_flags.contains(AtFlags::AT_EMPTY_PATH) {
+        at_helper1(task, dirfd, &path, at_flags)?
+    } else {
+        resolve_search_path(&task, dirfd, &path, at_flags.contains(AtFlags::AT_SYMLINK_NOFOLLOW), (uid, gid))?
+    };
+    let inode = dentry.inode().ok_or(SysError::ENOENT)?;
+    if mode & W_OK != 0 {
+        inode.check_write_mount()?;
+    }
+    check_mode(inode.as_ref(), (uid, gid), mode)
+}
+
+fn check_mode(inode: &dyn crate::fs::vfs::Inode, (uid, gid): (i32, i32), mode: i32) -> SysResult {
+    let metadata = inode.inode_inner();
+    let permissions = metadata.mode();
+    if uid == 0 {
+        if mode & X_OK != 0 && permissions.get_type() == InodeMode::FILE && permissions.bits() & 0o111 == 0 {
+            return Err(SysError::EACCES);
+        }
+        return Ok(0);
+    }
+    let shift = if uid as u32 == metadata.uid() {
+        6
+    } else if gid as u32 == metadata.gid() {
+        3
+    } else {
+        0
+    };
+    let allowed = (permissions.bits() >> shift) & 7;
+    if allowed & mode as u32 != mode as u32 {
+        return Err(SysError::EACCES);
     }
     Ok(0)
 }
 
-// Test access permitted for effective IDs, not real IDs.
-pub const AT_EACCESS: i32 = 0x200;
-/// 
-pub fn sys_faccessat2(dirfd: isize, pathname: *const u8, mode: i32, flags: i32) -> SysResult {
-    if flags != 0 && flags & !(AT_EACCESS | (AtFlags::AT_EMPTY_PATH | AtFlags::AT_SYMLINK_NOFOLLOW).bits()) != 0 
-    {
-        return Err(SysError::EINVAL);
-    }
-    if mode != F_OK && mode & !(X_OK | W_OK | R_OK) != 0
-    {
-        return Err(SysError::EINVAL);
-    }
-    let task = current_task().unwrap().clone();
-    let path = user_path_to_string(
-            UserPtrRaw::new(pathname), 
-            &mut task.get_vm_space().lock()
-    )?;
+/// The path and descriptor interfaces resolve the same tmpfs inode.
+pub fn sys_xattr(id: super::SyscallId, args: [usize; 6]) -> SysResult {
+    use super::SyscallId::*;
 
-    let at_flags = AtFlags::from_bits_truncate(flags);
-    log::debug!("path {} at_flags: {:?}", path, at_flags);
-    let task = current_task().unwrap().clone();
-    let dentry = at_helper(task, dirfd, pathname, at_flags)?;
-    if dentry.is_negative() {
+    const XATTR_NAME_MAX: usize = 255;
+    const XATTR_SIZE_MAX: usize = 65536;
+    const XATTR_CREATE: usize = 1;
+    const XATTR_REPLACE: usize = 2;
+    let setting = matches!(id, SYSCALL_SETXATTR | SYSCALL_LSETXATTR | SYSCALL_FSETXATTR);
+    let removing = matches!(id, SYSCALL_REMOVEXATTR | SYSCALL_LREMOVEXATTR | SYSCALL_FREMOVEXATTR);
+    let listing = matches!(id, SYSCALL_LISTXATTR | SYSCALL_LLISTXATTR | SYSCALL_FLISTXATTR);
+    let flags = args[4];
+    if setting {
+        if flags > XATTR_REPLACE {
+            return Err(SysError::EINVAL);
+        }
+        if args[3] > XATTR_SIZE_MAX {
+            return Err(SysError::E2BIG);
+        }
+    }
+    let task = current_task().unwrap();
+    let identity = (task.euid(), task.egid());
+    let name = if listing {
+        Vec::new()
+    } else {
+        let mut vm = task.get_vm_space().lock();
+        let name = UserPtrRaw::new(args[1] as *const u8).cstr_slice(&mut vm).map_err(|error| {
+            if error == SysError::ENAMETOOLONG { SysError::ERANGE } else { error }
+        })?;
+        let name = name.to_ref();
+        if name.is_empty() || name.len() > XATTR_NAME_MAX {
+            return Err(SysError::ERANGE);
+        }
+        if !name.starts_with(b"user.") || name.len() == b"user.".len() {
+            return Err(SysError::EOPNOTSUPP);
+        }
+        name.to_vec()
+    };
+
+    let dentry = match id {
+        SYSCALL_FSETXATTR | SYSCALL_FGETXATTR | SYSCALL_FLISTXATTR | SYSCALL_FREMOVEXATTR => {
+            task.with_fd_table(|table| table.get_file(args[0]))?.dentry().ok_or(SysError::EOPNOTSUPP)?
+        }
+        _ => {
+            if args[0] == 0 {
+                return Err(SysError::EFAULT);
+            }
+            let path = user_path_to_string(UserPtrRaw::new(args[0] as *const u8), &mut task.get_vm_space().lock())?;
+            let no_follow = matches!(id, SYSCALL_LSETXATTR | SYSCALL_LGETXATTR | SYSCALL_LLISTXATTR | SYSCALL_LREMOVEXATTR);
+            resolve_search_path(&task, AtFlags::AT_FDCWD.bits() as isize, &path, no_follow, identity)?
+        }
+    };
+    let inode = dentry.inode().ok_or(SysError::ENOENT)?;
+    if setting || removing {
+        inode.check_write_mount()?;
+    }
+    let tmp = inode.downcast_ref::<TmpInode>().ok_or(SysError::EOPNOTSUPP)?;
+    let metadata = inode.inode_inner();
+    let mode = metadata.mode();
+    if !matches!(mode.get_type(), InodeMode::DIR | InodeMode::FILE) {
+        return if listing { Ok(0) } else if setting || removing { Err(SysError::EPERM) } else { Err(SysError::ENODATA) };
+    }
+    if setting || removing {
+        if mode.get_type() == InodeMode::DIR && mode.bits() & 0o1000 != 0
+            && identity.0 != 0 && identity.0 as u32 != metadata.uid()
+        {
+            return Err(SysError::EPERM);
+        }
+        check_mode(inode.as_ref(), identity, W_OK)?;
+    } else if !listing {
+        check_mode(inode.as_ref(), identity, R_OK)?;
+    }
+
+    if setting {
+        let mut value = Vec::new();
+        if args[3] != 0 {
+            let mut vm = task.get_vm_space().lock();
+            let buf = UserSliceRaw::new(args[2] as *const u8, args[3])
+                .ensure_read(&mut vm).ok_or(SysError::EFAULT)?;
+            value.try_reserve_exact(args[3]).map_err(|_| SysError::ENOMEM)?;
+            value.extend_from_slice(buf.to_ref());
+        }
+        let mut attrs = tmp.user_xattrs.lock();
+        match (attrs.get(&name), flags) {
+            (Some(_), XATTR_CREATE) => return Err(SysError::EEXIST),
+            (None, XATTR_REPLACE) => return Err(SysError::ENODATA),
+            _ => {}
+        }
+        let used: usize = attrs.iter().filter(|(key, _)| **key != name)
+            .map(|(key, existing)| key.len() + 1 + existing.len()).sum();
+        if used + name.len() + 1 + value.len() > 2 * XATTR_SIZE_MAX {
+            return Err(SysError::ENOSPC);
+        }
+        attrs.insert(name, value);
+        return Ok(0);
+    }
+    if removing {
+        tmp.user_xattrs.lock().remove(&name).ok_or(SysError::ENODATA)?;
+        return Ok(0);
+    }
+
+    let attrs = tmp.user_xattrs.lock();
+    let (ptr, size) = if listing { (args[1], args[2]) } else { (args[2], args[3]) };
+    let bytes = if listing {
+        let length: usize = attrs.keys().map(|key| key.len() + 1).sum();
+        if length > XATTR_SIZE_MAX {
+            return Err(SysError::E2BIG);
+        }
+        let mut names = Vec::new();
+        names.try_reserve_exact(length).map_err(|_| SysError::ENOMEM)?;
+        for key in attrs.keys() {
+            names.extend_from_slice(key);
+            names.push(0);
+        }
+        names
+    } else {
+        attrs.get(&name).ok_or(SysError::ENODATA)?.clone()
+    };
+    drop(attrs);
+    if size != 0 && !bytes.is_empty() {
+        if size < bytes.len() {
+            return Err(SysError::ERANGE);
+        }
+        let mut vm = task.get_vm_space().lock();
+        UserSliceRaw::new(ptr as *mut u8, bytes.len()).ensure_write(&mut vm)
+            .ok_or(SysError::EFAULT)?.to_mut().copy_from_slice(&bytes);
+    }
+    Ok(bytes.len() as isize)
+}
+
+/// Search the actual directory components before processing '..' or following a link.
+fn resolve_search_path(
+    task: &Arc<TaskControlBlock>,
+    dirfd: isize,
+    path: &str,
+    no_follow: bool,
+    identity: (i32, i32),
+) -> Result<Arc<dyn Dentry>, SysError> {
+    if path.is_empty() {
         return Err(SysError::ENOENT);
     }
-    Ok(0)
+    let root = global_find_dentry("/")?;
+    let mut dir = if path.starts_with('/') {
+        root.clone()
+    } else if dirfd == AtFlags::AT_FDCWD.bits() as isize {
+        task.cwd()
+    } else {
+        task.with_fd_table(|table| table.get_file(dirfd as usize))?.dentry().ok_or(SysError::ENOTDIR)?
+    };
+    let mut pending: VecDeque<String> = path.split('/').filter(|part| !part.is_empty()).map(String::from).collect();
+    if path.ends_with('/') {
+        pending.push_back(String::from("."));
+    }
+    let mut links = 0;
+    while let Some(component) = pending.pop_front() {
+        let inode = dir.inode().ok_or(SysError::ENOENT)?;
+        if inode.inode_type() != InodeMode::DIR {
+            return Err(SysError::ENOTDIR);
+        }
+        check_mode(inode.as_ref(), identity, X_OK)?;
+        match component.as_str() {
+            "." => continue,
+            ".." => {
+                dir = dir.parent().unwrap_or_else(|| root.clone());
+                continue;
+            }
+            _ => {}
+        }
+        if component.len() > 255 {
+            return Err(SysError::ENAMETOOLONG);
+        }
+        let entry = dir.clone().walk(&component)?;
+        if entry.is_negative() {
+            return Err(SysError::ENOENT);
+        }
+        let inode = entry.inode().ok_or(SysError::ENOENT)?;
+        if inode.inode_type() != InodeMode::LINK || (pending.is_empty() && no_follow) {
+            dir = entry;
+            continue;
+        }
+        links += 1;
+        if links > 40 {
+            return Err(SysError::ELOOP);
+        }
+        let target = inode.readlink()?;
+        if target.is_empty() {
+            return Err(SysError::ENOENT);
+        }
+        if target.starts_with('/') {
+            dir = root.clone();
+        }
+        if target.ends_with('/') {
+            pending.push_front(String::from("."));
+        }
+        for part in target.rsplit('/').filter(|part| !part.is_empty()) {
+            pending.push_front(String::from(part));
+        }
+    }
+    Ok(dir)
 }
 
 /// rename() renames a file, moving it between directories if
@@ -1453,9 +2086,14 @@ pub fn sys_faccessat2(dirfd: isize, pathname: *const u8, mode: i32, flags: i32) 
 pub fn sys_renameat2(old_dirfd: isize, old_path: *const u8, new_dirfd: isize, new_path: *const u8, flags: i32) -> Result<isize, SysError> {
     let task = current_task().unwrap().clone();
     let flags = RenameFlags::from_bits(flags).ok_or(SysError::EINVAL)?;
+    let _topology = MOUNT_TOPOLOGY.lock();
 
     let old_dentry = at_helper(task.clone(), old_dirfd, old_path, AtFlags::AT_SYMLINK_NOFOLLOW)?;
     let new_dentry = at_helper(task.clone(), new_dirfd, new_path, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+    if old_dentry.contains_mount() || new_dentry.contains_mount() {
+        return Err(SysError::EBUSY);
+    }
+
 
     let old_path = user_path_to_string(UserPtrRaw::new(old_path), &mut task.vm_space.lock())?;
     let new_path = user_path_to_string(UserPtrRaw::new(new_path), &mut task.vm_space.lock())?;
@@ -1478,16 +2116,26 @@ pub fn sys_renameat2(old_dirfd: isize, old_path: *const u8, new_dirfd: isize, ne
 
     if new_dentry.state() == DentryState::NEGATIVE && flags.contains(RenameFlags::RENAME_EXCHANGE) {
         return Err(SysError::ENOENT);
-    } else if flags.contains(RenameFlags::RENAME_NOREPLACE) {
+    } else if flags.contains(RenameFlags::RENAME_NOREPLACE) && !new_dentry.is_negative() {
         return Err(SysError::EEXIST);
     }
-
+    if old_dentry.is_negative() {
+        return Err(SysError::ENOENT);
+    }
     let old_inode = old_dentry.inode().ok_or(SysError::ENOENT)?;
+    let parent = new_dentry.parent().ok_or(SysError::EBUSY)?;
+    let directory = parent.inode().ok_or(SysError::ENOENT)?;
+    old_inode.check_write_mount()?;
+    directory.check_write_mount()?;
+    check_same_filesystem(old_inode.as_ref(), directory.as_ref())?;
+    let loop_inode = old_inode.downcast_ref::<Ext4Inode>().filter(|ext| ext.persistent_id().is_some());
+    if old_inode.downcast_ref::<TmpInode>().is_some() || loop_inode.is_some() {
+        return rename_entry(&old_dentry, &new_dentry, &parent, flags, loop_inode);
+    }
     let new_inode = new_dentry.inode();
     log::debug!("old inode size {}", old_inode.getattr().st_size);
     old_inode.rename(&new_dentry.path(), new_inode)?;
     new_dentry.set_inode(old_inode.clone());
-    let parent = new_dentry.parent().ok_or(SysError::EBUSY)?;
     parent.add_child(new_dentry.clone());
 
     log::debug!("old dentry {}, old inode size {}; new dentry {}, new inode size {}", old_dentry.path(), old_inode.getattr().st_size, new_dentry.path(), new_dentry.inode().map(|i| i.getattr().st_size).unwrap_or(0));
@@ -1503,7 +2151,101 @@ pub fn sys_renameat2(old_dirfd: isize, old_path: *const u8, new_dirfd: isize, ne
     Ok(0)
 }
 
+fn rename_entry(
+    old: &Arc<dyn Dentry>,
+    new: &Arc<dyn Dentry>,
+    destination: &Arc<dyn Dentry>,
+    flags: RenameFlags,
+    loop_inode: Option<&Ext4Inode>,
+) -> SysResult {
+    if flags.intersects(RenameFlags::RENAME_EXCHANGE | RenameFlags::RENAME_WHITEOUT) {
+        return Err(SysError::EOPNOTSUPP);
+    }
+    let old_inode = old.inode().ok_or(SysError::ENOENT)?;
+    let source = old.parent().ok_or(SysError::EBUSY)?;
+    let old_backing = old.bind_backing().unwrap_or_else(|| old.clone());
+    let dest_backing = destination.bind_backing().unwrap_or_else(|| destination.clone());
+    let mut ancestor = Some(dest_backing.clone());
+    while let Some(dir) = ancestor {
+        if Arc::ptr_eq(&dir, &old_backing) {
+            return Err(SysError::EINVAL);
+        }
+        ancestor = dir.parent();
+    }
+    if !new.is_negative() {
+        let replacement = new.inode().ok_or(SysError::ENOENT)?;
+        if Arc::ptr_eq(&replacement, &old_inode) {
+            return Ok(0);
+        }
+        let old_dir = old_inode.inode_type().is_dir();
+        let new_dir = replacement.inode_type().is_dir();
+        if old_dir != new_dir {
+            return Err(if old_dir { SysError::ENOTDIR } else { SysError::EISDIR });
+        }
+        if new_dir && new.has_active_children() {
+            return Err(SysError::ENOTEMPTY);
+        }
+    }
+    if let Some(ext) = loop_inode {
+        if !new.is_negative() {
+            return Err(SysError::EOPNOTSUPP);
+        }
+        let old_path = ext.path()?;
+        let parent_inode = destination.inode().ok_or(SysError::ENOENT)?;
+        let target = parent_inode.downcast_ref::<Ext4Inode>().ok_or(SysError::EXDEV)?.child_path(&new.name())?;
+        ext.move_to(&target)?;
+        let mut entries: Vec<_> = old_backing.children().into_values().collect();
+        while let Some(entry) = entries.pop() {
+            if let Some(inode) = entry.inode() {
+                if let Some(ext) = inode.downcast_ref::<Ext4Inode>() {
+                    ext.rebase(&old_path, &target);
+                    entries.extend(entry.children().into_values());
+                }
+            }
+        }
+    }
+    // Keep the source dentry alive so open files and cwd see the new path.
+    let old_name = old.name();
+    let new_name = new.name();
+    prune_mount_cache(old);
+    prune_mount_cache(new);
+    if let Some(replaced) = new.inode() {
+        new.clear_inode();
+        notify_unlink(new, &replaced);
+    }
+    source.remove_child(&old_name);
+    old_backing.relocate(&dest_backing, new_name.clone());
+    if destination.bind_backing().is_some() {
+        if old.bind_backing().is_some() {
+            old.relocate(destination, new_name.clone());
+            destination.add_child(old.clone());
+        } else {
+            // The destination alias discovers the newly attached backing entry.
+            dest_backing.add_child(old_backing);
+        }
+    } else {
+        destination.add_child(old_backing);
+    }
+    fanotify::moved(old, &old_inode, &(old_name, source), &(new_name, destination.clone()));
+    Ok(0)
+}
+
 /// syscall: ftruncate
+pub fn sys_fallocate(fd: usize, mode: u32, offset: usize, length: usize) -> SysResult {
+    if (offset as isize) < 0 || (length as isize) <= 0 {
+        return Err(SysError::EINVAL);
+    }
+    if offset.checked_add(length).is_none_or(|end| end > isize::MAX as usize) {
+        return Err(SysError::EFBIG);
+    }
+    let task = current_task().unwrap();
+    let file = task.with_fd_table(|table| table.get_writable_file(fd))?;
+    let inode = file.inode()?;
+    let tmp = inode.downcast_ref::<TmpInode>().ok_or(SysError::EOPNOTSUPP)?;
+    tmp.allocate_range(mode, offset, length)?;
+    Ok(0)
+}
+
 pub fn sys_ftruncate(fildes: usize, length: usize) -> SysResult {
     let task = current_task().unwrap().clone();
     if (length as isize) < 0 {
@@ -1511,8 +2253,11 @@ pub fn sys_ftruncate(fildes: usize, length: usize) -> SysResult {
     }
     log::info!("[sys_ftruncate] fd {} truncate size to {}", fildes, length);
     let file = task.with_fd_table(|f| f.get_file(fildes))?;
-    let dentry = file.dentry().ok_or(SysError::EINVAL)?;
-    dentry.inode().ok_or(SysError::EINVAL)?.truncate(length)?;
+    if !file.writable() {
+        return Err(SysError::EINVAL);
+    }
+    file.inode()?.truncate(length)?;
+    fanotify::emit(&file, fanotify::MODIFY);
     Ok(0)
 }
 
@@ -1558,14 +2303,10 @@ pub fn sys_fdatasync(fd: usize) -> SysResult {
 /// readahead: readahead() initiates readahead on a file so that subsequent reads
 // from that file will be satisfied from the cache
 pub fn sys_readahead(fd: usize, _offset: usize, _count: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
-    let file = task.with_fd_table(|f| f.get_file(fd))?;
-    let dentry = file.dentry().ok_or(SysError::ENOENT)?;
-    if dentry.inode().is_none() {
-        return Err(SysError::EINVAL);
-    }
-    let inode = dentry.inode().unwrap();
-    if inode.inode_type() != InodeMode::FILE {
+    let task = current_task().unwrap();
+    let file = task.with_fd_table(|table| table.get_readable_file(fd))?;
+    let inode = file.inode().map_err(|_| SysError::EINVAL)?;
+    if inode.inode_type() != InodeMode::FILE || inode.cache().is_none() {
         return Err(SysError::EINVAL);
     }
     Ok(0)
@@ -1659,9 +2400,30 @@ pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: 
 
 /// umask() sets the calling process's file mode creation mask (umask) to
 /// mask & 0777 
-pub fn sys_umask(_mask: i32) -> SysResult {
-    // TODO: implement this
-    Ok(0x777)
+pub fn sys_umask(mask: i32) -> SysResult {
+    let task = current_task().unwrap();
+    let previous = core::mem::replace(&mut *task.umask.lock(), mask as u32 & 0o777);
+    Ok(previous as isize)
+}
+
+fn creation_attrs(
+    task: &TaskControlBlock,
+    requested: u32,
+    kind: InodeMode,
+    parent: &dyn crate::fs::vfs::Inode,
+) -> (InodeMode, u32) {
+    let mut mode = kind | InodeMode::from_bits_truncate(requested & 0o7777 & !*task.umask.lock());
+    let mut gid = task.egid() as u32;
+    if parent.inode_inner().mode().contains(InodeMode::SET_GID) {
+        gid = parent.inode_inner().gid();
+        if kind == InodeMode::DIR {
+            mode.insert(InodeMode::SET_GID);
+        }
+    }
+    if kind != InodeMode::DIR && task.euid() != 0 && gid != task.egid() as u32 {
+        mode.remove(InodeMode::SET_GID);
+    }
+    (mode, gid)
 }
 
 pub fn sys_fadvise(fd: usize, _offset: usize, _len: usize, advice: i32) -> SysResult {

@@ -105,6 +105,8 @@ pub struct TaskControlBlock {
     // ! mutable only in self context, can be accessed by other tasks
     /// exit code of the task
     pub exit_code: AtomicUsize,
+    /// Unconsumed job-control event. A stop stores the signal, continue stores 0xffff.
+    pub wait_job_event: AtomicUsize,
     /// ELF file the task executes
     pub elf: Shared<Option<Arc<dyn File>>>,
     #[allow(unused)]
@@ -119,6 +121,7 @@ pub struct TaskControlBlock {
     pub parent: Shared<Option<Weak<TaskControlBlock>>>,
     /// child tasks
     pub children: Shared<BTreeMap<Pid, Arc<TaskControlBlock>>>,
+    pub child_waiters: Shared<BTreeMap<Tid, Waker>>,
     /// file descriptor table
     pub fd_table: Shared<FdTable>,
     /// thread group which contains this task
@@ -133,6 +136,7 @@ pub struct TaskControlBlock {
     pub sig_stack: Shared<Option<SigStack>>,
     /// current working dentry
     pub cwd: Shared<Arc<dyn Dentry>>,
+    pub umask: Shared<u32>,
     /// Interval timers for the task.
     pub itimers: Shared<[ITimer; 3]>,
     /// posix timers
@@ -453,18 +457,21 @@ impl TaskControlBlock {
             tid_address: UPSafeCell::new(TidAddress::new()),
             time_recorder: UPSafeCell::new(TimeRecorder::new()),
             exit_code: AtomicUsize::new(0),
+            wait_job_event: AtomicUsize::new(0),
             base_size: AtomicUsize::new(user_sp),
             task_status: SpinNoIrqLock::new(TaskStatus::Ready),
             vm_space: UPSafeCell::new(new_shared(vm_space)),
             parent: new_shared(None),
             children:new_shared(BTreeMap::new()),
+            child_waiters: new_shared(BTreeMap::new()),
             fd_table: new_shared(FdTable::new()),
             thread_group: new_shared(ThreadGroup::new()),
             pgid: new_shared(pgid),
             sig_manager: new_shared(SigManager::new()),
             sig_ucontext_ptr: AtomicUsize::new(0),
             sig_stack: new_shared(None),
-            cwd: new_shared(root_dentry), 
+            cwd: new_shared(root_dentry),
+            umask: new_shared(0o022),
             elf: new_shared(elf_file),
             itimers: new_shared([ITimer::ZERO; 3]),
             posix_timers: new_shared(BTreeMap::new()),
@@ -572,7 +579,6 @@ impl TaskControlBlock {
         let children;
         let thread_group;
         let pgid;
-        let cwd;
         let itimers;
         let elf;
         let sig_manager = new_shared(SigManager::from_another(&self.sig_manager.lock()));
@@ -589,7 +595,6 @@ impl TaskControlBlock {
             children = self.children.clone();
             thread_group = self.thread_group.clone();
             pgid = self.pgid.clone();
-            cwd = self.cwd.clone();
             itimers = self.itimers.clone();
             elf = self.elf.clone();
         } else {
@@ -599,10 +604,14 @@ impl TaskControlBlock {
             children = new_shared(BTreeMap::new());
             thread_group = new_shared(ThreadGroup::new());
             pgid = new_shared(*self.pgid.lock());
-            cwd = new_shared(self.cwd());
             itimers = new_shared([ITimer::ZERO; 3]);
             elf = new_shared(self.elf.lock().clone())
         }
+        let (cwd, umask) = if flag.contains(CloneFlags::FS) {
+            (self.cwd.clone(), self.umask.clone())
+        } else {
+            (new_shared(self.cwd()), new_shared(*self.umask.lock()))
+        };
         let vm_space;
         if flag.contains(CloneFlags::VM){
             // println!("task {} cloning a vm", self.tid());
@@ -637,11 +646,17 @@ impl TaskControlBlock {
             tid_address: UPSafeCell::new(TidAddress::new()),
             time_recorder: UPSafeCell::new(TimeRecorder::new()),
             exit_code: AtomicUsize::new(0),
+            wait_job_event: AtomicUsize::new(0),
             base_size: AtomicUsize::new(0),
             task_status: status,
             vm_space,
             parent,
             children,
+            child_waiters: if flag.contains(CloneFlags::THREAD) {
+                self.child_waiters.clone()
+            } else {
+                new_shared(BTreeMap::new())
+            },
             fd_table,
             thread_group,
             pgid,
@@ -649,6 +664,7 @@ impl TaskControlBlock {
             sig_ucontext_ptr: AtomicUsize::new(0),
             sig_stack: new_shared(child_sig_stack),
             cwd,
+            umask,
             elf,
             itimers,
             posix_timers: new_shared(BTreeMap::new()),
@@ -912,7 +928,6 @@ impl TaskControlBlock {
 
         self.with_mut_children(|children|{
             if children.len() == 0 {
-                self.notify_parent();
                 // info!("task {} has no children, should exit", self.tid.0);
                 return;
             }

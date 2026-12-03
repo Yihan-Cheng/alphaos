@@ -1,8 +1,7 @@
 use crate::bindings::*;
 use alloc::boxed::Box;
-use alloc::ffi::CString;
 use core::ffi::{c_char, c_void};
-use core::ptr::null_mut;
+use core::{mem::ManuallyDrop, ptr::null_mut};
 use core::slice::{from_raw_parts, from_raw_parts_mut};
 use core::str;
 
@@ -23,8 +22,10 @@ pub trait KernelDevOp {
 }
 
 pub struct Ext4BlockWrapper<K: KernelDevOp> {
-    value: Box<ext4_blockdev>,
-    //block_dev: K::DevType,
+    value: ManuallyDrop<Box<ext4_blockdev>>,
+    registered: bool,
+    mounted: bool,
+    journal_started: bool,
     name: [u8; 16],
     mount_point: [u8; 32],
     pd: core::marker::PhantomData<K>,
@@ -32,7 +33,19 @@ pub struct Ext4BlockWrapper<K: KernelDevOp> {
 
 impl<K: KernelDevOp> Ext4BlockWrapper<K> {
     pub fn new(block_dev: K::DevType, mp: &str, dname: &str) -> Result<Self, i32> {
-        // note this ownership
+        Self::mount(block_dev, mp, dname, false)
+    }
+
+    pub fn mount(block_dev: K::DevType, mp: &str, dname: &str, read_only: bool) -> Result<Self, i32> {
+        let mut name = [0u8; 16];
+        let mut mount_point = [0u8; 32];
+        if dname.is_empty() || dname.len() >= name.len() || dname.contains('\0')
+            || !mp.ends_with('/') || mp.len() >= mount_point.len() || mp.contains('\0')
+        {
+            return Err(EINVAL as i32);
+        }
+        name[..dname.len()].copy_from_slice(dname.as_bytes());
+        mount_point[..mp.len()].copy_from_slice(mp.as_bytes());
         let devt_user = Box::into_raw(Box::new(block_dev)) as *mut c_void;
         //let devt_user = devt.as_mut() as *mut _ as *mut c_void;
         //let devt_user = &mut block_dev as *mut _ as *mut c_void;
@@ -56,13 +69,11 @@ impl<K: KernelDevOp> Ext4BlockWrapper<K> {
             p_user: devt_user,
         };
 
-        let bcbuf: Box<ext4_bcache> = Box::new(unsafe { core::mem::zeroed() });
-
         let ext4dev = ext4_blockdev {
             bdif: Box::into_raw(Box::new(ext4bdif)),
             part_offset: 0,
             part_size: 0 * EXT4_DEV_BSIZE as u64,
-            bc: Box::into_raw(bcbuf),
+            bc: null_mut(),
             lg_bsize: 0,
             lg_bcnt: 0,
             cache_write_back: 0,
@@ -70,41 +81,16 @@ impl<K: KernelDevOp> Ext4BlockWrapper<K> {
             journal: null_mut(),
         };
 
-        // let c_name = CString::new("ext4_fs").expect("CString::new ext4_fs failed");
-        let c_name = CString::new(dname).expect("CString::new ext4_fs failed");
-        let c_name = c_name.as_bytes_with_nul(); // + '\0'
-                                                 //let c_mountpoint = CString::new("/mp/").unwrap();
-        let c_mountpoint = CString::new(mp).unwrap();
-        let c_mountpoint = c_mountpoint.as_bytes_with_nul();
-
-        let mut name: [u8; 16] = [0; 16];
-        let mut mount_point: [u8; 32] = [0; 32];
-        name[..c_name.len()].copy_from_slice(c_name);
-        mount_point[..c_mountpoint.len()].copy_from_slice(c_mountpoint);
-
         let mut ext4bd = Self {
-            value: Box::new(ext4dev),
-            //block_dev,
+            value: ManuallyDrop::new(Box::new(ext4dev)),
+            registered: false,
+            mounted: false,
+            journal_started: false,
             name,
             mount_point,
             pd: core::marker::PhantomData,
         };
-
-        info!("New an Ext4 Block Device");
-        // ext4bd.ext4_set_debug();
-
-        // ext4_blockdev into static instance
-        // lwext4_mount
-        // let c_mountpoint = c_mountpoint as *const _ as *const c_char;
-        unsafe {
-            ext4bd
-                .lwext4_mount()
-                .expect("Failed to mount the ext4 file system, perhaps the disk is not an EXT4 file system.");
-        }
-
-        // ext4bd.lwext4_dir_ls();
-        // ext4bd.print_lwext4_mp_stats();
-        // ext4bd.print_lwext4_block_stats();
+        unsafe { ext4bd.lwext4_mount(read_only)?; }
 
         Ok(ext4bd)
     }
@@ -164,9 +150,9 @@ impl<K: KernelDevOp> Ext4BlockWrapper<K> {
 
         let read_cnt = K::read(devt, buffer);
         match read_cnt {
-            Ok(v) => v,
-            Err(_e) => return EIO as _,
-        };
+            Ok(v) if v == buf_len => {}
+            _ => return EIO as _,
+        }
 
         EOK as _
     }
@@ -201,9 +187,9 @@ impl<K: KernelDevOp> Ext4BlockWrapper<K> {
         let buffer = unsafe { from_raw_parts(buf as *const u8, buf_len) };
         let write_cnt = K::write(devt, buffer);
         match write_cnt {
-            Ok(v) => v,
-            Err(_e) => return EIO as _,
-        };
+            Ok(v) if v == buf_len => {}
+            _ => return EIO as _,
+        }
 
         // drop_cache();
         // sync
@@ -216,7 +202,7 @@ impl<K: KernelDevOp> Ext4BlockWrapper<K> {
         EOK as _
     }
 
-    pub unsafe fn lwext4_mount(&mut self) -> Result<usize, i32> {
+    unsafe fn lwext4_mount(&mut self, read_only: bool) -> Result<usize, i32> {
         let c_name = &self.name as *const _ as *const c_char;
         let c_mountpoint = &self.mount_point as *const _ as *const c_char;
 
@@ -225,15 +211,19 @@ impl<K: KernelDevOp> Ext4BlockWrapper<K> {
             error!("ext4_device_register: rc = {:?}\n", r);
             return Err(r);
         }
-        let r = ext4_mount(c_name, c_mountpoint, false);
+        self.registered = true;
+        let r = ext4_mount(c_name, c_mountpoint, read_only);
         if r != EOK as i32 {
             error!("ext4_mount: rc = {:?}\n", r);
             return Err(r);
         }
-        let r = ext4_recover(c_mountpoint);
-        if (r != EOK as i32) && (r != ENOTSUP as i32) {
-            error!("ext4_recover: rc = {:?}\n", r);
-            return Err(r);
+        self.mounted = true;
+        if !read_only {
+            let r = ext4_recover(c_mountpoint);
+            if (r != EOK as i32) && (r != ENOTSUP as i32) {
+                error!("ext4_recover: rc = {:?}\n", r);
+                return Err(r);
+            }
         }
 
         //  ext4_mount("sda1", "/");
@@ -257,30 +247,43 @@ impl<K: KernelDevOp> Ext4BlockWrapper<K> {
         Ok(0)
     }
 
+    pub fn start_journal(&mut self) -> Result<(), i32> {
+        let mount = self.mount_point.as_ptr().cast();
+        let result = unsafe { ext4_journal_start(mount) };
+        if result != EOK as i32 {
+            return Err(result);
+        }
+        self.journal_started = true;
+        Ok(())
+    }
+
     /// Call this when block device is being uninstalled
     pub fn lwext4_umount(&mut self) -> Result<usize, i32> {
         let c_name = &self.name as *const _ as *const c_char;
         let c_mountpoint = &self.mount_point as *const _ as *const c_char;
 
         unsafe {
-            ext4_cache_write_back(c_mountpoint, false);
-
-            let r = ext4_journal_stop(c_mountpoint);
-            if r != EOK as i32 {
-                error!("ext4_journal_stop: fail {}", r);
-                return Err(r);
+            if self.mounted {
+                ext4_cache_write_back(c_mountpoint, false);
+                if self.journal_started {
+                    let r = ext4_journal_stop(c_mountpoint);
+                    if r != EOK as i32 {
+                        return Err(r);
+                    }
+                    self.journal_started = false;
+                }
+                let r = ext4_umount(c_mountpoint);
+                if r != EOK as i32 {
+                    return Err(r);
+                }
+                self.mounted = false;
             }
-
-            let r = ext4_umount(c_mountpoint);
-            if r != EOK as i32 {
-                error!("ext4_umount: fail {}", r);
-                return Err(r);
-            }
-
-            let r = ext4_device_unregister(c_name);
-            if r != EOK as i32 {
-                error!("ext4_device_unregister: fail {}", r);
-                return Err(r);
+            if self.registered {
+                let r = ext4_device_unregister(c_name);
+                if r != EOK as i32 {
+                    return Err(r);
+                }
+                self.registered = false;
             }
         }
 
@@ -381,9 +384,16 @@ impl<K: KernelDevOp> Ext4BlockWrapper<K> {
 
 impl<K: KernelDevOp> Drop for Ext4BlockWrapper<K> {
     fn drop(&mut self) {
-        info!("Drop struct Ext4BlockWrapper");
-        self.lwext4_umount().unwrap();
-        let devtype = unsafe { Box::from_raw((*(&self.value).bdif).p_user as *mut K::DevType) };
-        drop(devtype);
+        if let Err(error) = self.lwext4_umount() {
+            // lwext4 may still refer to the adapter if teardown failed.
+            error!("Failed to release ext filesystem device: {error}");
+            return;
+        }
+        unsafe {
+            let iface = Box::from_raw(self.value.bdif);
+            drop(Box::from_raw(iface.p_user as *mut K::DevType));
+            drop(Box::from_raw(iface.ph_bbuf as *mut [u8; EXT4_DEV_BSIZE as usize]));
+            ManuallyDrop::drop(&mut self.value);
+        }
     }
 }

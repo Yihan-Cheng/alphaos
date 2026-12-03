@@ -1,10 +1,18 @@
 bb=$0
+ltp_runner=$1
+ltp_extra=$2
 test -x "$bb" || exit 1
 
 "$bb" mkdir -p /bin /lib /lib64 /var/tmp || exit 1
 "$bb" --install -s /bin || exit 1
 [ -e /bin/busybox ] || "$bb" ln -s "$bb" /bin/busybox || exit 1
 [ -e /busybox ] || "$bb" ln -s "$bb" /busybox || exit 1
+
+if [ -x /tmp/alphaos-mkfs-ext ]; then
+    for utility in mkfs.ext3 mkfs.ext4; do
+        [ -e "/bin/$utility" ] || "$bb" ln -s /tmp/alphaos-mkfs-ext "/bin/$utility"
+    done
+fi
 
 # Install the ELF interpreter names used on the public disk.
 arch=$ALPHAOS_ARCH
@@ -35,6 +43,11 @@ count=0
 run_script() {
     count=$((count + 1))
     echo "[contest-init] running ${directory%/}/${script#./}"
+    if [ "$script" = ./ltp_testcode.sh ] && [ -r ltp/runtest/syscalls ] &&
+        { [ "$directory" = /musl ] || [ "$directory" = /glibc ]; }; then
+        "$bb" sh -c "$ltp_runner" "$bb" "$ltp_extra" || status=1
+        return
+    fi
     if "$bb" sh "$script"; then
         :
     else
@@ -44,9 +57,9 @@ run_script() {
     fi
 }
 
-# Run the supplied scripts unchanged and sequentially. Long LTP controllers
-# run last. Do not kill only a script shell and leave its test children running.
-for group in basic busybox lua libctest netperf iperf libcbench iozone lmbench unixbench cyclictest ltp; do
+# Run the independent syscall batch before the long benchmarks.
+# Keep all groups serial and let each guest program report its own results.
+for group in basic busybox lua ltp libctest netperf iperf libcbench iozone lmbench unixbench cyclictest; do
     for directory in / /musl /glibc; do
         [ -d "$directory" ] || continue
         cd "$directory" || exit 1

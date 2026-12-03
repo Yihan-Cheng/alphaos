@@ -1,7 +1,7 @@
-use async_trait::async_trait;
-use alloc::{borrow::ToOwned, boxed::Box, collections::{btree_map::BTreeMap, btree_set::BTreeSet}, sync::{Arc, Weak}, vec::Vec};
-use hal::{addr::RangePPNHal, constant::{Constant, ConstantsHal}, println};
-use crate::{fs::{page::{cache::PageCache, page::Page}, vfs::{File, FileInner, Inode}}, mm::allocator::{FrameAllocator, SlabAllocator}, sync::mutex::SpinNoIrqLock, syscall::SysError, task::{TidAllocator, TidHandle}, timer::get_current_time_sec};
+use alloc::{collections::BTreeMap, sync::Arc};
+use hal::{addr::RangePPNHal, constant::{Constant, ConstantsHal}};
+use crate::{fs::page::{cache::PageCache, page::Page}, sync::mutex::SpinNoIrqLock,
+    syscall::SysError, timer::get_current_time_sec};
 
 use super::IpcPerm;
 
@@ -29,7 +29,39 @@ pub struct ShmIdDs {
     pub nattch: usize,
 }
 
+/// Linux 64-bit shmctl(IPC_STAT) layout, shared by RV64 and LA64.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ShmStat {
+    perm: IpcPerm,
+    segsz: u64,
+    atime: i64,
+    dtime: i64,
+    ctime: i64,
+    cpid: i32,
+    lpid: i32,
+    nattch: u64,
+    reserved: [u64; 2],
+}
+
+const _: () = assert!(core::mem::size_of::<ShmStat>() == 112);
+
 impl ShmIdDs {
+    pub fn stat(&self) -> ShmStat {
+        ShmStat {
+            perm: self.perm,
+            segsz: self.segsz as u64,
+            atime: self.atime as i64,
+            dtime: self.dtime as i64,
+            ctime: self.ctime as i64,
+            cpid: self.cpid as i32,
+            lpid: self.lpid as i32,
+            nattch: self.nattch as u64,
+            reserved: [0; 2],
+        }
+    }
+
+
     pub fn new(sz: usize, cpid: usize) -> Self {
         Self {
             perm: IpcPerm::default(),
@@ -41,6 +73,28 @@ impl ShmIdDs {
             lpid: 0,
             nattch: 0,
         }
+    }
+
+    pub fn may_read_write(&self, uid: u32, gid: u32, access: u32) -> bool {
+        let shift = if uid == self.perm.uid || uid == self.perm.cuid {
+            6
+        } else if gid == self.perm.gid || gid == self.perm.cgid {
+            3
+        } else {
+            0
+        };
+        uid == 0 || ((self.perm.mode >> shift) & access) == access
+    }
+
+    pub fn may_control(&self, uid: u32) -> bool {
+        uid == 0 || uid == self.perm.uid || uid == self.perm.cuid
+    }
+
+    pub fn set_permissions(&mut self, stat: ShmStat) {
+        self.perm.uid = stat.perm.uid;
+        self.perm.gid = stat.perm.gid;
+        self.perm.mode = (self.perm.mode & !0o777) | (stat.perm.mode & 0o777);
+        self.ctime = get_current_time_sec();
     }
 
     pub fn attach(&mut self, lpid: usize) {
@@ -91,6 +145,11 @@ impl ShmObj {
 }
 
 impl ShmObj {
+    /// Anonymous shared mmap pages are owned by the VMAs that reference them.
+    pub fn anonymous(size: usize, pid: usize) -> Arc<Self> {
+        Arc::new(Self::new(0, size, pid))
+    }
+
     /// get id
     pub fn get_id(&self) -> usize {
         self.id
@@ -102,117 +161,100 @@ impl ShmObj {
             return None;
         }
         if let Some(page) = self.cache.get_page(offset) {
-            Some(page)
-        } else {
+            return Some(page);
+        }
+        let mut pages = self.cache.get_pages().wlock();
+        let page = pages.entry(offset).or_insert_with(|| {
             let page = Page::new(offset);
             page.frame().range_ppn.get_slice_mut::<usize>().fill(0);
-            self.cache.insert_page(offset, page.clone());
-            Some(page)
-        }
+            page
+        });
+        Some(page.clone())
     }
 }
 
-/// shared memory manager
-pub struct ShmManager {
-    files: SpinNoIrqLock<BTreeMap<usize, Arc<ShmObj>>>,
-    id_alloc: SpinNoIrqLock<ShmIdAllocator>
+/// IDs and keys belong to separate namespaces. Keep lookup and creation atomic.
+struct ShmTable {
+    files: BTreeMap<i32, Arc<ShmObj>>,
+    keys: BTreeMap<i32, i32>,
+    next_id: i32,
 }
+
+pub struct ShmManager(SpinNoIrqLock<ShmTable>);
 
 impl ShmManager {
-    /// 
     const fn new() -> Self {
-        Self {
-            files: SpinNoIrqLock::new(BTreeMap::new()),
-            id_alloc: SpinNoIrqLock::new(ShmIdAllocator::new())
-        }
+        Self(SpinNoIrqLock::new(ShmTable {
+            files: BTreeMap::new(),
+            keys: BTreeMap::new(),
+            next_id: 1,
+        }))
     }
-    /// 
-    pub fn get(&self, id: usize) -> Option<Arc<ShmObj>> {
-        if id == 0 {
-            return None;
-        }
-        if let Some(file) = self.files.lock().get(&id).cloned() {
-            Some(file)
-        } else {
-            None
-        }
-    }
-    pub fn alloc(&self, size: usize, pid: usize) -> Option<Arc<ShmObj>> {
-        let id = self.id_alloc.lock().alloc()?;
-        let shm = Arc::new(ShmObj::new(id, size, pid));
-        self.files.lock().insert(id, shm.clone());
-        Some(shm)
-    }
-    pub fn alloc_at(&self, size: usize, pid: usize, id: usize) -> Option<Arc<ShmObj>> {
-        if id == 0 {
-            return self.alloc(size, pid);
-        }
-        if let Some(file) = self.files.lock().get(&id).cloned() {
-            Some(file)
-        } else {
-            self.id_alloc.lock().alloc_at(id)?;
-            let shm = Arc::new(ShmObj::new(id, size, pid));
-            self.files.lock().insert(id, shm.clone());
-            Some(shm)
-        }
-    }
-    ///
-    pub fn remove(&self, id: usize) -> Option<Arc<ShmObj>> {
-        let _ = SHM_MANAGER.id_alloc.lock().dealloc(id);
-        self.files.lock().remove(&id)
-    }
-}
 
-///Shm Id Allocator struct
-pub struct ShmIdAllocator {
-    cur: usize,
-    pool: BTreeSet<usize>
-}
+    pub fn get(&self, id: i32) -> Option<Arc<ShmObj>> {
+        self.0.lock().files.get(&id).cloned()
+    }
 
-impl ShmIdAllocator {
-    ///Create an empty `TidAllocator`
-    pub const fn new() -> Self {
-        Self {
-            cur: 0,
-            pool: BTreeSet::new()
-        }
-    }
-    ///Allocate a id
-    pub fn alloc(&mut self) -> Option<usize> {
-        let mut times = 1000;
-        loop {
-            if self.cur == usize::MAX {
-                self.cur = 0;
+    pub fn get_or_create(
+        &self,
+        key: i32,
+        size: usize,
+        flags: i32,
+        pid: usize,
+        owner: (u32, u32),
+    ) -> Result<i32, SysError> {
+        const IPC_CREAT: i32 = 0o1000;
+        const IPC_EXCL: i32 = 0o2000;
+        let mut table = self.0.lock();
+        if key != super::IPC_PRIVATE {
+            if let Some(&id) = table.keys.get(&key) {
+                if flags & (IPC_CREAT | IPC_EXCL) == IPC_CREAT | IPC_EXCL {
+                    return Err(SysError::EEXIST);
+                }
+                let ds = table.files[&id].shmid_ds.lock();
+                if !ds.may_read_write(owner.0, owner.1, ((flags | (flags >> 3) | (flags >> 6)) & 7) as u32) {
+                    return Err(SysError::EACCES);
+                }
+                if ds.segsz < size {
+                    return Err(SysError::EINVAL);
+                }
+                return Ok(id);
             }
-            self.cur += 1;
-            if self.pool.insert(self.cur) {
-                break Some(self.cur)
-            }
-            times -= 1;
-            if times == 0 {
-                break None;
+            if flags & IPC_CREAT == 0 {
+                return Err(SysError::ENOENT);
             }
         }
-    }
-    /// Allocate at a given id
-    /// If id is equal to 0, this function functions the same as function alloc
-    pub fn alloc_at(&mut self, id: usize) -> Option<usize> {
-        if id == 0 {
-            self.alloc()
-        } else if self.pool.contains(&id) {
-            None
-        } else {
-            self.cur = self.cur.max(id);
-            self.pool.insert(id);
-            Some(id)
+        if size == 0 || size.checked_add(Constant::PAGE_SIZE - 1).is_none() {
+            return Err(SysError::EINVAL);
         }
-    }
-    ///Recycle a id
-    pub fn dealloc(&mut self, id: usize) -> Result<(), ()> {
-        if self.pool.remove(&id) {
-            Ok(())
-        } else {
-            Err(())
+
+        let id = table.next_id;
+        table.next_id = id.checked_add(1).ok_or(SysError::ENOSPC)?;
+        let segment = Arc::new(ShmObj::new(id as usize, size, pid));
+        segment.shmid_ds.lock().perm = IpcPerm {
+            key, uid: owner.0, gid: owner.1, cuid: owner.0, cgid: owner.1,
+            mode: flags as u32 & 0o777, ..IpcPerm::default()
+        };
+        table.files.insert(id, segment);
+        if key != super::IPC_PRIVATE {
+            table.keys.insert(key, id);
         }
+        Ok(id)
+    }
+
+    pub fn remove(&self, id: i32, uid: u32) -> Result<(), SysError> {
+        let mut table = self.0.lock();
+        let segment = table.files.get(&id).ok_or(SysError::EINVAL)?;
+        let ds = segment.shmid_ds.lock();
+        if !ds.may_control(uid) {
+            return Err(SysError::EPERM);
+        }
+        let key = ds.perm.key;
+        drop(ds);
+        table.files.remove(&id);
+        if key != super::IPC_PRIVATE {
+            table.keys.remove(&key);
+        }
+        Ok(())
     }
 }

@@ -4,11 +4,13 @@ use alloc::sync::Arc;
 use async_trait::async_trait;
 use alloc::boxed::Box;
 
-use crate::{fs::{vfs::{file::SeekFrom, Dentry, File, FileInner}, OpenFlags}, sync::{mutex::SpinNoIrqLock, UPSafeCell}, syscall::SysError};
+use crate::{fs::{vfs::{file::SeekFrom, Dentry, File, FileInner, Inode}, OpenFlags, SuperBlock}, sync::{mutex::SpinNoIrqLock, UPSafeCell}, syscall::SysError};
 
 
 pub struct TmpFile {
     inner: UPSafeCell<FileInner>,
+    inode: Option<Arc<dyn Inode>>,
+    _mount: Option<Arc<dyn SuperBlock>>,
 }
 
 unsafe impl Send for TmpFile {}
@@ -17,7 +19,13 @@ unsafe impl Sync for TmpFile {}
 impl TmpFile {
     /// Construct an TmpFile from a dentry
     pub fn new(dentry: Arc<dyn Dentry>) -> Self {
+        let inode = dentry.inode();
+        let mount = inode.as_ref().and_then(|inode| {
+            inode.inode_inner().super_block.as_ref().and_then(|sb| sb.upgrade())
+        });
         Self {
+            inode,
+            _mount: mount,
             inner: UPSafeCell::new(FileInner { 
                 offset: AtomicUsize::new(0), 
                 dentry, 
@@ -27,13 +35,7 @@ impl TmpFile {
     }
 
     pub fn new_arc(dentry: Arc<dyn Dentry>) -> Arc<Self> {
-        Arc::new(Self {
-            inner: UPSafeCell::new(FileInner { 
-                offset: AtomicUsize::new(0), 
-                dentry, 
-                flags: SpinNoIrqLock::new(OpenFlags::empty()), 
-            }),
-        })
+        Arc::new(Self::new(dentry))
     }
 }
 
@@ -42,6 +44,9 @@ impl File for TmpFile {
     fn file_inner(&self) -> &FileInner {
         self.inner.exclusive_access()
     }
+    fn inode(&self) -> Result<Arc<dyn Inode>, SysError> {
+        self.inode.clone().ok_or(SysError::ENOENT)
+    }
     fn readable(&self) -> bool {
         self.flags().readable()
     }
@@ -49,33 +54,33 @@ impl File for TmpFile {
         self.flags().writable()
     }
     async fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, SysError> {
-        let inode = self.dentry().unwrap().inode().unwrap();
+        let inode = self.inode()?;
         inode.access()?;
         let size = if inode.cache().is_some() {
-            inode.cache_read_at(offset, buf).unwrap()
+            inode.cache_read_at(offset, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         } else {
-            inode.read_at(offset, buf).unwrap()
+            inode.read_at(offset, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         };
         Ok(size)
     }
     async fn write_at(&self, offset: usize, buf: &[u8]) -> Result<usize, SysError> {
-        let inode = self.dentry().unwrap().inode().unwrap();
+        let inode = self.inode()?;
         inode.modified()?;
         let size = if inode.cache().is_some() {
-            inode.cache_write_at(offset, buf).unwrap()
+            inode.cache_write_at(offset, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         } else {
-            inode.write_at(offset, buf).unwrap()
+            inode.write_at(offset, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         };
         Ok(size)
     }
     async fn read(&self, buf: &mut [u8]) -> Result<usize, SysError> {
-        let inode = self.dentry().unwrap().inode().unwrap();
+        let inode = self.inode()?;
         inode.access()?;
         log::debug!("[Tmp file] read start from pos {}", self.pos());
         let size = if inode.cache().is_some() {
-            inode.cache_read_at(self.pos(), buf).unwrap()
+            inode.cache_read_at(self.pos(), buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         } else {
-            inode.read_at(self.pos(), buf).unwrap()
+            inode.read_at(self.pos(), buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         };
         self.seek(SeekFrom::Current(size as i64)).expect("seek failed");
         log::debug!("finish, return {size}");
@@ -87,12 +92,12 @@ impl File for TmpFile {
         }
         let pos = self.pos();
         log::debug!("[Tmp file] writing {}, state: {:?}", self.dentry().unwrap().path(), self.dentry().unwrap().state());
-        let inode = self.dentry().unwrap().inode().unwrap();
+        let inode = self.inode()?;
         inode.modified()?;
         let size = if inode.cache().is_some() {
-            inode.cache_write_at(pos, buf).unwrap()
+            inode.cache_write_at(pos, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         } else {
-            inode.write_at(pos, buf).unwrap()
+            inode.write_at(pos, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         };
         log::debug!("[Tmp file] set pos at {}", pos + size);
         self.set_pos(pos + size);

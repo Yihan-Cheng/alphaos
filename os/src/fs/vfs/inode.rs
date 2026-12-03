@@ -90,6 +90,15 @@ pub trait Inode: DowncastSync {
     fn inode_inner(&self) -> &InodeInner {
         todo!()
     }
+    fn magic_link(&self) -> Option<Arc<dyn super::Dentry>> {
+        None
+    }
+    fn check_write_mount(&self) -> Result<(), SysError> {
+        let read_only = self.inode_inner().super_block.as_ref().and_then(Weak::upgrade)
+            .is_some_and(|sb| sb.inner().mount_flags().contains(super::fstype::MountFlags::MS_RDONLY));
+        if read_only { Err(SysError::EROFS) } else { Ok(()) }
+    }
+
     /// return Inode type
     fn inode_type(&self) -> InodeMode {
         self.inode_inner().mode().get_type()
@@ -199,6 +208,7 @@ impl dyn Inode {
     }
 
     pub fn modified(&self) -> Result<(), SysError> {
+        self.check_write_mount()?;
         self.inode_inner().update_atime();
         self.inode_inner().update_mtime();
         Ok(())

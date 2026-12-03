@@ -1,0 +1,108 @@
+{
+  "code_commit": "f5a663be649aabdceaafa3563350450bd63990e6",
+  "scope": "Official local QEMU, normal boot, 175 seconds per architecture, selected LTP syscall batch",
+  "platform_score": null,
+  "architectures": {
+    "riscv64": {
+      "status": "PARTIAL_TIMEOUT",
+      "stopped_in": "iozone-musl",
+      "kernel_sha256": "477d753ad29bcc8013b505552b0368835f37512c9d10046d2df2dc9eccb258b8",
+      "disk_sha256": "95973543db6b84a9a5e70f30da466ce292867aff5b689fb14c88dc9406e378b8",
+      "result": "tests/results/20261130T094227.515133Z-official-release-riscv64/result.json",
+      "result_sha256": "0823a581c8cb0a111bc554edea8de2de1f04fc440313beeb353936cda154fad0",
+      "groups": {
+        "ltp-musl": {
+          "records": 84,
+          "raw_score": 508.0
+        },
+        "ltp-glibc": {
+          "records": 84,
+          "raw_score": 512.0
+        },
+        "basic-musl": {
+          "records": 32,
+          "raw_score": 91.0
+        },
+        "basic-glibc": {
+          "records": 32,
+          "raw_score": 91.0
+        },
+        "busybox-musl": {
+          "records": 55,
+          "raw_score": 54.0
+        },
+        "busybox-glibc": {
+          "records": 55,
+          "raw_score": 54.0
+        },
+        "lua-musl": {
+          "records": 9,
+          "raw_score": 9.0
+        },
+        "lua-glibc": {
+          "records": 9,
+          "raw_score": 9.0
+        },
+        "libctest-musl": {
+          "records": 220,
+          "raw_score": 215.0
+        },
+        "libctest-glibc": {
+          "records": 220,
+          "raw_score": 173.0
+        }
+      }
+    },
+    "loongarch64": {
+      "status": "PARTIAL_TIMEOUT",
+      "stopped_in": "iozone-musl",
+      "kernel_sha256": "baba55d040f7b1e508ffcd8ce1842ae718bdbff56257f0cd2f42b2e5eab13935",
+      "disk_sha256": "1aa79d03cf41e2a80ae4ed43771101c1e67ec8db41c3c20b77792fe6b1b85b50",
+      "result": "tests/results/20261130T094227.625030Z-official-release-loongarch64/result.json",
+      "result_sha256": "43654ccf8960422635833bf5048f5fc004539cde8044829de50b51475a1bd381",
+      "groups": {
+        "ltp-musl": {
+          "records": 84,
+          "raw_score": 508.0
+        },
+        "ltp-glibc": {
+          "records": 84,
+          "raw_score": 512.0
+        },
+        "basic-musl": {
+          "records": 32,
+          "raw_score": 91.0
+        },
+        "basic-glibc": {
+          "records": 32,
+          "raw_score": 91.0
+        },
+        "busybox-musl": {
+          "records": 55,
+          "raw_score": 54.0
+        },
+        "busybox-glibc": {
+          "records": 55,
+          "raw_score": 54.0
+        },
+        "lua-musl": {
+          "records": 9,
+          "raw_score": 9.0
+        },
+        "lua-glibc": {
+          "records": 9,
+          "raw_score": 9.0
+        },
+        "libctest-musl": {
+          "records": 220,
+          "raw_score": 217.0
+        },
+        "libctest-glibc": {
+          "records": 220,
+          "raw_score": 177.0
+        }
+      }
+    }
+  },
+  "ltp_reference_points": 282.8478378321058
+}

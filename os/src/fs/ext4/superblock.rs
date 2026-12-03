@@ -1,4 +1,5 @@
 //! ext4 file system implement for the VFS super block
+use crate::{fs::devfs::loop_dev::LoopMount, syscall::SysError};
 use crate::fs::vfs::{Dentry, DentryInner, DentryState, Inode, SuperBlock, SuperBlockInner, DCACHE};
 use lwext4_rust::{Ext4BlockWrapper, Ext4File, InodeTypes, KernelDevOp};
 use super::{disk::Disk, Ext4Dentry};
@@ -32,13 +33,37 @@ unsafe extern "C" fn unlock_mount() {
     }
 }
 
+struct AccessGuard;
+
+impl AccessGuard {
+    fn new() -> Self {
+        unsafe { lock_mount(); }
+        Self
+    }
+}
+
+impl Drop for AccessGuard {
+    fn drop(&mut self) {
+        unsafe { unlock_mount(); }
+    }
+}
+
+struct MountedBlock(Option<Ext4BlockWrapper<Disk>>);
+
+impl Drop for MountedBlock {
+    fn drop(&mut self) {
+        let _access = AccessGuard::new();
+        drop(self.0.take());
+    }
+}
+
 #[allow(dead_code)]
 /// EXT4 FS super block
 pub struct Ext4SuperBlock {
     /// basic data
     inner: SuperBlockInner,
     /// lwext4 object to control file system
-    block: Ext4BlockWrapper<Disk>,
+    block: MountedBlock,
 }
 
 unsafe impl Send for Ext4SuperBlock {}
@@ -50,12 +75,33 @@ impl Ext4SuperBlock {
     pub fn new(inner: SuperBlockInner, mount_point: &'static str, device_name: &'static str) -> Arc<dyn SuperBlock> {
         log::info!("mount a ext fs at {}, device name {}", mount_point, device_name);
         let block_device = inner.device.as_ref().unwrap().clone();
-        let disk = Disk::new(block_device);
-        let block = Ext4BlockWrapper::<Disk>::new(disk, mount_point, device_name).expect("failed to create ext4fs");
-        let path = CString::new(mount_point).expect("invalid ext4 mount path");
+        Self::mount(inner, Disk::new(block_device), mount_point, device_name, false, false)
+            .expect("failed to create ext4fs")
+    }
+
+    pub fn from_loop(
+        inner: SuperBlockInner, device: LoopMount, mount_point: &str, device_name: &str,
+        read_only: bool, journal: bool,
+    ) -> Result<Arc<dyn SuperBlock>, SysError> {
+        Self::mount(inner, Disk::from_loop(device), mount_point, device_name, read_only, journal)
+    }
+
+    fn mount(
+        inner: SuperBlockInner, disk: Disk, mount_point: &str, device_name: &str,
+        read_only: bool, journal: bool,
+    ) -> Result<Arc<dyn SuperBlock>, SysError> {
+        let _access = AccessGuard::new();
+        let mut block = Ext4BlockWrapper::<Disk>::mount(disk, mount_point, device_name, read_only)
+            .map_err(SysError::from_i32)?;
+        let path = CString::new(mount_point).map_err(|_| SysError::EINVAL)?;
         let rc = unsafe { ext4_mount_setup_locks(path.as_ptr(), &EXT4_LOCKS) };
-        assert_eq!(rc, 0, "failed to register ext4 mount lock");
-        Arc::new(Self {inner, block})
+        if rc != 0 {
+            return Err(SysError::from_i32(rc));
+        }
+        if journal && !read_only {
+            block.start_journal().map_err(SysError::from_i32)?;
+        }
+        Ok(Arc::new(Self { inner, block: MountedBlock(Some(block)) }))
     }
 }
 

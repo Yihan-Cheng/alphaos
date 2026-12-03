@@ -6,7 +6,7 @@ use hashbrown::HashMap;
 use log::{info, warn};
 use smoltcp::time;
 
-use crate::{mm::{translate_uva_checked, vm::{PageFaultAccessType, UserVmSpaceHal}, UserPtrRaw}, processor::context::SumGuard, signal::{SigSet, SIGKILL, SIGSTOP}, sync::mutex::SpinNoIrqLock, task::{self, current_task, manager::TASK_MANAGER, task::TaskControlBlock}, timer::{self, ffi::TimeSpec, get_current_time_duration, timed_task::suspend_timeout}, utils::{suspend_now, SendWrapper}};
+use crate::{mm::{translate_uva_checked, vm::{PageFaultAccessType, UserVmSpaceHal}, UserPtrRaw}, processor::context::SumGuard, signal::{SigSet, SIGKILL, SIGSTOP}, sync::mutex::SpinNoIrqLock, task::{self, current_task, manager::TASK_MANAGER, task::TaskControlBlock}, timer::{self, clock::{CLOCK_DEVIATION, CLOCK_MONOTONIC, CLOCK_REALTIME}, ffi::TimeSpec, get_current_time_duration, timed_task::suspend_timeout}, utils::{suspend_now, SendWrapper}};
 
 use super::{SysError, SysResult};
 
@@ -122,9 +122,10 @@ pub async fn sys_futex(
                     if uaddr.load(Ordering::Acquire) != val {
                         return Err(SysError::EAGAIN);
                     }
-                    let is_abs = is_realtime || futex_op == FutexOp::WaitBitset;
-                    if is_abs {
-                        let cur = get_current_time_duration();
+                    if futex_op == FutexOp::WaitBitset {
+                        let clock = if is_realtime { CLOCK_REALTIME } else { CLOCK_MONOTONIC };
+                        let offset = unsafe { CLOCK_DEVIATION[clock] };
+                        let cur = get_current_time_duration().saturating_add(offset);
                         if raw_timeout <= cur {
                             return Err(SysError::ETIMEOUT);
                         }

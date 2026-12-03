@@ -14,7 +14,7 @@ use log::info;
 
 use crate::{
     config::PAGE_SIZE,
-    ipc::sysv::SHM_MANAGER,
+    ipc::sysv::ShmObj,
     mm::{
         vm::{self, MapFlags, UserVmArea, UserVmAreaType, UserVmFile, UserVmSpaceHal},
         UserSliceRaw, UserVmSpace,
@@ -106,7 +106,8 @@ impl From<MmapProt> for MapPerm {
             ret |= Self::R;
         }
         if prot.contains(MmapProt::PROT_WRITE) {
-            ret |= Self::W;
+            // RISC-V reserves writable leaf PTEs without the read bit.
+            ret |= Self::R | Self::W;
         }
         if prot.contains(MmapProt::PROT_EXEC) {
             ret |= Self::X;
@@ -166,12 +167,18 @@ pub fn sys_mmap(
                         length,
                         perm,
                         flags,
-                        SHM_MANAGER.alloc(length, task.pid()),
+                        Some(ShmObj::anonymous(length, task.pid())),
                     )
                 })?;
                 Ok(start_va.0 as _)
             } else {
                 let file = task.with_fd_table(|t| t.get_file(fd))?;
+                if perm.contains(MapPerm::W) {
+                    if !file.writable() {
+                        return Err(SysError::EACCES);
+                    }
+                    file.inode()?.check_write_mount()?;
+                }
                 let start_va = task.with_mut_vm_space(|m| {
                     m.alloc_mmap_area(addr, length, perm, flags, file, offset)
                 })?;

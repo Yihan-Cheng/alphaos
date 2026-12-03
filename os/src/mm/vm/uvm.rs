@@ -294,7 +294,14 @@ impl UserVmSpace {
         };
         let range_va = range.start.start_addr()..range.end.start_addr();
         let start = range_va.start;
-        let vma = UserVmArea::new_mmap(range_va, perm, flags, UserVmFile::File(file.clone()), offset, len);
+        let mut vma = UserVmArea::new_mmap(range_va, perm, flags, UserVmFile::File(file.clone()), offset, len);
+        if vma.map_flags.contains(MapFlags::SHARED) && file.writable() {
+            if let Ok(inode) = file.inode() {
+                if let Ok(tmp) = inode.downcast_arc::<crate::fs::tmpfs::inode::TmpInode>() {
+                    vma.memfd_mapping = tmp.begin_shared_mapping(perm.contains(MapPerm::W))?;
+                }
+            }
+        }
         self.push_area(vma, None);
         Ok(start)
     }
@@ -438,6 +445,11 @@ impl UserVmSpace {
                     if let UserVmFile::File(ref file) = vma.file {
                         if !file.writable() {
                             return Err(SysError::EACCES);
+                        }
+                        let inode = file.inode()?;
+                        inode.check_write_mount()?;
+                        if let Some(tmp) = inode.downcast_ref::<crate::fs::tmpfs::inode::TmpInode>() {
+                            tmp.check_shared_write(vma.memfd_mapping.as_ref())?;
                         }
                     }
                 }
@@ -791,6 +803,7 @@ impl UserVmArea {
             map_perm: self.map_perm,
             vma_type: self.vma_type,
             file: self.file.clone(),
+            memfd_mapping: self.memfd_mapping.clone(),
             offset: new_offset,
             map_flags: self.map_flags,
             len: new_len
@@ -842,6 +855,7 @@ impl UserVmArea {
             map_perm: self.map_perm.clone(), 
             vma_type: self.vma_type.clone(),
             file: self.file.clone(),
+            memfd_mapping: self.memfd_mapping.clone(),
             map_flags: self.map_flags.clone(),
             offset: self.offset,
             len: self.len
@@ -913,9 +927,9 @@ impl UserVmArea {
                     unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
                     return Ok(());
                 }
-                let old_frame = self.frames.get_mut(&vpn).unwrap();
+                let old_frame = self.frames.get_mut(&vpn).ok_or(())?;
                 if old_frame.get_owners() > 1 {
-                    let new_frame = frames_alloc(1).unwrap();
+                    let new_frame = frames_alloc(1).ok_or(())?;
                     new_frame.range_ppn.get_slice_mut::<usize>().copy_from_slice(
                         old_frame.range_ppn.get_slice()
                     );
@@ -1012,6 +1026,7 @@ impl Clone for UserVmArea {
             map_perm: self.map_perm.clone(), 
             frames,
             file: self.file.clone(),
+            memfd_mapping: self.memfd_mapping.clone(),
             map_flags: self.map_flags.clone(),
             offset: self.offset,
             len: self.len

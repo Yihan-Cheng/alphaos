@@ -1,6 +1,7 @@
+pub mod msg;
 mod shm;
 
-pub use shm::{ShmObj, SHM_MANAGER, ShmIdDs};
+pub use shm::{ShmObj, SHM_MANAGER, ShmStat};
 
 /// ipc private
 pub const IPC_PRIVATE: i32 = 0;
@@ -13,6 +14,8 @@ pub struct IpcPerm {
     gid: u32,
     cuid: u32,
     cgid: u32,
-    mode: u16,
-    seq: u16,
+    mode: u32,
+    seq: u32,
+    pad: u32,
+    reserved: [u64; 2],
 }

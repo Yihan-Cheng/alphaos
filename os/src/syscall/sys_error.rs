@@ -84,8 +84,16 @@ pub enum SysError {
     ENOTEMPTY = 39,
     /// Too many symbolic links encountered
     ELOOP = 40,
+    /// No message of the requested type
+    ENOMSG = 42,
+    /// IPC object removed while waiting
+    EIDRM = 43,
+    /// No extended attribute with the requested name
+    ENODATA = 61,
     /// Timer expired   
     ETIME = 62,
+    /// Value too large for the ABI type
+    EOVERFLOW = 75,
     /// Socket operation on non-socket
     ENOTSOCK = 88,
     /// sendmsg bigger than biggest message

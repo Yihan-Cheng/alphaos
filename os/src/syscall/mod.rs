@@ -99,6 +99,7 @@ pub enum SyscallId {
     SYSCALL_PERSONALITY = 92,
     SYSCALL_EXIT = 93,
     SYSCALL_EXIT_GROUP = 94,
+    SYSCALL_WAITID = 95,
     SYSCALL_SET_TID_ADDRESS = 96,
     SYSCALL_FUTEX = 98,
     SYSCALL_SET_ROBUST_LIST = 99,
@@ -288,6 +289,7 @@ pub use fs::*;
 use futex::{sys_futex, sys_get_robust_list, sys_set_robust_list, FUTEX_OWNER_DIED, FUTEX_TID_MASK, FUTEX_WAITERS};
 use hal::{addr::VirtAddr, println};
 use io::*;
+use crate::ipc::sysv::msg::{sys_msgctl, sys_msgget, sys_msgrcv, sys_msgsnd};
 use ipc::sysv::{sys_shmat, sys_shmctl, sys_shmdt, sys_shmget};
 use misc::*;
 use mm::{sys_mmap, sys_mprotect, sys_mremap, sys_munmap};
@@ -315,18 +317,10 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
     // log::warn!("task: {}, id: {},  syscall: {:?}, args: {:x?}", current_task().unwrap().tid() , num, syscall_id, args);
 
     let result = match syscall_id { 
-        SYSCALL_SETXATTR => sys_temp(syscall_id),
-        SYSCALL_LSETXATTR => sys_temp(syscall_id),
-        SYSCALL_FSETXATTR => sys_temp(syscall_id),
-        SYSCALL_GETXATTR => sys_temp(syscall_id),
-        SYSCALL_LGETXATTR => sys_temp(syscall_id),
-        SYSCALL_FGETXATTR => sys_temp(syscall_id),
-        SYSCALL_LISTXATTR => sys_temp(syscall_id),
-        SYSCALL_LLISTXATTR => sys_temp(syscall_id),
-        SYSCALL_FLISTXATTR => sys_temp(syscall_id),
-        SYSCALL_REMOVEXATTR => sys_temp(syscall_id),
-        SYSCALL_LREMOVEXATTR => sys_temp(syscall_id),
-        SYSCALL_FREMOVEXATTR => sys_temp(syscall_id),
+        SYSCALL_SETXATTR | SYSCALL_LSETXATTR | SYSCALL_FSETXATTR |
+        SYSCALL_GETXATTR | SYSCALL_LGETXATTR | SYSCALL_FGETXATTR |
+        SYSCALL_LISTXATTR | SYSCALL_LLISTXATTR | SYSCALL_FLISTXATTR |
+        SYSCALL_REMOVEXATTR | SYSCALL_LREMOVEXATTR | SYSCALL_FREMOVEXATTR => sys_xattr(syscall_id, args),
         SYSCALL_IO_GETEVENTS => sys_temp(syscall_id),
         SYSCALL_GETCWD => sys_getcwd(args[0] as usize, args[1] as usize),
         SYSCALL_EVENTFD => sys_allocfd(syscall_id),
@@ -342,20 +336,20 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_IOCTL => sys_ioctl(args[0], args[1], args[2]),
         SYSCALL_IOPRIO_SET => sys_temp(syscall_id),
         SYSCALL_IOPRIO_GET => sys_temp(syscall_id),
-        SYSCALL_MKNODAT => sys_temp(syscall_id),
+        SYSCALL_MKNODAT => sys_mknodat(args[0] as isize, args[1] as *const u8, args[2] as u32),
         SYSCALL_FLOCK => sys_temp(syscall_id),
         SYSCALL_OPENAT => sys_openat(args[0] as isize , args[1] as *const u8, args[2] as i32, args[3] as u32),
         SYSCALL_MKDIR => sys_mkdirat(args[0] as isize, args[1] as *const u8, args[2] as usize),
-        SYSCALL_UNLINKAT => sys_unlinkat(args[0] as isize, args[1] as *const u8, args[3] as i32),
+        SYSCALL_UNLINKAT => sys_unlinkat(args[0] as isize, args[1] as *const u8, args[2] as i32),
         SYSCALL_SYMLINKAT => sys_symlinkat(args[0] as *const u8, args[1] as isize, args[2] as *const u8),
         SYSCALL_LINKAT => sys_linkat(args[0] as isize, args[1] as *const u8, args[2] as isize, args[3] as *const u8, args[4] as i32),
         SYSCALL_MOUNT => sys_mount(args[0] as *const u8, args[1] as *const u8, args[2] as *const u8, args[3] as u32, args[4] as usize),
         SYSCALL_STATFS => sys_statfs(args[0], args[1]),
-        SYSCALL_FSTATFS => sys_temp(syscall_id),
+        SYSCALL_FSTATFS => sys_fstatfs(args[0], args[1]),
         SYSCALL_TRUNCATE => sys_truncate(args[0] as *const u8, args[1]),
         SYSCALL_FTRUNCATE => sys_ftruncate(args[0], args[1]),
-        SYSCALL_FALLOCATE => sys_temp(syscall_id),
-        SYSCALL_FACCESSAT => sys_faccessat(args[0] as isize, args[1] as *const u8, args[2], args[3] as i32),
+        SYSCALL_FALLOCATE => sys_fallocate(args[0], args[1] as u32, args[2], args[3]),
+        SYSCALL_FACCESSAT => sys_faccessat2(args[0] as isize, args[1] as *const u8, args[2] as i32, 0),
         SYSCALL_UMOUNT2 => sys_umount2(args[0] as *const u8, args[1] as u32),
         SYSCALL_CHDIR => sys_chdir(args[0] as *const u8),
         SYSCALL_FCHDIR => sys_fchdir(args[0]),
@@ -460,10 +454,10 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_MQ_TIMEDSEND => sys_mq_timedsend(args[0], args[1], args[2], args[3],args[4]).await,
         SYSCALL_MQ_TIMEDRECEIVE => sys_mq_timedreceive(args[0], args[1], args[2], args[3], args[4]).await,
         SYSCALL_MQ_UNLINK => sys_mq_unlink(args[0]),
-        SYSCALL_MSGGET => sys_temp(syscall_id),
-        SYSCALL_MSGCTL => sys_temp(syscall_id),
-        SYSCALL_MSGRCV => sys_temp(syscall_id),
-        SYSCALL_MSGSND =>sys_temp(syscall_id),
+        SYSCALL_MSGGET => sys_msgget(args[0] as i32, args[1] as i32),
+        SYSCALL_MSGCTL => sys_msgctl(args[0] as i32, args[1] as i32, args[2]),
+        SYSCALL_MSGRCV => sys_msgrcv(args[0] as i32, args[1], args[2], args[3] as isize, args[4] as i32).await,
+        SYSCALL_MSGSND => sys_msgsnd(args[0] as i32, args[1], args[2], args[3] as i32).await,
         SYSCALL_SHMGET => sys_shmget(args[0] as _, args[1] as _, args[2] as _),
         SYSCALL_SHMCTL => sys_shmctl(args[0] as _, args[1] as _, UserPtrRaw::new(args[2] as *mut _)),
         SYSCALL_SHMAT => sys_shmat(args[0] as _, VirtAddr::from(args[1]), args[2] as _),
@@ -472,7 +466,8 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_GETPGID => sys_getpgid(args[0]),
         SYSCALL_CLONE => sys_clone(args[0] as u64, args[1].into(), args[2].into(), args[3].into(), args[4].into()).await,
         SYSCALL_CLONE3 => sys_clone3(args[0], args[1]).await,
-        SYSCALL_WAITPID => sys_waitpid(args[0] as isize, args[1], args[2] as i32).await,
+        SYSCALL_WAITPID => sys_waitpid(args[0] as i32, args[1], args[2] as i32, args[3]).await,
+        SYSCALL_WAITID => sys_waitid(args[0] as i32, args[1] as i32, args[2], args[3] as i32, args[4]).await,
         SYSCALL_SETHOSTNAME => sys_sethostname(args[0], args[1]).await,
         SYSCALL_SETDOMAINNAME =>  sys_setdomainname(args[0], args[1]),
         SYSCALL_PRLIMIT64 => sys_prlimit64(args[0], args[1] as i32, args[2], args[3]),
@@ -491,10 +486,10 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         },
         SYSCALL_FADVISE64 => sys_fadvise(args[0], args[1], args[2], args[3] as i32),
         SYSCALL_MREMAP => sys_mremap(VirtAddr::from(args[0]), args[1], args[2], args[3] as i32, args[4]),
-        SYSCALL_FANOTIFY_INIT => sys_fanotify_init(args[0] as u32, args[1] as u32),
-        SYSCALL_FANOTIFY_MARK => sys_temp(syscall_id),
-        SYSCALL_NAME_TO_HANDLE_AT => sys_temp(syscall_id),
-        SYSCALL_OPEN_BY_HANDLE_AT => sys_temp(syscall_id),
+        SYSCALL_FANOTIFY_INIT => crate::fs::fanotify::sys_fanotify_init(args[0] as u32, args[1] as u32),
+        SYSCALL_FANOTIFY_MARK => crate::fs::fanotify::sys_fanotify_mark(args[0], args[1] as u32, args[2] as u64, args[3] as isize, args[4] as *const u8),
+        SYSCALL_NAME_TO_HANDLE_AT => crate::fs::file_handle::sys_name_to_handle_at(args[0] as isize, args[1] as *const u8, args[2], args[3], args[4] as i32),
+        SYSCALL_OPEN_BY_HANDLE_AT => Err(SysError::EOPNOTSUPP),
         SYSCALL_CLOCKADJTIME => sys_clock_adjtime(args[0], args[1]),
         SYSCALL_SENDMMSG => sys_temp(syscall_id),
         SYSCALL_PROCESS_VM_READV => sys_process_vm_readv(args[0] as i32, args[1], args[2], args[3], args[4], args[5]),
@@ -504,7 +499,7 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_SCHED_SETATTR => sys_temp(syscall_id),
         SYSCALL_RENAMEAT2 => sys_renameat2(args[0] as isize, args[1] as *const u8, args[2] as isize, args[3] as *const u8, args[4] as i32),
         SYSCALL_GETRANDOM => sys_getrandom(args[0], args[1], args[2]),
-        SYSCALL_GETRLIMIT => sys_temp(syscall_id),
+        SYSCALL_GETRLIMIT => sys_getrlimit(args[0] as i32, args[1]),
         SYSCALL_PREADV2 => sys_preadv2(args[0], args[1], args[2], args[3], args[4] as i32).await,
         SYSCALL_PWRITEV2 => sys_pwritev2(args[0], args[1], args[2], args[3], args[4] as i32).await,
         SYSCALL_PKEY_DISABLEACCESS => sys_temp(syscall_id),
@@ -564,7 +559,7 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_FSOPEN => sys_allocfd(syscall_id),
         SYSCALL_PIDFD_OPEN => sys_allocfd(syscall_id),
         SYSCALL_FSPICK => sys_allocfd(syscall_id),
-        SYSCALL_MEMFD_CREATE => sys_allocfd(syscall_id),
+        SYSCALL_MEMFD_CREATE => sys_memfd_create(args[0] as *const u8, args[1] as u32),
         SYSCALL_OPEN_TREE => sys_allocfd(syscall_id),
         /* 
         _ => { 

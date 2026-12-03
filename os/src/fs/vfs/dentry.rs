@@ -14,12 +14,10 @@ use log::{info, warn};
 
 /// basic dentry object
 pub struct DentryInner {
-    /// name of the inode it points to
-    pub name: String,
+    /// Name and parent change together when a tmpfs entry is renamed.
+    location: SpinNoIrqLock<(String, Option<Weak<dyn Dentry>>)>,
     /// inode it points to
     pub inode: SpinNoIrqLock<Option<Arc<dyn Inode>>>,
-    /// parent
-    pub parent: Option<Weak<dyn Dentry>>,
     /// children
     /// in the case of mount a fs under another fs
     /// we cannot get the child using inode
@@ -27,6 +25,8 @@ pub struct DentryInner {
     pub children: SpinNoIrqLock<BTreeMap<String, Arc<dyn Dentry>>>,
     /// state
     pub state: SpinNoIrqLock<DentryState>,
+    /// A filesystem covering this directory during pathname traversal.
+    pub mounted: SpinNoIrqLock<Option<Arc<dyn SuperBlock>>>,
 }
 
 impl DentryInner {
@@ -37,12 +37,16 @@ impl DentryInner {
     ) -> Self {
         let inode = SpinNoIrqLock::new(None);
         Self {
-            name: name.to_string(),
+            location: SpinNoIrqLock::new((name.to_string(), parent.map(|p| Arc::downgrade(&p)))),
             inode,
-            parent: parent.map(|p| Arc::downgrade(&p)),
             children: SpinNoIrqLock::new(BTreeMap::new()),
             state: SpinNoIrqLock::new(DentryState::UNUSED),
+            mounted: SpinNoIrqLock::new(None),
         }
+    }
+
+    pub(crate) fn parent_dentry(&self) -> Option<Arc<dyn Dentry>> {
+        self.location.lock().1.as_ref().and_then(Weak::upgrade)
     }
 }
 
@@ -50,6 +54,7 @@ impl DentryInner {
 pub trait Dentry: Send + Sync {
     /// get the inner dentry
     fn dentry_inner(&self) -> &DentryInner;
+    fn bind_backing(&self) -> Option<Arc<dyn Dentry>> { None }
     /// construct a new Self type dentry
     fn new(
         &self,
@@ -81,7 +86,7 @@ pub trait Dentry: Send + Sync {
     }
     /// tidier way to get parent
     fn parent(&self) -> Option<Arc<dyn Dentry>> {
-        self.dentry_inner().parent.as_ref().map(|p| p.upgrade().unwrap())
+        self.dentry_inner().parent_dentry()
     }
     /// get all children
     fn children(&self) -> BTreeMap<String, Arc<dyn Dentry>> {
@@ -100,8 +105,15 @@ pub trait Dentry: Send + Sync {
         self.dentry_inner().children.lock().remove(name);
     }
     /// tider way to get name
-    fn name(&self) -> &str {
-        &self.dentry_inner().name
+    fn name(&self) -> String {
+        self.dentry_inner().location.lock().0.clone()
+    }
+    fn location(&self) -> (String, Option<Arc<dyn Dentry>>) {
+        let location = self.dentry_inner().location.lock();
+        (location.0.clone(), location.1.as_ref().and_then(Weak::upgrade))
+    }
+    fn relocate(&self, parent: &Arc<dyn Dentry>, name: String) {
+        *self.dentry_inner().location.lock() = (name, Some(Arc::downgrade(parent)));
     }
     /// get the state
     fn state(&self) -> DentryState {
@@ -117,18 +129,24 @@ pub trait Dentry: Send + Sync {
     }
     /// get the absolute path of the dentry
     fn path(&self) -> String {
-        if let Some(p) = self.parent() {
+        let (name, parent) = self.location();
+        if let Some(p) = parent {
             let p_path = p.path();
             if p_path == "/" {
-                p_path + self.name()
+                p_path + &name
             } else {
-                p_path + "/" + self.name()
+                p_path + "/" + &name
             }
         } else {
             // no parent: at the root
             String::from("/")
         }
     }
+    /// Look up a virtual child that should not be retained in the directory cache.
+    fn lookup_uncached_child(self: Arc<Self>, _name: &str) -> Option<Arc<dyn Dentry>> {
+        None
+    }
+
     /// load all child dentry 
     /// can also be use to update
     /// since the on-disk fs dentry dont know child until lookup by inode
@@ -145,6 +163,47 @@ pub trait Dentry: Send + Sync {
 }
 
 impl dyn Dentry {
+    fn mounted_view(self: Arc<Self>) -> Arc<Self> {
+        if let Some(root) = super::bind::mounted_at(self.as_ref()) {
+            return root;
+        }
+        let root = self.dentry_inner().mounted.lock().as_ref().map(|sb| sb.root());
+        root.unwrap_or(self)
+    }
+
+    pub fn is_mount_root(&self) -> bool {
+        super::bind::cover_of(self).is_some() || self.parent()
+            .and_then(|parent| parent.get_child(&self.name()))
+            .is_some_and(|covered| {
+                covered.dentry_inner().mounted.lock().as_ref()
+                    .is_some_and(|sb| core::ptr::addr_eq(sb.root().as_ref(), self))
+            })
+    }
+
+    pub fn has_active_children(&self) -> bool {
+        self.children().values().any(|child| !child.is_negative())
+    }
+
+    pub fn contains_mount(&self) -> bool {
+        self.is_mount_root() || self.children_contain_mount()
+    }
+
+    fn children_contain_mount(&self) -> bool {
+        self.dentry_inner().children.lock().values().any(|child| {
+            child.dentry_inner().mounted.lock().is_some()
+                || super::bind::mounted_at(child.as_ref()).is_some() || child.children_contain_mount()
+        })
+    }
+
+    pub fn mount_tree_busy(&self) -> bool {
+        self.dentry_inner().children.lock().values().any(|child| {
+            Arc::strong_count(child) > 1
+                || child.dentry_inner().mounted.lock().is_some()
+                || super::bind::mounted_at(child.as_ref()).is_some()
+                || child.mount_tree_busy()
+        })
+    }
+
     
     /// find the dentry by given path
     /// first look up the dcache
@@ -153,45 +212,11 @@ impl dyn Dentry {
     pub fn find(self: &Arc<Self>, path: &str) -> Result<Option<Arc<dyn Dentry>>, SysError> {
         // the path should be relative!
         let path = path.trim_start_matches("/");
-        let mut current = self.clone();
+        let current = self.clone();
         if path.is_empty() {
             return Ok(Some(current))
         }
-        log::debug!("path {}", path);
-        let normalize_path = {
-            let mut compoents = Vec::new();
-            for compoent in path.split("/") {
-                match compoent {
-                    "" | "." => continue,
-                    ".." => {
-                        current = current.parent().ok_or(SysError::ENOENT)?;
-                    }
-                    name => {
-                        compoents.push(name);
-                    }
-                }
-            }
-
-            compoents.join("/")
-        };
-        log::debug!("normalize path: {}", normalize_path);
-
-        // dcache lock must be release before calling other dentry trait
-        {
-            let cache = DCACHE.lock();
-            let abs_path = current.path() + &normalize_path;
-            //info!("[DCACHE] try to get {}", abs_path);
-            if let Some(dentry) = cache.get(&abs_path) {
-                //info!("[DCACHE] hit one: {:?}", dentry.name());
-                if dentry.state() == DentryState::NEGATIVE {
-                    return Ok(None);
-                } else {
-                    return Ok(Some(dentry.clone()));
-                }  
-            }
-        }
-        //info!("[DCACHE] miss one: {:?}, start to search from {}", path, self.path());
-        let dentry = current.clone().walk(path)?;
+        let dentry = current.walk(path)?;
         if dentry.state() == DentryState::NEGATIVE {
             info!("[DENTRY] invalid path! {}", dentry.path());
             Ok(None)
@@ -217,16 +242,18 @@ impl dyn Dentry {
         // if the element exist, keeping walking
         // if not exist, stop.
         for name in name_vec.iter() {
-            if let Some(child_dentry) = current_dentry.get_child(name) {
+            if let Some(child_dentry) = current_dentry.get_child(name)
+                .or_else(|| current_dentry.clone().lookup_uncached_child(name))
+            {
                 // first look into self children field
                 // if find, just keep walking
-                current_dentry = child_dentry;
+                current_dentry = child_dentry.mounted_view();
             } else {
                 // not found, try to update the children
                 current_dentry.clone().load_child_dentry()?;
                 if let Some(child_dentry) = current_dentry.get_child(name) {
                     // after update find child
-                    current_dentry = child_dentry;
+                    current_dentry = child_dentry.mounted_view();
                 } else {
                     // child not exist
                     // create a negative dentry
@@ -262,7 +289,11 @@ impl dyn Dentry {
                 return Ok(current)
             }
 
-            let mode = current.inode().unwrap().inode_inner().mode();
+            let inode = current.inode().ok_or(SysError::ENOENT)?;
+            if let Some(target) = inode.magic_link() {
+                return Ok(target);
+            }
+            let mode = inode.inode_inner().mode();
             // log::info!("[walk] mode {:?}", mode);
             if mode.contains(InodeMode::LINK) {
                 // follow to the next
@@ -277,9 +308,9 @@ impl dyn Dentry {
                     new_path = path;
                 } else {
                     let parent = current.parent().unwrap().path();
-                    new_path = rel_path_to_abs(&parent, &path).unwrap();
+                    new_path = rel_path_to_abs(&parent, &path).ok_or(SysError::ENOENT)?;
                 }
-                let new_dentry = global_find_dentry(&new_path).unwrap();
+                let new_dentry = global_find_dentry(&new_path)?;
                 current = new_dentry;
             } else {
                 return Ok(current)
@@ -341,6 +372,15 @@ pub fn global_update_dentry(path: &str, inode: Arc<dyn Inode>) -> Result<(), Sys
         dentry.set_inode(inode);
     }
     return Ok(())
+}
+
+/// Remove the cached name while preserving references held by open files.
+pub fn global_uncache_dentry(dentry: &Arc<dyn Dentry>) {
+    let path = dentry.path();
+    let mut cache = DCACHE.lock();
+    if cache.get(&path).is_some_and(|cached| Arc::ptr_eq(cached, dentry)) {
+        cache.remove(&path);
+    }
 }
 
 pub fn global_update_path(path: &str, dentry: Arc<dyn Dentry>) {

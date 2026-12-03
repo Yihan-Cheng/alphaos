@@ -26,7 +26,7 @@ use crate::mm::KVMSPACE;
 use crate::signal::{SigInfo, SIGILL, SIGKILL, SIGSEGV, SIGTRAP};
 use crate::utils::timer::TimerGuard;
 use hal::addr::VirtAddr;
-use crate::syscall::SyscallId::{SYSCALL_CLOCK_NANOSLEEP, SYSCALL_GETPRIORITY, SYSCALL_NANOSLEEP};
+use crate::syscall::SyscallId::{SYSCALL_CLOCK_NANOSLEEP, SYSCALL_GETPRIORITY, SYSCALL_MSGRCV, SYSCALL_MSGSND, SYSCALL_NANOSLEEP};
 use crate::utils::async_utils::yield_now;
 use crate::executor;
 use crate::processor::context::SumGuard;
@@ -84,11 +84,13 @@ pub async fn user_trap_handler() -> bool {
             cx.set_ret_nth(0, result as usize);
             // warn!("syscall {} ret {}", cx.syscall_id(), cx.ret_nth(0));
 
-            // Sleep syscalls return EINTR even when the handler requests SA_RESTART.
+            // Sleep and SysV send/receive return EINTR even with SA_RESTART.
             if result == -(SysError::EINTR as isize)
                 && syscall_id != SYSCALL_GETPRIORITY as usize
                 && syscall_id != SYSCALL_CLOCK_NANOSLEEP as usize
                 && syscall_id != SYSCALL_NANOSLEEP as usize
+                && syscall_id != SYSCALL_MSGSND as usize
+                && syscall_id != SYSCALL_MSGRCV as usize
             {
                 log::warn!("[user_trap_handler] task {} syscall is interrupted", cx.syscall_id());
                 return true;

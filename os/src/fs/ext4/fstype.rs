@@ -10,7 +10,8 @@ use crate::fs::vfs::{
 };
 use crate::fs::SuperBlock;
 
-use alloc::string::ToString;
+use alloc::{format, string::ToString};
+use crate::{fs::devfs::loop_dev::LoopMount, syscall::SysError};
 use lwext4_rust::InodeTypes;
 use alloc::sync::Arc;
 
@@ -27,6 +28,25 @@ impl Ext4FSType {
         Arc::new(Self{
             inner: FSTypeInner::new(name),
         })
+    }
+
+    pub fn create_mount(
+        fs: Arc<dyn FSType>, device: LoopMount, cover: &Arc<dyn Dentry>, flags: MountFlags,
+    ) -> Result<Arc<dyn SuperBlock>, SysError> {
+        let journal = fs.name() != "ext2";
+        let inner = SuperBlockInner::new(None, fs);
+        let name = format!("vol{:08x}", inner.filesystem_id()[0] as u32);
+        let backend_path = format!("{name}/");
+        inner.set_mount_flags(flags);
+        let sb = Ext4SuperBlock::from_loop(
+            inner, device, &backend_path, &name, flags.contains(MountFlags::MS_RDONLY), journal,
+        )?;
+        let root = Ext4Dentry::new(&cover.name(), cover.parent());
+        root.set_inode(Arc::new(Ext4Inode::new(
+            Arc::downgrade(&sb), &backend_path, InodeTypes::EXT4_DE_DIR,
+        )));
+        sb.set_root_dentry(root);
+        Ok(sb)
     }
 }
 

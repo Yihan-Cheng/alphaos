@@ -5,6 +5,8 @@
 //! five handlers for five default Action
 
 use log::*;
+use core::sync::atomic::Ordering;
+use crate::signal::SigInfo;
 
 use crate::{signal::{SigSet, SIGABRT, SIGALRM, SIGBUS, SIGCHLD, SIGCONT, SIGFPE, SIGHUP, SIGILL, SIGINT, SIGIO, SIGKILL, SIGPIPE, SIGPROF, SIGPWR, SIGQUIT, SIGRTMAX, SIGSEGV, SIGSTKFLT, SIGSTOP, SIGSYS, SIGTERM, SIGTRAP, SIGTSTP, SIGTTIN, SIGTTOU, SIGURG, SIGUSR1, SIGUSR2, SIGVTALRM, SIGWINCH, SIGXCPU, SIGXFSZ}, task::current_task, utils::{dyn_future, Async}};
 
@@ -57,14 +59,20 @@ pub fn stop_sig_handler(signo: i32) {
     let task = current_task().unwrap().clone();
     info!("[stop_sig_handler]: task {} recv sig {}, stop", task.gettid(), signo);
 
+    let leader = task.get_leader();
     task.with_thread_group(|tg| {
         for t in tg.iter() {
+            if t.is_zombie() {
+                continue;
+            }
             // set the task status as stopped
             t.set_stopped();
             // the task should be wake up by SIGCONT
             t.set_wake_up_sigs(SigSet::SIGCONT);
         }
-    })
+        leader.wait_job_event.store(signo as usize, Ordering::Release);
+    });
+    leader.notify_parent_event(SigInfo::CLD_STOPPED);
 }
 
 /// handlers for Cont
@@ -73,14 +81,24 @@ pub fn cont_sig_handler(signo: i32) {
     let task = current_task().unwrap().clone();
     info!("[cont_sig_handler]: task {} recv sig {}, continue", task.gettid(), signo);
 
-    task.with_thread_group(|tg| {
+    let leader = task.get_leader();
+    let resumed = task.with_thread_group(|tg| {
+        let mut resumed = false;
         for t in tg.iter() {
             if t.is_stopped() {
-                t.set_running();
                 t.wake();
+                t.set_running();
+                resumed = true;
             }
         }
-    })
+        if resumed {
+            leader.wait_job_event.store(0xffff, Ordering::Release);
+        }
+        resumed
+    });
+    if resumed {
+        leader.notify_parent_event(SigInfo::CLD_CONTINUED);
+    }
 }
 
 

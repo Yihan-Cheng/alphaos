@@ -10,7 +10,7 @@ use crate::mm::vm::{KernVmSpaceHal, UserVmSpaceHal};
 use log::*;
 use crate::processor::processor::{current_task,current_trap_cx};
 
-use super::{action::KSigAction, get_default_handler, ign_sig_handler, SigInfo, SigSet, SIGKILL, SIGRTMAX, SIGRTMIN, SIGSTOP};
+use super::{action::KSigAction, get_default_handler, ign_sig_handler, SigInfo, SigSet, SIGCHLD, SIGKILL, SIGRTMAX, SIGRTMIN, SIGSTOP};
 
 pub struct SigManager {
     /// Pending standard signals
@@ -153,7 +153,9 @@ impl SigManager {
         let mut ret = SigSet::empty();
         let ign_addr = ign_sig_handler as *const () as usize;
         for i in 1..self.sig_handler.len() {
-            if !self.sig_handler[i].is_user && self.sig_handler[i].sa.sa_handler == ign_addr {
+            // Default SIGCHLD and explicit SIG_IGN are both non-interrupting.
+            // Compare the disposition rather than relying on code addresses across codegen units.
+            if !self.sig_handler[i].is_user && (i == SIGCHLD || self.sig_handler[i].sa.sa_handler == ign_addr) {
                 ret.add_sig(i);
             }
         }

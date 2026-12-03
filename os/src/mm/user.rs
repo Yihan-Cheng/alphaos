@@ -111,7 +111,10 @@ impl<T> UserPtrRaw<T> {
 
 impl UserPtrRaw<u8> {
     pub fn cstr_slice(self, vm: &mut UserVmSpace) -> Result<UserSlice<u8, ReadMark>, SysError> {
-        const MAX_LEN: usize = 4096;
+        self.cstr_slice_with_limit(vm, 4096)
+    }
+
+    pub fn cstr_slice_with_limit(self, vm: &mut UserVmSpace, max_len: usize) -> Result<UserSlice<u8, ReadMark>, SysError> {
         let sum_guard = SumGuard::new();
         let mut cur = self.ptr;
         let mut len = 0;
@@ -130,8 +133,7 @@ impl UserPtrRaw<u8> {
                         locker: UserVmPagesLocker { },
                     });
                 }
-                if len > MAX_LEN {
-                    log::error!("string too long");
+                if len > max_len {
                     return Err(SysError::ENAMETOOLONG)
                 }
                 cur = unsafe { cur.add(1) };

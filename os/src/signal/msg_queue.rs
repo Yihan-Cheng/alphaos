@@ -343,19 +343,19 @@ pub const SIGEV_THREAD: i32 = 2;   // create a kernel thread to run function , n
 #[derive(Copy, Clone)]
 pub union Sigval {
     pub sival_int: i32,
-    pub sival_ptr: u32,
+    pub sival_ptr: usize,
 }
 
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct Sigevent {
-    pub sigev_notify: i32,
+    pub sigev_value: Sigval,
     pub sigev_signo: i32,
-    pub sigev_value: Sigval, // todo: kernel now ignore this field expect PosixTimer
-    // 以下字段因不支持 SIGEV_THREAD 而被忽略
-    pub sigev_notify_function: usize,
-    pub sigev_notify_attributes: usize,
+    pub sigev_notify: i32,
+    pub reserved: [u8; 48],
 }
+
+const _: () = assert!(core::mem::size_of::<Sigevent>() == 64);
 
 pub fn dispatch_notification(registration: &NotifyRegistration, sender_pid: usize) {
     match registration.event.sigev_notify {
