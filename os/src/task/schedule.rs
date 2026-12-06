@@ -13,7 +13,7 @@ use crate::executor;
 use crate::utils::async_utils::{get_waker,suspend_now};
 use crate::processor::processor::*;
 use crate::trap::trap_return;
-use super::task::TaskStatus;
+use super::{manager::TASK_MANAGER, task::TaskStatus};
 use crate::processor::{context::EnvContext,processor::current_processor};
 
 /// The outermost future for user task
@@ -143,6 +143,13 @@ pub async fn run_tasks(task: Arc<TaskControlBlock>) {
         }
 
         task.check_and_handle(is_interrupted, old_a0);
+    }
+
+    // Exit has finished clearing the child TID and releasing robust futexes.
+    // Keep the group leader for its parent's wait, and release exited threads.
+    if !task.is_leader() {
+        task.with_mut_thread_group(|group| group.remove(&task));
+        TASK_MANAGER.remove_task(task.tid());
     }
 }
 
