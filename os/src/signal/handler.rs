@@ -23,7 +23,7 @@ pub type SigHandler = fn(i32);
 /// terminate the process.
 pub fn term_sig_handler(signo: i32){
     let task = current_task().unwrap().clone();
-    info!("[term_sig_handler]: task {} recv sig {}, terminated", task.gettid(), signo);
+    log::debug!("[term_sig_handler]: task {} recv sig {}, terminated", task.gettid(), signo);
 
     // exit all the members of a thread group (process)
     task.do_group_exit((task.exit_code() & 0xff80) | ((signo as usize) & 0x7f));

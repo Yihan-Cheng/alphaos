@@ -92,7 +92,7 @@ pub async fn user_trap_handler() -> bool {
                 && syscall_id != SYSCALL_MSGSND as usize
                 && syscall_id != SYSCALL_MSGRCV as usize
             {
-                log::warn!("[user_trap_handler] task {} syscall is interrupted", cx.syscall_id());
+                log::debug!("[user_trap_handler] syscall {syscall_id} interrupted");
                 return true;
             }
         }

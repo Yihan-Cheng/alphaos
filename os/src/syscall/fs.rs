@@ -1,5 +1,5 @@
 //! File and filesystem-related syscalls
-use core::{any::Any, cmp, ops::DerefMut, ptr::copy_nonoverlapping};
+use core::{any::Any, cmp, future::{poll_fn, Future}, ops::DerefMut, ptr::copy_nonoverlapping, task::Poll};
 
 use alloc::{collections::VecDeque, string::{String, ToString}, sync::Arc, vec, vec::Vec};
 use hal::{addr::{PhysAddrHal, PhysPageNumHal, VirtAddr, VirtAddrHal}, constant::{Constant, ConstantsHal}, instruction::{Instruction, InstructionHal}, pagetable::PageTableHal, println};
@@ -8,7 +8,7 @@ use strum::FromRepr;
 use virtio_drivers::PAGE_SIZE;
 use crate::{config::BLOCK_SIZE, drivers::BLOCK_DEVICE, fs::{
     fs::CNXFS, get_filesystem, pipefs::make_pipe, vfs::{dentry::{self, global_find_dentry, global_update_dentry}, file::{open_file, SeekFrom}, fstype::MountFlags, inode::{DirentFileType, InodeMode}, Dentry, DentryState, File}, AtFlags, Kstat, OpenFlags, RenameFlags, RwfFlags, SpliceFlags, StatFs, Xstat, XstatMask, BLKSSZGET
-}, mm::{translate_uva_checked, vm::{PageFaultAccessType, UserVmSpaceHal}, UserPtrRaw, UserSliceRaw}, processor::context::SumGuard, task::{fs::{FdFlags, FdInfo}, signal::IntrBySignalFuture, task::TaskControlBlock}, timer::{ffi::TimeSpec, get_current_time_duration}, utils::{block_on, is_page_aligned, Select2Futures, SelectOutput}};
+}, mm::{translate_uva_checked, vm::{PageFaultAccessType, UserVmSpaceHal}, UserPtrRaw, UserSliceRaw}, processor::context::SumGuard, task::{fs::{FdFlags, FdInfo}, signal::IntrBySignalFuture, task::TaskControlBlock}, timer::{ffi::TimeSpec, get_current_time_duration}, utils::{block_on, is_page_aligned}};
 use crate::utils::{
     path::*,
     string::*,
@@ -64,51 +64,34 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
             .ensure_write(&mut task.get_vm_space().lock())
             .ok_or(SysError::EFAULT)?;
     let buf = user_buf.to_mut();
-    //let ret = file.read(buf).await?;
+    let mut read = core::pin::pin!(file.read(buf));
+    let mut interrupted = None;
+    let result = poll_fn(|cx| {
+        if let Poll::Ready(result) = read.as_mut().poll(cx) {
+            return Poll::Ready(result);
+        }
 
-    let read_future = file.read(buf);
-    let current_mask = task.sig_manager.lock().get_sigmask();
-    let intr_future = IntrBySignalFuture {
-        task: task.clone(),
-        mask: current_mask,
-    };
-    task.set_interruptable();
-    task.set_wake_up_sigs(!current_mask);
-    let result = Select2Futures::new(read_future, intr_future).await;
-    // log::warn!("task {} wake up in reading", task.tid());
-    task.set_running();
-    match result {
-        SelectOutput::Output1(read_ret) => {
-           let read_size = read_ret?;
-           if read_size != 0 { fanotify::emit(&file, fanotify::ACCESS); }
-           return Ok(read_size as isize)
+        // Arm signal wakeups only when the file has to wait. The check
+        // below also observes signals received during the first poll.
+        let signal = interrupted.get_or_insert_with(|| {
+            let mask = task.sig_manager.lock().get_sigmask();
+            task.set_interruptable();
+            task.set_wake_up_sigs(!mask);
+            IntrBySignalFuture { task: task.clone(), mask }
+        });
+        if core::pin::Pin::new(signal).poll(cx).is_ready() {
+            return Poll::Ready(Err(SysError::EINTR));
         }
-        SelectOutput::Output2(_) => {
-            log::info!("[sys_read]: read intr by signal");
-            return Err(SysError::EINTR);
-        }
+        Poll::Pending
+    }).await;
+    if interrupted.is_some() {
+        task.set_running();
     }
-
-    // log::info!("[sys_read] fd {fd} len {len} ret {ret}");
-    // let start = buf & !(Constant::PAGE_SIZE - 1);
-    // let end = buf + len;
-    // let mut ret = 0;
-    // for aligned_va in (start..end).step_by(Constant::PAGE_SIZE) {
-    //     let va = aligned_va.max(buf);
-    //     let len = (Constant::PAGE_SIZE - (va % Constant::PAGE_SIZE)).min(end - va);
-    //     let va = VirtAddr::from(va);
-    //     let pa = task.with_mut_vm_space(|vm| {
-    //         translate_uva_checked(vm, va, PageFaultAccessType::WRITE).unwrap()
-    //     });
-    //     let data = pa.get_slice_mut(len);
-    //     let read_size = file.read(data).await?;
-    //     ret += read_size;
-    //     if read_size < len {
-    //         break;
-    //     }
-    // }
-    // log::info!("read size: {ret}");
-    // return Ok(ret as isize);
+    let read_size = result?;
+    if read_size != 0 {
+        fanotify::emit(&file, fanotify::ACCESS);
+    }
+    Ok(read_size as isize)
 }
 
 /// syscall: close

@@ -91,7 +91,7 @@ pub fn sys_getrandom(buf: usize, len: usize, _flags: usize) -> SysResult {
     //     Instruction::set_sum();
     //     core::slice::from_raw_parts_mut(buf as *mut u8, len)
     // };
-    log::info!("getrandom: buf: {:?}, len: {:?}, flags: {:?}", buf, len, _flags);
+    log::debug!("getrandom: buf: {:?}, len: {:?}, flags: {:?}", buf, len, _flags);
     let task = current_task().unwrap();
     let buf = UserSliceRaw::new(buf as *mut u8, len)
         .ensure_write(&mut task.get_vm_space().lock())
