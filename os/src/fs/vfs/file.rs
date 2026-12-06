@@ -94,16 +94,14 @@ pub trait File: Send + Sync + DowncastSync {
     fn ioctl(&self, _cmd: usize, _arg: usize) -> SysResult {
         Err(SysError::ENOTTY)
     }
-    /// base poll 
+    /// Whether this file uses the default readiness without registering a waker.
+    fn uses_default_poll(&self) -> bool {
+        false
+    }
+
+    /// Poll readiness and register a waker when needed.
     async fn base_poll(&self, events: PollEvents) -> PollEvents {
-        let mut res = PollEvents::empty();
-        if events.contains(PollEvents::IN) {
-            res |= PollEvents::IN
-        }
-        if events.contains(PollEvents::OUT) {
-            res |= PollEvents::OUT;
-        }
-        res
+        events & (PollEvents::IN | PollEvents::OUT)
     }
     // /// fake epoll, normal files are always ready
     // async fn epoll(&self, events: EPollEvents) -> EPollEvents {
@@ -184,7 +182,11 @@ impl dyn File {
     }
     // given the event and track the event async, returns the event if is ready
     pub async fn poll(&self, events: PollEvents) -> PollEvents {
-        self.base_poll(events).await
+        if self.uses_default_poll() {
+            events & (PollEvents::IN | PollEvents::OUT)
+        } else {
+            self.base_poll(events).await
+        }
     }
     // translate base poll into epoll
     pub async fn epoll(&self, events: EPollEvents) -> EPollEvents {

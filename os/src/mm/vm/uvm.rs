@@ -265,12 +265,23 @@ impl UserVmSpace {
     pub fn from_existed(uvm_space: &mut Self) -> Self {
         let mut ret = KVMSPACE.lock().to_user();
         ret.brk = uvm_space.brk.clone();
+        #[cfg(not(feature = "smp"))]
+        let mut write_protected = false;
         for (_, area) in uvm_space.areas.iter_mut() {
-            if let Ok(new_area) =  area.clone_cow(&mut uvm_space.page_table) {
-                ret.push_area(new_area, None);
-            } else {
-                ret.push_area(area.clone(), None);
+            let (new_area, changed) = area.clone_cow(&mut uvm_space.page_table);
+            #[cfg(not(feature = "smp"))]
+            {
+                write_protected |= changed;
             }
+            #[cfg(feature = "smp")]
+            let _ = changed;
+            ret.push_area(new_area, None);
+        }
+        // With one CPU, the parent cannot resume and the child cannot start
+        // until the syscall returns. Flush once after the PTE changes.
+        #[cfg(not(feature = "smp"))]
+        if write_protected {
+            unsafe { Instruction::tlb_flush_all() };
         }
         ret
     }
@@ -839,17 +850,23 @@ impl UserVmArea {
         }
     }
 
-    fn clone_cow(&mut self, page_table: &mut PageTable) -> Result<Self, ()> {
+    fn clone_cow(&self, page_table: &mut PageTable) -> (Self, bool) {
+        let mut write_protected = false;
         if !self.map_flags.contains(MapFlags::SHARED) && self.map_perm.contains(MapPerm::W) {
-            /// update flag bit
             for &vpn in self.frames.keys() {
                 let (pte, _) = page_table.find_pte(vpn).unwrap();
+                #[cfg(not(feature = "smp"))]
+                if !pte.is_writable() {
+                    continue;
+                }
                 pte.set_writable(false);
                 pte.set_dirty(false);
+                write_protected = true;
+                #[cfg(feature = "smp")]
                 unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
             }
         }
-        Ok(Self {
+        (Self {
             range_va: self.range_va.clone(), 
             frames: self.frames.clone(), 
             map_perm: self.map_perm.clone(), 
@@ -859,7 +876,7 @@ impl UserVmArea {
             map_flags: self.map_flags.clone(),
             offset: self.offset,
             len: self.len
-        })
+        }, write_protected)
     }
 
     pub fn extend(&mut self, size: usize) {
