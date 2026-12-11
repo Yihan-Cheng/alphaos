@@ -1,4 +1,4 @@
-use core::{ops::DerefMut, time::Duration};
+use core::{ops::DerefMut, sync::atomic::{AtomicU64, Ordering}, time::Duration};
 
 use alloc::{boxed::Box, collections::btree_map::BTreeMap, vec,vec::Vec};
 use listen_table::ListenTable;
@@ -234,30 +234,31 @@ impl InterfaceWrapper {
     }
     /// check the interface and call poll socket_handle to detect device status then poll sockets
     pub fn check_poll(&self, timestamp: Instant, sockets: &SpinNoIrqLock<SocketSet>) {
-        let mut iface = self.iface.lock();
-        let mut sockets = sockets.lock();
-        match iface.poll_delay(timestamp, &mut sockets)
-        .map(smol_dur_to_core_cur){
+        self.schedule_poll(timestamp, sockets, true);
+    }
+
+    fn schedule_poll(&self, timestamp: Instant, sockets: &SpinNoIrqLock<SocketSet>, idle_poll: bool) {
+        let delay = {
+            let mut iface = self.iface.lock();
+            let mut sockets = sockets.lock();
+            iface.poll_delay(timestamp, &mut sockets).map(smol_dur_to_core_cur)
+        };
+        match delay {
             Some(Duration::ZERO) => {
-                iface.poll(Self::current_time(), self.dev.lock().deref_mut(), &mut sockets);
+                self.poll(sockets);
             }
             Some(delay) => {
-                // current time + delay is the deadline for the next poll
                 let next_poll_deadline = delay +  Duration::from_micros(timestamp.total_micros() as u64);
-                let current_time = get_current_time_duration();
-                if next_poll_deadline < current_time {
-                    iface.poll(Self::current_time(), self.dev.lock().deref_mut(), &mut sockets);
-                }else {
-                    let timer = Timer::new(next_poll_deadline, Box::new(NetPollTimer{}));
-                    TIMER_MANAGER.add_timer(timer);
+                if next_poll_deadline <= get_current_time_duration() {
+                    self.poll(sockets);
+                } else {
+                    NetPollTimer::schedule(next_poll_deadline);
                 }
             }
-            // when return None means no active sockets or all the sockets are handled
-            None => {
-                // do nothing, just call poll interface
-                let empty_timer = Timer::new(get_current_time_duration()+Duration::from_millis(2), Box::new(NetPollTimer{}));
-                TIMER_MANAGER.add_timer(empty_timer);
+            None if idle_poll => {
+                NetPollTimer::schedule(get_current_time_duration() + Duration::from_millis(2));
             }
+            None => {}
         }
     }
 
@@ -422,10 +423,25 @@ impl PortManager {
 }
 // function or struct concerning time ,from microseconds to smoltcp::time::Instant, from core::time::Duration to smoltcp::time::Duration
 /// timer for network poll
-struct NetPollTimer;
+static NEXT_NET_POLL: AtomicU64 = AtomicU64::new(u64::MAX);
+
+struct NetPollTimer(u64);
+
+impl NetPollTimer {
+    fn schedule(deadline: Duration) {
+        let micros = deadline.as_micros() as u64;
+        if NEXT_NET_POLL.fetch_min(micros, Ordering::AcqRel) > micros {
+            TIMER_MANAGER.add_timer(Timer::new(deadline, Box::new(Self(micros))));
+        }
+    }
+}
+
 impl TimerEvent for NetPollTimer {
     fn callback(self: Box<Self>) -> Option<Timer> {
-        SOCKET_SET.poll_interfaces();
+        if NEXT_NET_POLL.compare_exchange(self.0, u64::MAX, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            let timestamp = SOCKET_SET.poll_interfaces();
+            ETH0.get().unwrap().schedule_poll(timestamp, &SOCKET_SET.0, false);
+        }
         None
     }
 }
