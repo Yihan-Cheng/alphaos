@@ -198,6 +198,14 @@ impl Inode for Ext4Inode {
     }
 
     fn read_page_at(self: Arc<Self>, offset: usize) -> Option<Arc<Page>> {
+        if offset < self.cache.end() {
+            let pages = self.cache.get_pages().rlock();
+            if offset < self.cache.end() {
+                if let Some(page) = pages.get(&offset) {
+                    return Some(page.clone());
+                }
+            }
+        }
         let size = self.getattr().st_size as usize;
         if offset >= size {
             info!("[Ext4 INode]: read_page_at: reach EOF, offset: {} size: {}", offset, size);
@@ -304,6 +312,31 @@ impl Inode for Ext4Inode {
     }
 
     fn cache_read_at(self: Arc<Self>, offset: usize, buf: &mut [u8]) -> Result<usize, i32> {
+        // A complete cache hit below the cached EOF needs no backend lookup.
+        if !buf.is_empty() && buf.len() <= self.cache.end().saturating_sub(offset) {
+            let pages = self.cache.get_pages().rlock();
+            let end = offset + buf.len();
+            let first = offset / PAGE_SIZE * PAGE_SIZE;
+            let last = (end - 1) / PAGE_SIZE * PAGE_SIZE;
+            if end <= self.cache.end() {
+                if first == last {
+                    if let Some(page) = pages.get(&first) {
+                        return Ok(page.read_at(offset - first, buf));
+                    }
+                } else {
+                    let expected_pages = (last - first) / PAGE_SIZE + 1;
+                    if pages.range(first..=last).count() == expected_pages {
+                        let mut copied = 0;
+                        for (&page_offset, page) in pages.range(first..=last) {
+                            let in_page_offset = (offset + copied) - page_offset;
+                            copied += page.read_at(in_page_offset, &mut buf[copied..]);
+                        }
+                        return Ok(copied);
+                    }
+                }
+            }
+        }
+
         // get the page-aligned offset
         let mut total_read_size = 0usize;
         let mut current_offset = offset;
@@ -359,6 +392,21 @@ impl Inode for Ext4Inode {
     }
 
     fn cache_write_at(self: Arc<Self>, offset: usize, buf: &[u8]) -> Result<usize, i32> {
+        let page_offset = offset / PAGE_SIZE * PAGE_SIZE;
+        let in_page_offset = offset - page_offset;
+        if buf.len() <= PAGE_SIZE - in_page_offset && offset <= self.cache.end() {
+            let pages = self.cache.get_pages().wlock();
+            if let Some(page) = pages.get(&page_offset) {
+                if offset <= self.cache.end() {
+                    self.check_write_mount().map_err(|err| err as i32)?;
+                    let written = page.write_at(in_page_offset, buf);
+                    page.set_dirty();
+                    self.cache.update_end(offset + written);
+                    return Ok(written);
+                }
+            }
+        }
+
         // get file size
         let file_size = {
             let mut file = self.file.lock();
