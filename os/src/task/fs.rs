@@ -276,7 +276,7 @@ impl TaskControlBlock {
     } 
     /// change the current working dir
     pub fn set_cwd(&self, dentry: Arc<dyn Dentry>) {
-        log::info!("switching task {}'s cwd to {}", self.gettid(), dentry.path());
+        log::debug!("switching task {}'s cwd to {}", self.gettid(), dentry.path());
         *self.cwd.lock() = dentry;
     }
     

@@ -276,7 +276,7 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> S
         }
     }
     if dentry.state() == DentryState::NEGATIVE {
-        log::warn!("cannot open {}, not exist", path);
+        log::debug!("cannot open {}, not exist", path);
         return Err(SysError::ENOENT);
     }
     let inode = dentry.inode().ok_or(SysError::ENOENT)?;

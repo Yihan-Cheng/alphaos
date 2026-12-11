@@ -734,7 +734,7 @@ impl UserVmSpace {
         } else {
             interp = "/lib/libc.so".to_string();
         }
-        log::info!("[load_dl] interp {}", interp);
+        log::debug!("[load_dl] interp {}", interp);
 
         let interp_file;
         let dentry = global_find_dentry(&interp).expect("cannot find interp dentry");
