@@ -7,7 +7,10 @@ submission-dry-run:
 submission-sync:
 	python3 automation/submission.py push $(if $(BRANCH),--branch "$(BRANCH)")
 .PHONY: all build kernel-rv kernel-la prepare-baseline test unit run smoke basic basic-all busybox busybox-all official prepare-tests check handoff
-all: build
+.PHONY: auxiliary-disk
+all: build auxiliary-disk
+auxiliary-disk:
+	python3 automation/make_aux_disk.py
 build:
 	./automation/build.sh all
 kernel-rv:

@@ -20,6 +20,7 @@ pub mod socket;
 pub mod tcp;
 /// udp Module
 pub mod udp;
+mod udp_loopback;
 /// A Listen Table for Server to allocte port
 pub mod listen_table;
 /// socketpair concerning
@@ -173,11 +174,24 @@ static LISTEN_TABLE: Lazy<ListenTable> = Lazy::new(ListenTable::new);
 pub struct SocketSetWrapper<'a>(SpinNoIrqLock<SocketSet<'a>>) ; 
 pub static SOCKET_SET: Lazy<SocketSetWrapper> = Lazy::new(SocketSetWrapper::new);
 
+const IPV4_DEFAULT_MSS: u16 = 536;
+static TCP_PEER_MSS: Lazy<SpinNoIrqLock<BTreeMap<SocketHandle, u16>>> =
+    Lazy::new(|| SpinNoIrqLock::new(BTreeMap::new()));
+
+pub fn tcp_ipv4_segment_size(handle: SocketHandle) -> u16 {
+    use smoltcp::wire::{IPV4_HEADER_LEN, TCP_HEADER_LEN};
+    let local_mss = ETH0.get().map_or(IPV4_DEFAULT_MSS, |interface| {
+        (interface.ip_mtu.saturating_sub(IPV4_HEADER_LEN + TCP_HEADER_LEN))
+            .min(u16::MAX as usize) as u16
+    });
+    TCP_PEER_MSS.lock().get(&handle).copied().unwrap_or(IPV4_DEFAULT_MSS).min(local_mss)
+}
+
 /// TCP RX and TX buffer size
 pub const TCP_RX_BUF_LEN: usize = 128 * 1024;
 /// TCP RX and TX buffer size
 pub const TCP_TX_BUF_LEN: usize = 128 * 1024;
-const UDP_RX_BUF_LEN: usize = 128 * 1024;
+const UDP_RX_BUF_LEN: usize = 256 * 1024;
 const UDP_TX_BUF_LEN: usize = 128 * 1024;
 const RAW_RX_BUF_LEN: usize = 64 * 1024;
 const RAW_TX_BUF_LEN: usize = 64 * 1024;
@@ -194,11 +208,13 @@ struct InterfaceWrapper {
     /// The network interface protected by a SpinNoIrqLock to ensure thread-safe
     /// access.
     iface: SpinNoIrqLock<Interface>,
+    ip_mtu: usize,
 }
 
 impl InterfaceWrapper {
     fn new(name: &'static str, dev: Box<dyn NetDevice>, ether_addr: EthernetAddress) -> Self {
-        let mut config = match dev.capabilities().medium {
+        let capabilities = dev.capabilities();
+        let mut config = match capabilities.medium {
             Medium::Ethernet => Config::new(HardwareAddress::Ethernet(ether_addr)),
             Medium::Ip => Config::new(HardwareAddress::Ip),
         };
@@ -210,6 +226,7 @@ impl InterfaceWrapper {
             ether_addr,
             dev:SpinNoIrqLock::new(raw_dev),
             iface,
+            ip_mtu: capabilities.ip_mtu(),
         }
     }
     pub fn name(&self) -> &str {
@@ -292,15 +309,23 @@ impl <'a> SocketSetWrapper<'a> {
         Self(SpinNoIrqLock::new(socket_set))
     }
     /// allocate tx buffer and rx buffer ,return a Socket struct in smoltcp
-    pub fn new_tcp_socket() -> smoltcp::socket::tcp::Socket<'a> {
-        let rx_buffer = SocketBuffer::new(vec![0; TCP_RX_BUF_LEN]);
-        let tx_buffer = SocketBuffer::new(vec![0; TCP_TX_BUF_LEN]);
-        Socket::new(rx_buffer, tx_buffer)
+    pub fn new_tcp_socket(peer: IpAddress) -> smoltcp::socket::tcp::Socket<'a> {
+        let loopback = matches!(peer, IpAddress::Ipv4(addr) if addr.is_loopback());
+        let rx_capacity = if loopback { 2 * TCP_RX_BUF_LEN } else { TCP_RX_BUF_LEN };
+        let tx_capacity = if loopback { 2 * TCP_TX_BUF_LEN } else { TCP_TX_BUF_LEN };
+        let mut socket = Socket::new(
+            SocketBuffer::new(vec![0; rx_capacity]),
+            SocketBuffer::new(vec![0; tx_capacity]),
+        );
+        if loopback {
+            socket.set_ack_delay(None);
+        }
+        socket
     }
     /// allocate a udp socket, return a Socket struct in smoltcp
     pub fn new_udp_socket() -> smoltcp::socket::udp::Socket<'a> {
         let rx_buffer = smoltcp::socket::udp::PacketBuffer::new(
-            vec![smoltcp::socket::udp::PacketMetadata::EMPTY; 8],
+            vec![smoltcp::socket::udp::PacketMetadata::EMPTY; 256],
             vec![0; UDP_RX_BUF_LEN], 
         );
         let tx_buffer = smoltcp::socket::udp::PacketBuffer::new(
@@ -360,7 +385,9 @@ impl <'a> SocketSetWrapper<'a> {
     }
 
     pub fn remove(&self, handle: SocketHandle) {
-        self.0.lock().remove(handle);
+        let mut sockets = self.0.lock();
+        sockets.remove(handle);
+        TCP_PEER_MSS.lock().remove(&handle);
         log::debug!("socket {:?}: destroyed", handle);
     }
 }
@@ -374,7 +401,8 @@ pub fn poll_interfaces() -> smoltcp::time::Instant {
 }
 /// modify the socket first, a helper method for use smoltcp consume
 pub fn modify_packet(buf: &[u8], sockets: &mut SocketSet<'_>, is_ethernet: bool) ->Result<(), smoltcp::wire::Error>{
-    use smoltcp::wire::{EthernetFrame, IpProtocol, Ipv4Packet, TcpPacket};
+    use smoltcp::{phy::ChecksumCapabilities, socket::Socket as ProtocolSocket,
+                  wire::{EthernetFrame, IpProtocol, Ipv4Packet, TcpPacket, TcpRepr}};
     // Fast path for loopback/IP medium: skip non-TCP packets immediately without full parsing
     if !is_ethernet && buf.len() >= 10 && buf[9] != u8::from(IpProtocol::Tcp) {
         return Ok(());
@@ -387,39 +415,29 @@ pub fn modify_packet(buf: &[u8], sockets: &mut SocketSet<'_>, is_ethernet: bool)
     };
     if ipv4_packet.next_header() == IpProtocol::Tcp {
         let tcp_packet = TcpPacket::new_checked(ipv4_packet.payload())?;
-        let first_flag = tcp_packet.syn() && !tcp_packet.ack();
-        if first_flag {
-            let src_addr = (ipv4_packet.src_addr(), tcp_packet.src_port()).into();
-            let dst_addr = (ipv4_packet.dst_addr(), tcp_packet.dst_port()).into();
-            log::debug!("[modify packet] tcp SYN {} -> {}", src_addr, dst_addr);
-            LISTEN_TABLE.handle_coming_packet(src_addr, dst_addr, sockets);
+        if tcp_packet.syn() {
+            let source = (ipv4_packet.src_addr(), tcp_packet.src_port()).into();
+            let destination = (ipv4_packet.dst_addr(), tcp_packet.dst_port()).into();
+            let handle = if tcp_packet.ack() {
+                sockets.iter().find_map(|(handle, socket)| match socket {
+                    ProtocolSocket::Tcp(tcp) if tcp.state() == smoltcp::socket::tcp::State::SynSent
+                        && tcp.local_endpoint() == Some(destination)
+                        && tcp.remote_endpoint() == Some(source) => Some(handle),
+                    _ => None,
+                })
+            } else {
+                LISTEN_TABLE.handle_coming_packet(source, destination, sockets)
+            };
+            if let Some(handle) = handle {
+                let mss = TcpRepr::parse(
+                    &tcp_packet, &source.addr, &destination.addr, &ChecksumCapabilities::ignored(),
+                ).ok().and_then(|repr| repr.max_seg_size).filter(|value| *value != 0)
+                    .unwrap_or(IPV4_DEFAULT_MSS);
+                TCP_PEER_MSS.lock().insert(handle, mss);
+            }
         }
     }
     Ok(())
-}
-/// a port allocator for udp socket bind
-pub struct PortManager {
-    port_map: SpinNoIrqLock<BTreeMap<u16, (usize, IpListenEndpoint)>>,
-}
-pub (crate) static PORT_MANAGER: Lazy<PortManager> = Lazy::new(PortManager::new);
-impl PortManager {
-    const fn new() -> Self {
-        Self {
-            port_map: SpinNoIrqLock::new(BTreeMap::new()),
-        }
-    }
-    /// get fd and endpoint for a port
-    pub fn get(&self, port: u16) -> Option<(usize, IpListenEndpoint)> {
-        self.port_map.lock().get(&port).cloned()
-    }
-    /// insert a port and endpoint to the map
-    pub fn insert(&self, port: u16, fd: usize, endpoint: IpListenEndpoint) {
-        self.port_map.lock().insert(port, (fd, endpoint));
-    }
-    /// remove a port from the map
-    pub fn remove(&self, port: u16) {
-        self.port_map.lock().remove(&port);
-    }
 }
 // function or struct concerning time ,from microseconds to smoltcp::time::Instant, from core::time::Duration to smoltcp::time::Duration
 /// timer for network poll

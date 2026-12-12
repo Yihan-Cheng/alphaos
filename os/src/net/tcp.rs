@@ -217,7 +217,7 @@ impl TcpSocket {
         yield_now().await;
         // now change the state to connecting , wait for poll connect event
         self.update_state(SocketState::Closed, SocketState::Connecting, ||{
-            let handle = self.handle().unwrap_or_else(||SOCKET_SET.add_socket(SocketSetWrapper::new_tcp_socket()));
+            let handle = self.handle().unwrap_or_else(|| SOCKET_SET.add_socket(SocketSetWrapper::new_tcp_socket(addr.addr)));
             let robust_endpoint = self.robost_port_endpoint()?;
             let (local_endpoint, remote_endpoint) = SOCKET_SET.with_socket_mut::<tcp::Socket, _, _>(handle, |socket|{
                 socket.connect(ETH0.get().unwrap().iface.lock().context(),addr,robust_endpoint)
@@ -362,7 +362,8 @@ impl TcpSocket {
                 })
             }).await;
             // Let the socket's send window and waker handle backpressure.
-            SOCKET_SET.poll_interfaces();
+            let timestamp = SOCKET_SET.poll_interfaces();
+            SOCKET_SET.check_poll(timestamp);
             ret
         }
     }
@@ -403,14 +404,20 @@ impl TcpSocket {
                     }
                 })
             });
-            if let Some(timeout) = self.get_timeout().filter(|_| !self.nonblock()) {
+            let result = if let Some(timeout) = self.get_timeout().filter(|_| !self.nonblock()) {
                 match Select2Futures::new(receive, ksleep(timeout.into())).await {
                     SelectOutput::Output1(result) => result,
                     SelectOutput::Output2(()) => Err(SysError::EAGAIN),
                 }
             } else {
                 receive.await
+            };
+            if self.nonblock() && matches!(result, Ok((bytes, _)) if bytes > 0) {
+                // Reading frees receive-window space and can unblock the peer.
+                let timestamp = SOCKET_SET.poll_interfaces();
+                SOCKET_SET.check_poll(timestamp);
             }
+            result
         }
         
     }

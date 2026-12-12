@@ -1,31 +1,32 @@
-use core::usize;
-
-use alloc::{boxed::Box, collections::vec_deque::VecDeque, sync::Arc, vec,vec::Vec};
-use fatfs::{info, warn};
+use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
+use core::any::Any;
 use smoltcp::phy::{DeviceCapabilities, Medium};
-use spin::Lazy;
 
-use crate::devices::{net::{EthernetAddress, NetBufPool, NetBuf}, DevError, DevResult, NetBufPtrTrait, NetDevice};
+use crate::devices::{net::EthernetAddress, DevError, DevResult, NetBufPtrTrait, NetDevice};
+
+const MAX_RECYCLED_BUFFERS: usize = 32;
 
 /// A loopback device that sends packets back to the same device.
 pub struct LoopbackDevice {
-    queue: VecDeque<Vec<u8>>,
+    queue: VecDeque<Box<LoopbackBuf>>,
+    recycled: Vec<Box<LoopbackBuf>>,
 }
 
 impl LoopbackDevice {
     pub fn new() -> Box<Self> {
-        let inner =Box::new(Self {
-            queue: VecDeque::with_capacity(64*1024),
-        });
-        log::info!("queue length: {} ", inner.queue.len());
-        inner
+        Box::new(Self {
+            queue: VecDeque::new(),
+            recycled: Vec::new(),
+        })
     }
 }
 
-unsafe impl Send for LoopbackDevice {}
-unsafe impl Sync for LoopbackDevice {}
-
 struct LoopbackBuf(Vec<u8>);
+
+fn into_loopback_buffer(buffer: Box<dyn NetBufPtrTrait>) -> DevResult<Box<LoopbackBuf>> {
+    let buffer: Box<dyn Any> = buffer;
+    buffer.downcast().map_err(|_| DevError::InvalidParam)
+}
 
 impl NetBufPtrTrait for LoopbackBuf {
     fn packet(&self) -> &[u8] {
@@ -49,31 +50,26 @@ impl NetDevice for LoopbackDevice {
     }
 
     fn receive(&mut self) ->  DevResult<Box<dyn NetBufPtrTrait>> {
-        if let Some(buf) = self.queue.pop_front() {
-            // log::warn!(
-                // "[NetDriverOps::receive] now receive {} bytes from LoopbackDev.queue",
-                // buf.len()
-            // );
-            Ok(Box::new(LoopbackBuf(buf)))
-        }else {
-            Err(DevError::Again)
-        }
+        let buffer = self.queue.pop_front().ok_or(DevError::Again)?;
+        Ok(buffer)
     }
 
     fn transmit(&mut self, tx_buf: Box<dyn NetBufPtrTrait>) -> DevResult {
-        let data = tx_buf.packet().to_vec();
-        // log::warn!("[Loopback::transmit] now transmit {} bytes", data.len());
-        self.queue.push_back(data);
+        self.queue.push_back(into_loopback_buffer(tx_buf)?);
         Ok(())
     }
 
     fn alloc_tx_buffer(&mut self, size: usize) -> DevResult<Box<dyn NetBufPtrTrait>> {
-        let mut buffer = vec![0;size];
-        buffer.resize(size, 0);
-        Ok(Box::new(LoopbackBuf(buffer)))
+        let mut buffer = self.recycled.pop().unwrap_or_else(|| Box::new(LoopbackBuf(Vec::new())));
+        buffer.0.clear();
+        buffer.0.resize(size, 0);
+        Ok(buffer)
     }
 
-    fn recycle_rx_buffer(&mut self, _rx_buf: Box<dyn NetBufPtrTrait>) -> DevResult{
+    fn recycle_rx_buffer(&mut self, rx_buf: Box<dyn NetBufPtrTrait>) -> DevResult {
+        if self.recycled.len() < MAX_RECYCLED_BUFFERS {
+            self.recycled.push(into_loopback_buffer(rx_buf)?);
+        }
         Ok(())
     }
 

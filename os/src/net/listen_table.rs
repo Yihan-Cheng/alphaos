@@ -145,31 +145,21 @@ impl ListenTable {
     }
     /// handle incoming tcp packet, check if the packet is for a listening port,
     /// and add the connection to the syn queue if possible.
-    pub fn handle_coming_packet(&self, src: IpEndpoint, dst: IpEndpoint, sockets: &mut SocketSet<'_>) {
-        if let Some(entry) = self.inner[dst.port as usize].lock().deref_mut() {
-            if !entry.can_accept(dst.addr) {
-                log::debug!("[LISTEN_TABLE] not listening on addr {}", dst.addr);
-                return;
-            }
-            if entry.syn_queue.len() >= LISTEN_QUEUE_SIZE {
-                log::debug!("[LISTEN_TABLE] syn_queue overflow!");
-                return;
-            }
-            entry.waker.wake_by_ref();
-            log::debug!(
-                "[ListenTable::incoming_tcp_packet] wake the socket who listens port {}",
-                dst.port
-            );
-            let mut socket = SocketSetWrapper::new_tcp_socket();
-            if socket.listen(entry.listen_endpoint).is_ok() {
-                let handle = sockets.add(socket);
-                log::debug!("TCP socket {}: prepare for connection {} -> {}", handle, src, entry.listen_endpoint);
-                entry.syn_queue.push_back(handle);
-            }
-        }else {
-            log::debug!("[ListenTable::incoming_tcp_packet] not listening on port {}", dst.port);
+    pub fn handle_coming_packet(
+        &self, src: IpEndpoint, dst: IpEndpoint, sockets: &mut SocketSet<'_>,
+    ) -> Option<SocketHandle> {
+        let mut listener = self.inner[dst.port as usize].lock();
+        let entry = listener.as_mut()?;
+        if !entry.can_accept(dst.addr) || entry.syn_queue.len() >= LISTEN_QUEUE_SIZE {
+            return None;
         }
-    } 
+        let mut socket = SocketSetWrapper::new_tcp_socket(src.addr);
+        socket.listen(entry.listen_endpoint).ok()?;
+        let handle = sockets.add(socket);
+        entry.syn_queue.push_back(handle);
+        entry.waker.wake_by_ref();
+        Some(handle)
+    }
 
 }
 

@@ -48,6 +48,13 @@ impl Disk {
         }
     }
 
+    pub fn flush(&self) -> Result<(), crate::syscall::SysError> {
+        match &self.source {
+            DiskSource::Block(device) => device.flush(),
+            DiskSource::Loop(device) => device.flush(),
+        }
+    }
+
     /// Get the position of the cursor.
     pub fn position(&self) -> u64 {
         (self.block_id * BLOCK_SIZE + self.offset) as u64
