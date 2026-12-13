@@ -1,6 +1,6 @@
 //! task signal related implement
 
-use core::{future::Future, pin::Pin, task::{Context, Poll}};
+use core::{sync::atomic::Ordering, future::Future, pin::Pin, task::{Context, Poll}};
 
 use alloc::sync::Arc;
 use fatfs::info;
@@ -47,6 +47,7 @@ impl TaskControlBlock {
         log::debug!("[TCB]: tid {} recv signo {:?}", self.gettid(), sig);
         self.with_mut_sig_manager(|manager| {
             manager.receive(sig);
+            self.signal_work.store(true, Ordering::Release);
             if manager.wake_sigs.contain_sig(sig.si_signo)
                 && (self.is_interruptable() || self.is_stopped())
             {
@@ -122,6 +123,9 @@ impl TaskControlBlock {
     /// and make correspond handle action
     /// if return true, need to restart the system call if it returns SIGINTR
     pub fn check_and_handle(self: &Arc<Self>, mut is_intr: bool, old_a0: usize) {
+        if !self.signal_work.load(Ordering::Acquire) {
+            return;
+        }
         loop {
             let mut sig_manager = self.sig_manager.lock();
             if let Some(sig) = sig_manager.dequeue_one() {
@@ -246,6 +250,13 @@ impl TaskControlBlock {
                     }
                 }
             } else {
+                // Blocked signals must be reconsidered after a later mask change.
+                // The same lock serializes clearing the hint and new arrivals.
+                if sig_manager.pending_sigs.is_empty()
+                    && sig_manager.pending_rt_sigs.values().all(|queue| queue.is_empty())
+                {
+                    self.signal_work.store(false, Ordering::Release);
+                }
                 if let Some(saved) = sig_manager.saved_sigmask.take() {
                     sig_manager.blocked_sigs = saved;
                 }

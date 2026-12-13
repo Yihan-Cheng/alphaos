@@ -111,7 +111,11 @@ static RUN_QUEUES: [RunQueue; hal::board::MAX_PROCESSORS] =
     [const { RunQueue::new() }; hal::board::MAX_PROCESSORS];
 
 fn local_queue() -> &'static RunQueue {
-    &RUN_QUEUES[crate::processor::processor::current_processor_id()]
+    #[cfg(feature = "smp")]
+    let cpu = crate::processor::processor::current_processor_id();
+    #[cfg(not(feature = "smp"))]
+    let cpu = 0;
+    &RUN_QUEUES[cpu]
 }
 
 pub fn begin_user_poll() {

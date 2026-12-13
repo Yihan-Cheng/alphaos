@@ -194,6 +194,7 @@ pub fn switch_out_current_task(processor: &mut Processor, env: &mut EnvContext){
     core::mem::swap(processor.env_mut(), env);
     let current = processor.current().unwrap();
     current.time_recorder().record_switch_out();
+    #[cfg(feature = "smp")]
     processor.add_current_timeline(current.time_recorder().processor_time().as_micros() as u64);
     //info!("task id: {}kernel_time:{:?}",current.tid(),current.time_recorder().kernel_time());
     // float_pointer saved, marked restore is needed

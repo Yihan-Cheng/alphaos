@@ -35,6 +35,15 @@ impl TimerHal for Timer {
     }
 
     fn get_timer_freq() -> usize {
-        loongArch64::time::get_timer_freq()
+        // CPUCFG describes a fixed counter frequency on the virt board.
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        static FREQUENCY: AtomicUsize = AtomicUsize::new(0);
+        let cached = FREQUENCY.load(Ordering::Relaxed);
+        if cached != 0 {
+            return cached;
+        }
+        let frequency = loongArch64::time::get_timer_freq();
+        FREQUENCY.store(frequency, Ordering::Relaxed);
+        frequency
     }
 }

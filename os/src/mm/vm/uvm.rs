@@ -380,6 +380,13 @@ impl UserVmSpace {
     pub fn unmap(&mut self, va: VirtAddr, len: usize) -> Result<UserVmArea, SysError> {
         let vpn = va.floor();
         let pg_len = (va + len).ceil().0 - vpn.0;
+        // Whole mappings need neither VMA splitting nor frame-tree migration.
+        let range = vpn..vpn + pg_len;
+        if self.areas.get(vpn).is_some_and(|area| area.range_vpn() == range) {
+            let area = self.areas.force_remove_one(range);
+            area.unmap(&mut self.page_table);
+            return Ok(area);
+        }
         let _ = self.try_union(vpn, pg_len);
         
         let mut mid: UserVmArea;
@@ -844,9 +851,16 @@ impl UserVmArea {
     }
 
     fn unmap(&self, page_table: &mut PageTable) {
+        // Keep frames pinned until all stale translations have been removed.
+        let batch = !cfg!(feature = "smp") && self.frames.len() >= 32;
         for &vpn in self.frames.keys() {
             page_table.unmap(vpn);
-            unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
+            if !batch {
+                unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
+            }
+        }
+        if batch {
+            unsafe { Instruction::tlb_flush_all(); }
         }
     }
 
@@ -900,11 +914,10 @@ impl UserVmArea {
     pub fn move_frames_to(&mut self, other: &mut Self) {
         let self_start =  self.range_va.start.floor();
         let other_start = other.range_va.start.floor();
-        for (vpn, frame) in self.frames.iter() {
+        for (vpn, frame) in core::mem::take(&mut self.frames) {
             let new_vpn = other_start + (vpn.0 - self_start.0);
-            other.frames.insert(new_vpn, frame.clone());
+            other.frames.insert(new_vpn, frame);
         }
-        self.frames.clear();
     }
 
     pub fn handle_page_fault(&mut self, 
@@ -1121,7 +1134,7 @@ impl PageFaultProcessor {
         perm: MapPerm,
         frames: &mut BTreeMap<VirtPageNum, StrongArc<FrameTracker>>,
     ) -> Result<(), ()> {
-        let inode = file.inode().unwrap().clone();
+        let inode = file.inode().map_err(|_| ())?;
         if len < Constant::PAGE_SIZE {
             let new_frame = FrameAllocator.alloc_tracker(1).ok_or(())?;
             let data = new_frame.range_ppn.get_slice_mut::<u8>();
@@ -1188,7 +1201,7 @@ impl PageFaultProcessor {
         perm: MapPerm,
         frames: &mut BTreeMap<VirtPageNum, StrongArc<FrameTracker>>,
     ) -> Result<(), ()> {
-        let inode = file.inode().map_err(|_|())?.clone();
+        let inode = file.inode().map_err(|_|())?;
         // share file mapping
         let page = match inode.read_page_at(offset) {
             Some(page) => page,
