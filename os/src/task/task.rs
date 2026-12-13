@@ -818,11 +818,12 @@ impl TaskControlBlock {
         match self.tid_address_ref().clear_child_tid {
             Some(addr) if addr != 0 && (addr & 3) == 0 => {
                 let child_tid_ptr = UserPtrRaw::new(addr as *mut AtomicU32);
-                if let Some(child_tid) = child_tid_ptr.ensure_write(&mut self.get_vm_space().lock()) {
+                let mut vm = self.get_vm_space().lock();
+                if let Some(child_tid) = child_tid_ptr.ensure_write(&mut vm) {
                     child_tid.to_mut().store(0, Ordering::Release);
                 }
-                self.futex_wake(addr, false, &mut self.get_vm_space().lock());
-                self.futex_wake(addr, true, &mut self.get_vm_space().lock());
+                self.futex_wake(addr, false, &mut vm);
+                self.futex_wake(addr, true, &mut vm);
                 self.tid_address().clear_child_tid = None;
             }
             _ => {}
