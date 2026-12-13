@@ -4,6 +4,8 @@
 
 Codex / `round4-a-process-vm-scheduler` 从 GitHub main `80c158e` 开出。希冀 2596.0781 为基线，A 线目标 lmbench +42、libcbench +15、cyclictest +2。首批覆盖信号表写时复制、同步系统调用分发和陷入计时。原版 fork、pipe、lat_ctx、信号、空系统调用与 libcbench 配对专项使用相同 CPU 和锁定镜像。双架构 make test 通过，跨代 fork、COW、mprotect、munmap 探针通过。记录位于 tests/results/a1，专项净增与正式增量待核。
 
+A2 在 `1389aec` 上修正 FUTEX_REQUEUE 返回值（`854bc7e`），再合并退出时的 VM 加锁、复用空队列和整队迁移（`2d3341c`）。双架构 make test 成功，各 32 次跨进程共享 futex 迁移与唤醒通过，QEMU 退出 0。CPU RV 8–9、LA 10–11，原版 libcbench 按 glibc-LA/RV、musl-LA/RV 对比。对照 `80c158e` 为 38.5911 / 33.7928 / 33.1734 / 28.7342，候选为 38.9119 / 32.7411 / 32.9951 / 28.8685，合计 134.2915 → 133.5166（−0.7749），其中 pthread +0.1549。基线探针使用 CMP_REQUEUE，候选使用 REQUEUE，均在计分组前完成。证据位于本分支 tests/results/a2 和相邻 alphaos-a2-control/tests/results。该对比包含首批改动，无法单独归因，暂不作为增分候选。
+
 ## 12/11–12/14 · 冲前十与 2700 分
 
 12/11 希冀正式 **2516.7196**，榜单 **第 34**。第 10 为 **2696.3370**，第 9 为 **2705.3773**。当前距第 10 **179.6174**，距 2700 **183.2804**。送测前远端为 `a354699`，平台报告未显示拉取 SHA。同提交本地双架构均正常退出，原判分器合计 **2580.6633**，高 **63.9437**。差额分布为 IOzone **28.4969**、libcbench **18.4113**、lmbench **11.0498**、netperf **4.0504**、cyclictest **1.9353**。其余组计入总分一致。原始报告与榜单保存在 `tests/results/dec11-score-floor/` 的 `platform-20261211.txt`、`ranking-20261211.txt`。
