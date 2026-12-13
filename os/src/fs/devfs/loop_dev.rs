@@ -106,6 +106,10 @@ pub struct LoopMount {
 }
 
 impl LoopMount {
+    pub fn flush(&self) -> Result<(), SysError> {
+        self.file.inode()?.sync()
+    }
+
     pub fn read(&self, offset: usize, buf: &mut [u8]) -> Result<usize, i32> {
         if buf.len() > self.size.saturating_sub(offset) {
             return Err(SysError::EIO as i32);

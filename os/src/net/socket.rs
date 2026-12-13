@@ -37,7 +37,7 @@ impl Sock {
         }
     }
     /// bind method for socket to tell kernel which local address to bind to, for server socket
-    pub fn bind(&self, sock_fd: usize, local_addr: SockAddr) -> SockResult<()>{
+    pub fn bind(&self, _sock_fd: usize, local_addr: SockAddr) -> SockResult<()>{
         match self {
             Sock::TCP(tcp) => {
                 // let family = unsafe {
@@ -54,17 +54,7 @@ impl Sock {
                 }
                 tcp.bind(IpEndpoint::new(addr, local_addr.port))
             }
-            Sock::UDP(udp) => {
-                let local_endpoint = local_addr.into_listen_endpoint()?;
-                log::debug!("[udp::bind] local_endpoint:{:?}", local_endpoint);
-                if let Some(used_fd) = udp.bind_check(sock_fd, local_endpoint) {
-                    current_task().unwrap()
-                    .with_mut_fd_table(|t| t.dup3_with_flags(used_fd, sock_fd))?;
-                    Ok(())
-                }else {
-                    udp.bind(local_endpoint)
-                }
-            }
+            Sock::UDP(udp) => udp.bind(local_addr.into_listen_endpoint()?),
             // todo: suit for most cases
             Sock::Unix(_) => Err(SysError::ENOTDIR),
             _ => {
@@ -180,6 +170,16 @@ impl Sock {
             Sock::UDP(udp) => udp.set_reuse_addr(reuse_flag),
             _ => {},
         }
+    }
+
+    pub fn set_reuse_port(&self, enabled: bool) {
+        if let Sock::UDP(udp) = self {
+            udp.set_reuse_port(enabled);
+        }
+    }
+
+    pub fn get_reuse_port(&self) -> bool {
+        matches!(self, Sock::UDP(udp) if udp.get_reuse_port())
     }
 
     /// get_reuse_addr_flag

@@ -24,6 +24,7 @@ fn main() {
         .arg(format!("-DCMAKE_AR={}", cc.with_file_name(format!("{prefix}-ar")).display()))
         .arg("-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY")
         .arg("-DCMAKE_BUILD_TYPE=Release").arg("-DLWEXT4_BUILD_SHARED_LIB=OFF")
+        .arg("-DLWEXT4_BLOCK_CACHE_SIZE=128")
         .arg("-DVERSION=alphaos-source").arg("-DVERSION_MAJOR=1").arg("-DVERSION_MINOR=0").arg("-DVERSION_PATCH=0")
         .arg(format!("-DCMAKE_C_FLAGS={flags}"))
         .status().expect("execute cmake");

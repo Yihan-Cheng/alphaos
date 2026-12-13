@@ -409,35 +409,21 @@ pub async fn sys_recvfrom(
         table.get_file(sockfd)})?
         .downcast_arc::<socket::Socket>()
         .map_err(|_| SysError::ENOTSOCK)?;
-    let mut inner_vec = Vec::with_capacity(len);
-    unsafe {
-        inner_vec.set_len(len);
-    }
+    // Buffer the message until all socket waits and address writes finish.
+    // User-address validation and the copy use the current mapping after the wait.
+    let mut data = vec![0; len.min(256 * 1024)];
     task.set_interruptable();
-    let (bytes, remote_endpoint) = socket_file.sk.recv(&mut inner_vec).await?;
-    // log::info!("first code recv:{} ",char::from(inner_vec[0]));
-    // log::info!("recvfrom: bytes: {}, remote_endpoint: {:?}", bytes, remote_endpoint);
-    let remote_addr = SockAddr::from_endpoint(remote_endpoint);
+    let received = socket_file.sk.recv(&mut data).await;
     task.set_running();
-    sockaddr_writer(&task,addr, addrlen, remote_addr)?;
-    // write to pointer
-    // log::info!("now set running");
-    // let buf_slice = unsafe {
-    //     core::slice::from_raw_parts_mut(buf as *mut u8, bytes)
-    // };
-    let buf_slice = UserSliceRaw::new(buf as *mut u8, bytes)
-        .ensure_write(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?;
-    let buf_slice = buf_slice.to_mut();
-    buf_slice[..bytes].copy_from_slice(&inner_vec[..bytes]);
-    // log::info!("buf_slice[0]: {}",char::from(buf_slice[0]));
-    // // write to sockaddr_in
-    // if addr == 0 {
-    //     return Ok(bytes as isize);  
-    // }
-    
-    
-    // log::info!("now return bytes: {}",bytes);
+    let (bytes, remote_endpoint) = received?;
+    if addr != 0 {
+        sockaddr_writer(&task, addr, addrlen, SockAddr::from_endpoint(remote_endpoint))?;
+    }
+    if bytes != 0 {
+        let out = UserSliceRaw::new(buf as *mut u8, bytes)
+            .ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+        out.to_mut().copy_from_slice(&data[..bytes]);
+    }
     Ok(bytes as isize)
 }
 /// Returns the local address of the Socket corresponding to `sockfd`.
@@ -678,6 +664,13 @@ impl SocketOption {
                 Ok(0)
             }
 
+            SocketOption::REUSEPORT => {
+                let value = opt.get(..4).ok_or(SysError::EINVAL)?;
+                let value = i32::from_ne_bytes(value.try_into().unwrap());
+                socket.sk.set_reuse_port(value != 0);
+                Ok(0)
+            }
+
             SocketOption::SNDBUF => {
                 if opt.len() < 4 {
                     return Err(SysError::EINVAL);
@@ -772,8 +765,16 @@ impl SocketOption {
                     .ok_or(SysError::EFAULT)?;
         let buf_len = *opt_len_r.to_ref()  as usize;
         match self {
-            SocketOption::REUSEADDR => {
-                let value: i32 = if socket.sk.get_reuse_addr_flag() {1}else {0};
+            SocketOption::REUSEADDR | SocketOption::REUSEPORT => {
+                if buf_len < size_of::<i32>() {
+                    return Err(SysError::EINVAL);
+                }
+                let enabled = if *self == SocketOption::REUSEADDR {
+                    socket.sk.get_reuse_addr_flag()
+                } else {
+                    socket.sk.get_reuse_port()
+                };
+                let value = i32::from(enabled);
                 let opt_w = UserSliceRaw::new(opt as *mut u8, 4)
                     .ensure_write(&mut task.get_vm_space().lock())
                     .ok_or(SysError::EFAULT)?;
@@ -934,16 +935,17 @@ impl TcpSocketOption {
                                 Ok(0)
                             }
                             TcpSocketOption::MAXSEG => {
-                                let len = size_of::<usize>();
-                                let value: usize = 1500;
-                                let value = value.to_ne_bytes();
-                                let opt_addr_w = UserSliceRaw::new(opt_addr as *mut u8, len)
-                                    .ensure_write(&mut task.get_vm_space().lock())
-                                    .ok_or(SysError::EFAULT)?;
-                                opt_addr_w.to_mut().copy_from_slice(&value);
+                                let segment = i32::from(crate::net::tcp_ipv4_segment_size(handle)).to_ne_bytes();
+                                let len = (buf_len as usize).min(segment.len());
+                                if len > 0 {
+                                    let out = UserSliceRaw::new(opt_addr as *mut u8, len)
+                                        .ensure_write(&mut task.get_vm_space().lock())
+                                        .ok_or(SysError::EFAULT)?;
+                                    out.to_mut().copy_from_slice(&segment[..len]);
+                                }
                                 opt_len_w.write(len as u32);
                                 Ok(0)
-                            },
+                            }
                             TcpSocketOption::INFO => {Ok(0)},
                             TcpSocketOption::CONGESTION => {
                                 let bytes = rawsocket.get_congestion();
@@ -1575,32 +1577,13 @@ pub async fn sys_recvmsg(
     }
 
     if inner_msg.msg_name != 0 {
-        let addr = SockAddr::from_endpoint(src_addr);
-        // unsafe {
-        //     match SaFamily::try_from(addr.family)? {
-        //         SaFamily::AfInet => {
-        //             let addr_ptr = inner_msg.msg_name as *mut SockAddrIn4;
-        //             addr_ptr.write_volatile(addr.ipv4);
-        //             let addr_len_ptr = inner_msg.msg_namelen as *mut u32;
-        //             addr_len_ptr.write_volatile(size_of::<SockAddrIn4>() as u32);
-        //         },
-        //         SaFamily::AfInet6 => {
-        //             let addr_ptr = inner_msg.msg_name as *mut SockAddrIn6;
-        //             addr_ptr.write_volatile(addr.ipv6);
-        //             let addr_len_ptr = inner_msg.msg_namelen as *mut u32;
-        //             addr_len_ptr.write_volatile(size_of::<SockAddrIn6>() as u32);
-        //         },
-        //         SaFamily::AfUnix => {
-        //             let addr_ptr = inner_msg.msg_name as *mut SockAddrUn;
-        //             addr_ptr.write_volatile(addr.unix);
-        //             let addr_len_ptr = inner_msg.msg_namelen as *mut u32;
-        //             addr_len_ptr.write_volatile(size_of::<SockAddrUn>() as u32);
-        //         },
-        //         _ => todo!()
-        //     }
-        // }
-        sockaddr_writer(task, inner_msg.msg_name, inner_msg.msg_namelen as usize, addr)?;
-    }      
+        let length = copy_socket_address(task, inner_msg.msg_name, inner_msg.msg_namelen,
+                                         &SockAddr::from_endpoint(src_addr))?;
+        let length_addr = msg + core::mem::offset_of!(MsgHdr, msg_namelen);
+        UserPtrRaw::new(length_addr as *const u32)
+            .ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?
+            .write(length);
+    }
     Ok(copied as isize)
 }
 
@@ -1645,34 +1628,34 @@ pub fn sockaddr_reader(addr: usize, addr_len: usize, task: &Arc<TaskControlBlock
     }
 }
 
-pub fn sockaddr_writer(task: &Arc<TaskControlBlock>, addr: usize, addr_len: usize, sock_addr: SockAddr) -> SockResult<()>{
-    if addr == 0{
+pub fn sockaddr_writer(task: &Arc<TaskControlBlock>, addr: usize, len: usize, address: SockAddr) -> SockResult<()> {
+    if addr == 0 {
         return Ok(());
     }
-    let addr =  UserPtrRaw::new(addr as *const SockAddr)
-        .ensure_write(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?;
-    let addr_len = UserPtrRaw::new(addr_len as *const u32)
-        .ensure_write(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?;
-    unsafe {
-        match SaFamily::try_from(sock_addr.family).map_err(|_| SysError::EAFNOSUPPORT)? {
-            SaFamily::AfInet => {
-                addr.write(sock_addr);
-                addr_len.write(size_of::<SockAddrIn4>() as u32);
-            }
-            SaFamily::AfInet6 => {
-                addr.write(sock_addr);
-                addr_len.write(size_of::<SockAddrIn6>() as u32);
-            },
-            SaFamily::AfUnix => {
-                addr.write(sock_addr);
-                addr_len.write(size_of::<SockAddrUn>() as u32);
-            },
-            _ => return Err(SysError::EAFNOSUPPORT),
-        }
-    }
+    let length = UserPtrRaw::new(len as *const u32);
+    let capacity = *length.ensure_read(&mut task.get_vm_space().lock())
+        .ok_or(SysError::EFAULT)?.to_ref();
+    let length = length.ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+    length.write(copy_socket_address(task, addr, capacity, &address)?);
     Ok(())
+}
+
+fn copy_socket_address(task: &TaskControlBlock, addr: usize, capacity: u32, address: &SockAddr) -> SockResult<u32> {
+    let actual = match SaFamily::try_from(unsafe { address.family })? {
+        SaFamily::AfInet => size_of::<SockAddrIn4>(),
+        SaFamily::AfInet6 => size_of::<SockAddrIn6>(),
+        SaFamily::AfUnix => size_of::<SockAddrUn>(),
+        _ => return Err(SysError::EAFNOSUPPORT),
+    };
+    let count = actual.min(capacity as usize);
+    if count != 0 {
+        // The active address variant initializes these bytes of the union.
+        let bytes = unsafe { core::slice::from_raw_parts((address as *const SockAddr).cast::<u8>(), count) };
+        let output = UserSliceRaw::new(addr as *const u8, count)
+            .ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+        output.to_mut().copy_from_slice(bytes);
+    }
+    Ok(actual as u32)
 }
 
 ///set host name

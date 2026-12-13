@@ -1,5 +1,5 @@
 //! File and filesystem-related syscalls
-use core::{any::Any, cmp, ops::DerefMut, ptr::copy_nonoverlapping};
+use core::{any::Any, cmp, future::{poll_fn, Future}, ops::DerefMut, ptr::copy_nonoverlapping, task::Poll};
 
 use alloc::{collections::VecDeque, string::{String, ToString}, sync::Arc, vec, vec::Vec};
 use hal::{addr::{PhysAddrHal, PhysPageNumHal, VirtAddr, VirtAddrHal}, constant::{Constant, ConstantsHal}, instruction::{Instruction, InstructionHal}, pagetable::PageTableHal, println};
@@ -8,7 +8,7 @@ use strum::FromRepr;
 use virtio_drivers::PAGE_SIZE;
 use crate::{config::BLOCK_SIZE, drivers::BLOCK_DEVICE, fs::{
     fs::CNXFS, get_filesystem, pipefs::make_pipe, vfs::{dentry::{self, global_find_dentry, global_update_dentry}, file::{open_file, SeekFrom}, fstype::MountFlags, inode::{DirentFileType, InodeMode}, Dentry, DentryState, File}, AtFlags, Kstat, OpenFlags, RenameFlags, RwfFlags, SpliceFlags, StatFs, Xstat, XstatMask, BLKSSZGET
-}, mm::{translate_uva_checked, vm::{PageFaultAccessType, UserVmSpaceHal}, UserPtrRaw, UserSliceRaw}, processor::context::SumGuard, task::{fs::{FdFlags, FdInfo}, signal::IntrBySignalFuture, task::TaskControlBlock}, timer::{ffi::TimeSpec, get_current_time_duration}, utils::{block_on, is_page_aligned, Select2Futures, SelectOutput}};
+}, mm::{translate_uva_checked, vm::{PageFaultAccessType, UserVmSpaceHal}, UserPtrRaw, UserSliceRaw}, processor::context::SumGuard, task::{fs::{FdFlags, FdInfo}, signal::IntrBySignalFuture, task::TaskControlBlock}, timer::{ffi::TimeSpec, get_current_time_duration}, utils::{block_on, is_page_aligned}};
 use crate::utils::{
     path::*,
     string::*,
@@ -64,51 +64,34 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
             .ensure_write(&mut task.get_vm_space().lock())
             .ok_or(SysError::EFAULT)?;
     let buf = user_buf.to_mut();
-    //let ret = file.read(buf).await?;
+    let mut read = core::pin::pin!(file.read(buf));
+    let mut interrupted = None;
+    let result = poll_fn(|cx| {
+        if let Poll::Ready(result) = read.as_mut().poll(cx) {
+            return Poll::Ready(result);
+        }
 
-    let read_future = file.read(buf);
-    let current_mask = task.sig_manager.lock().get_sigmask();
-    let intr_future = IntrBySignalFuture {
-        task: task.clone(),
-        mask: current_mask,
-    };
-    task.set_interruptable();
-    task.set_wake_up_sigs(!current_mask);
-    let result = Select2Futures::new(read_future, intr_future).await;
-    // log::warn!("task {} wake up in reading", task.tid());
-    task.set_running();
-    match result {
-        SelectOutput::Output1(read_ret) => {
-           let read_size = read_ret?;
-           if read_size != 0 { fanotify::emit(&file, fanotify::ACCESS); }
-           return Ok(read_size as isize)
+        // Arm signal wakeups only when the file has to wait. The check
+        // below also observes signals received during the first poll.
+        let signal = interrupted.get_or_insert_with(|| {
+            let mask = task.sig_manager.lock().get_sigmask();
+            task.set_interruptable();
+            task.set_wake_up_sigs(!mask);
+            IntrBySignalFuture { task: task.clone(), mask }
+        });
+        if core::pin::Pin::new(signal).poll(cx).is_ready() {
+            return Poll::Ready(Err(SysError::EINTR));
         }
-        SelectOutput::Output2(_) => {
-            log::info!("[sys_read]: read intr by signal");
-            return Err(SysError::EINTR);
-        }
+        Poll::Pending
+    }).await;
+    if interrupted.is_some() {
+        task.set_running();
     }
-
-    // log::info!("[sys_read] fd {fd} len {len} ret {ret}");
-    // let start = buf & !(Constant::PAGE_SIZE - 1);
-    // let end = buf + len;
-    // let mut ret = 0;
-    // for aligned_va in (start..end).step_by(Constant::PAGE_SIZE) {
-    //     let va = aligned_va.max(buf);
-    //     let len = (Constant::PAGE_SIZE - (va % Constant::PAGE_SIZE)).min(end - va);
-    //     let va = VirtAddr::from(va);
-    //     let pa = task.with_mut_vm_space(|vm| {
-    //         translate_uva_checked(vm, va, PageFaultAccessType::WRITE).unwrap()
-    //     });
-    //     let data = pa.get_slice_mut(len);
-    //     let read_size = file.read(data).await?;
-    //     ret += read_size;
-    //     if read_size < len {
-    //         break;
-    //     }
-    // }
-    // log::info!("read size: {ret}");
-    // return Ok(ret as isize);
+    let read_size = result?;
+    if read_size != 0 {
+        fanotify::emit(&file, fanotify::ACCESS);
+    }
+    Ok(read_size as isize)
 }
 
 /// syscall: close
@@ -279,6 +262,7 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> S
     // log::warn!("path {:?}", path);
     // log::info!("task {} trying to open {}, oflags: {:?}, atflags: {:?}, dirfd {}", task.tid(), path, open_flags, at_flags, dirfd);
     let dentry = at_helper(task.clone(), dirfd, pathname, at_flags)?;
+    let mut created = false;
     if open_flags.contains(OpenFlags::O_CREAT) {
         if open_flags.contains(OpenFlags::O_EXCL) && dentry.state() != DentryState::NEGATIVE {
             return Err(SysError::EEXIST);
@@ -290,10 +274,11 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> S
                 return Err(SysError::ENOENT);
             }
             create_entry(&task, &dentry, &path_name, mode, InodeMode::FILE)?;
+            created = true;
         }
     }
     if dentry.state() == DentryState::NEGATIVE {
-        log::warn!("cannot open {}, not exist", path);
+        log::debug!("cannot open {}, not exist", path);
         return Err(SysError::ENOENT);
     }
     let inode = dentry.inode().ok_or(SysError::ENOENT)?;
@@ -303,7 +288,7 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> S
     if open_flags.contains(OpenFlags::O_DIRECTORY) && inode.inode_type() != InodeMode::DIR {
         return Err(SysError::ENOTDIR);
     }
-    if open_flags.contains(OpenFlags::O_TRUNC) && inode.inode_type() == InodeMode::FILE {
+    if !created && open_flags.contains(OpenFlags::O_TRUNC) && inode.inode_type() == InodeMode::FILE {
         inode.truncate(0)?;
     }
     let file = dentry.open(open_flags).ok_or(SysError::ENOENT)?;
@@ -505,24 +490,29 @@ fn write_statfs(task: &TaskControlBlock, inode: Arc<dyn crate::fs::vfs::Inode>, 
         "ext2" | "ext3" | "ext4" | "sdcard" => 0xef53,
         "proc" | "procfs" => 0x9fa0,
         "devfs" => 0x0102_1994,
-        "fat32" => 0x4d44,
+        "fat32" | "vfat" => 0x4d44,
         _ => return Err(SysError::ENODEV),
     };
     let buf = UserPtrRaw::new(buf as *mut StatFs)
         .ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
-    let (blocks, free) = sb.inner().page_quota.as_ref()
-        .map(|quota| quota.counts()).unwrap_or((1 << 27, 1 << 26));
+    let (block_size, blocks, free, files, free_files) = if let Some(usage) = sb.block_usage()? {
+        (usage.block_size as usize, usage.blocks, usage.free, 0, 0)
+    } else {
+        let (blocks, free) = sb.inner().page_quota.as_ref()
+            .map(|quota| quota.counts()).unwrap_or((1 << 27, 1 << 26));
+        (PAGE_SIZE, blocks as u64, free as u64, 1 << 10, 1 << 9)
+    };
     buf.write(StatFs {
         f_type: magic,
-        f_bsize: PAGE_SIZE as i64,
+        f_bsize: block_size as i64,
         f_blocks: blocks as _,
         f_bfree: free as _,
         f_bavail: free as _,
-        f_files: 1 << 10,
-        f_ffree: 1 << 9,
+        f_files: files,
+        f_ffree: free_files,
         f_fsid: sb.inner().filesystem_id(),
         f_namelen: 255,
-        f_frsize: PAGE_SIZE as isize,
+        f_frsize: block_size as isize,
         f_flags: (sb.inner().mount_flags() & MountFlags::MS_RDONLY).bits() as _,
         f_spare: [0; 4],
     });
@@ -980,7 +970,9 @@ pub fn sys_mount(
         let covered = covered_mountpoint(&root)?;
         let mount = covered.dentry_inner().mounted.lock();
         let sb = mount.as_ref().ok_or(SysError::EINVAL)?;
-        if root.inode().is_some_and(|inode| inode.downcast_ref::<Ext4Inode>().is_some()) {
+        if root.inode().is_some_and(|inode| inode.downcast_ref::<Ext4Inode>().is_some())
+            || sb.inner().fs_type.upgrade().is_some_and(|fs| fs.name() == "vfat")
+        {
             return Err(SysError::EOPNOTSUPP);
         }
         if flags.contains(MountFlags::MS_RDONLY) && !sb.inner().mount_flags().contains(MountFlags::MS_RDONLY) {
@@ -999,6 +991,31 @@ pub fn sys_mount(
         };
         (kind, options)
     };
+    if kind == "vfat" {
+        if !options.is_empty() {
+            return Err(SysError::EOPNOTSUPP);
+        }
+        let _topology = MOUNT_TOPOLOGY.lock();
+        let cwd = AtFlags::AT_FDCWD.bits() as isize;
+        let cover = at_helper(task.clone(), cwd, target, AtFlags::empty())?;
+        check_mountpoint(&cover)?;
+        let source = at_helper(task.clone(), cwd, source, AtFlags::empty())?;
+        let inode = source.inode().ok_or(SysError::ENOENT)?;
+        let read_only = flags.contains(MountFlags::MS_RDONLY);
+        let disk = match inode.downcast_arc::<crate::fs::devfs::loop_dev::LoopDevInode>() {
+            Ok(device) => crate::fs::ext4::Disk::from_loop(device.pin(read_only)?),
+            Err(inode) => {
+                let partition = inode.downcast_arc::<crate::fs::devfs::partition::PartitionInode>()
+                    .map_err(|_| SysError::ENOTBLK)?;
+                crate::fs::ext4::Disk::new(partition.pin(read_only)?)
+            }
+        };
+        let fs = crate::fs::clone_filesystem(&kind).ok_or(SysError::ENODEV)?;
+        let sb = crate::fs::vfat::VfatType::attach(fs, disk, &cover, flags)?;
+        crate::fs::procfs::mounts::mounted(&sb);
+        *cover.dentry_inner().mounted.lock() = Some(sb);
+        return Ok(0);
+    }
     if matches!(kind.as_str(), "ext2" | "ext3" | "ext4") {
         if !options.is_empty() {
             return Err(SysError::EOPNOTSUPP);
@@ -1125,7 +1142,7 @@ pub fn sys_umount2(target: *const u8, flags: u32) -> SysResult {
     crate::fs::procfs::mounts::unmounted(&sb);
     drop(mounted);
     drop(root);
-    drop(sb);
+    sb.finish_unmount()?;
     Ok(0)
 }
 
@@ -1418,7 +1435,7 @@ pub async fn sys_preadv2(fd: usize, iov: usize, iovcnt: usize, offset: usize, fl
     let task = current_task().unwrap().clone();
     let file = task.with_fd_table(|t| t.get_readable_file(fd))?;
     let flags = RwfFlags::from_bits_truncate(flags);
-    info!("preadv2 using flags: {:?}", flags);
+    log::debug!("preadv2 using flags: {:?}", flags);
     file.inode()?.inode_type().is_dir_err()?;
     if iovcnt > IOV_MAX {
         return Err(SysError::EINVAL);
@@ -1438,7 +1455,7 @@ pub async fn sys_preadv2(fd: usize, iov: usize, iovcnt: usize, offset: usize, fl
         if (iov.len as isize) < 0 {
             return Err(SysError::EINVAL);
         }
-        log::info!("[sys_preadv]: iov[{}], ptr: {:#x}, len: {}, read from file pos {current_offset}", i, iov.base, iov.len);
+        log::debug!("[sys_preadv]: iov[{}], ptr: {:#x}, len: {}, read from file pos {current_offset}", i, iov.base, iov.len);
         
         let iov_buf =
             UserSliceRaw::new(iov.base as *mut u8, iov.len)
@@ -1470,7 +1487,7 @@ pub async fn sys_pwritev2(fd: usize, iov: usize, iovcnt: usize, offset: usize, f
     let task = current_task().unwrap().clone();
     let file = task.with_fd_table(|t| t.get_writable_file(fd))?;
     let flags = RwfFlags::from_bits_truncate(flags);
-    info!("pwritev2 using flags {:?}", flags);
+    log::debug!("pwritev2 using flags {:?}", flags);
     
     if file.inode()?.inode_type() == InodeMode::DIR {
             return Err(SysError::EISDIR);
@@ -1583,30 +1600,76 @@ pub async fn sys_vmsplice(fd: usize, iovs_ptr: usize, nr_segs: usize, flags: u32
 /// If offset is NULL, then data will be read from in_fd starting at
 /// the file offset, and the file offset will be updated by the call.
 pub async fn sys_sendfile(out_fd: usize, in_fd: usize, offset: usize, count: usize) -> SysResult {
-    info!("[sys_sendfile]: out fd: {out_fd}, in fd: {in_fd}, offset: {offset}, count: {:#x}", count);
-    let task = current_task().unwrap().clone();
-    let in_file = task.with_fd_table(|t| t.get_readable_file(in_fd))?;
-    let out_file = task.with_fd_table(|t| t.get_writable_file(out_fd))?;
-    let mut buf = vec![0u8; count];
-    
-    let len;
-    if offset == 0 {
-        len = in_file.read(&mut buf).await?;
+    const TRANSFER_BUFFER_SIZE: usize = 64 * 1024;
+    const MAX_TRANSFER_SIZE: usize = (i32::MAX as usize) & !(PAGE_SIZE - 1);
+
+    let task = current_task().unwrap();
+    let (input, output) = task.with_fd_table(|table| {
+        Ok::<_, SysError>((table.get_readable_file(in_fd)?, table.get_writable_file(out_fd)?))
+    })?;
+    let offset = if offset == 0 {
+        None
     } else {
-        let off_ptr = {
-        UserPtrRaw::new(offset as *mut usize)
-            .ensure_write(&mut task.get_vm_space().lock())
-            .ok_or(SysError::EFAULT)?
-        };
-        let off = off_ptr.to_mut();
-        if (*off as isize) < 0 {
-            return Err(SysError::EINVAL);
-        }
-        len = in_file.read_at(*off, &mut buf).await?;
-        *off += len;
+        Some(UserPtrRaw::new(offset as *mut usize)
+            .ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?)
+    };
+    let start = offset.as_ref().map_or_else(|| input.pos(), |pos| *pos.to_mut());
+    if start > isize::MAX as usize || output.flags().contains(OpenFlags::O_APPEND) {
+        return Err(SysError::EINVAL);
     }
-    let ret = out_file.write(&buf[..len]).await?;
-    Ok(ret as isize)
+    if count == 0 {
+        return Ok(0);
+    }
+
+    let regular = input.inode().is_ok_and(|inode| {
+        inode.inode_type() == InodeMode::FILE && inode.cache().is_some()
+    });
+    let stream = output.inode().is_ok_and(|inode| {
+        matches!(inode.inode_type(), InodeMode::FIFO | InodeMode::SOCKET)
+    });
+    // A stream may be full after one successful write. Return its progress.
+    let max_count = if stream { TRANSFER_BUFFER_SIZE } else { MAX_TRANSFER_SIZE };
+    let limit = count.min(max_count).min(isize::MAX as usize - start);
+    let mut buffer = vec![0u8; limit.min(TRANSFER_BUFFER_SIZE)];
+    if !regular && offset.is_none() {
+        // Preserve streaming reads from non-seekable file types.
+        let read = input.read(&mut buffer).await?;
+        return output.write(&buffer[..read]).await.map(|n| n as isize);
+    }
+
+    let mut copied = 0;
+    let mut result = Ok(0);
+    while copied < limit {
+        let next = (limit - copied).min(buffer.len());
+        let read = match input.read_at(start + copied, &mut buffer[..next]).await {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
+        };
+        let written = match output.write(&buffer[..read]).await {
+            Ok(written) => written,
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
+        };
+        copied += written;
+        if written != read || read != next {
+            break;
+        }
+    }
+    if copied == 0 {
+        return result;
+    }
+    if let Some(position) = offset {
+        position.write(start + copied);
+    } else {
+        input.set_pos(start + copied);
+    }
+    Ok(copied as isize)
 }
 
 /// splice() moves data between two file descriptors without copying
@@ -2129,7 +2192,10 @@ pub fn sys_renameat2(old_dirfd: isize, old_path: *const u8, new_dirfd: isize, ne
     directory.check_write_mount()?;
     check_same_filesystem(old_inode.as_ref(), directory.as_ref())?;
     let loop_inode = old_inode.downcast_ref::<Ext4Inode>().filter(|ext| ext.persistent_id().is_some());
-    if old_inode.downcast_ref::<TmpInode>().is_some() || loop_inode.is_some() {
+    if old_inode.downcast_ref::<TmpInode>().is_some()
+        || loop_inode.is_some()
+        || old_inode.downcast_ref::<crate::fs::vfat::VfatInode>().is_some()
+    {
         return rename_entry(&old_dentry, &new_dentry, &parent, flags, loop_inode);
     }
     let new_inode = new_dentry.inode();
@@ -2203,6 +2269,14 @@ fn rename_entry(
                 }
             }
         }
+    } else if let Some(vfat) = old_inode.downcast_ref::<crate::fs::vfat::VfatInode>() {
+        if !new.is_negative() {
+            return Err(SysError::EOPNOTSUPP);
+        }
+        let parent_inode = destination.inode().ok_or(SysError::ENOENT)?;
+        let directory = parent_inode.downcast_ref::<crate::fs::vfat::VfatInode>()
+            .ok_or(SysError::EXDEV)?;
+        vfat.move_to(directory, &new.name())?;
     }
     // Keep the source dentry alive so open files and cwd see the new path.
     let old_name = old.name();
@@ -2251,7 +2325,7 @@ pub fn sys_ftruncate(fildes: usize, length: usize) -> SysResult {
     if (length as isize) < 0 {
         return Err(SysError::EINVAL)
     }
-    log::info!("[sys_ftruncate] fd {} truncate size to {}", fildes, length);
+    log::debug!("[sys_ftruncate] fd {} truncate size to {}", fildes, length);
     let file = task.with_fd_table(|f| f.get_file(fildes))?;
     if !file.writable() {
         return Err(SysError::EINVAL);

@@ -1,8 +1,8 @@
-use core::{fmt::UpperExp, future::Future, net::SocketAddr, sync::atomic::{AtomicBool, AtomicU8, Ordering}, time::{self, Duration}};
+use core::{fmt::UpperExp, future::Future, net::SocketAddr, sync::atomic::{AtomicBool, AtomicU8, Ordering}, time::{self}};
 
 use crate::{ net::addr::LOCAL_IPV4, sync::{mutex::SpinNoIrqLock, UPSafeCell}, syscall::{sys_error::SysError, SysResult}, task::current_task, timer::{ffi::TimeVal, get_current_time, timed_task::ksleep}, utils::{get_waker, suspend_now, yield_now, Select2Futures, SelectOutput}};
 
-use super::{addr::{ ZERO_IPV4_ADDR, ZERO_IPV4_ENDPOINT}, get_ephemeral_port, listen_table::ListenTable, socket::{PollState, Sock}, NetPollTimer, SocketSetWrapper, ETH0, LISTEN_TABLE, PORT_END, PORT_START, RCV_SHUTDOWN, SEND_SHUTDOWN, SHUTDOWN_MASK, SHUTRD, SHUTRDWR, SHUTWR, SOCKET_SET, SOCK_RAND_SEED, TCP_TX_BUF_LEN};
+use super::{addr::{ ZERO_IPV4_ADDR, ZERO_IPV4_ENDPOINT}, get_ephemeral_port, listen_table::ListenTable, socket::{PollState, Sock}, NetPollTimer, SocketSetWrapper, ETH0, LISTEN_TABLE, PORT_END, PORT_START, RCV_SHUTDOWN, SEND_SHUTDOWN, SHUTDOWN_MASK, SHUTRD, SHUTRDWR, SHUTWR, SOCKET_SET, SOCK_RAND_SEED};
 use alloc::vec::Vec;
 use fatfs::warn;
 use hal::println;
@@ -217,7 +217,7 @@ impl TcpSocket {
         yield_now().await;
         // now change the state to connecting , wait for poll connect event
         self.update_state(SocketState::Closed, SocketState::Connecting, ||{
-            let handle = self.handle().unwrap_or_else(||SOCKET_SET.add_socket(SocketSetWrapper::new_tcp_socket()));
+            let handle = self.handle().unwrap_or_else(|| SOCKET_SET.add_socket(SocketSetWrapper::new_tcp_socket(addr.addr)));
             let robust_endpoint = self.robost_port_endpoint()?;
             let (local_endpoint, remote_endpoint) = SOCKET_SET.with_socket_mut::<tcp::Socket, _, _>(handle, |socket|{
                 socket.connect(ETH0.get().unwrap().iface.lock().context(),addr,robust_endpoint)
@@ -361,14 +361,9 @@ impl TcpSocket {
                     }
                 })
             }).await;
-            if let Ok(bytes) = ret {
-                if bytes > TCP_TX_BUF_LEN / 2 {
-                    ksleep(Duration::from_millis(2)).await;
-                } else {
-                    yield_now().await;
-                }
-            }
-            SOCKET_SET.poll_interfaces();
+            // Let the socket's send window and waker handle backpressure.
+            let timestamp = SOCKET_SET.poll_interfaces();
+            SOCKET_SET.check_poll(timestamp);
             ret
         }
     }
@@ -409,14 +404,20 @@ impl TcpSocket {
                     }
                 })
             });
-            if let Some(timeout) = self.get_timeout().filter(|_| !self.nonblock()) {
+            let result = if let Some(timeout) = self.get_timeout().filter(|_| !self.nonblock()) {
                 match Select2Futures::new(receive, ksleep(timeout.into())).await {
                     SelectOutput::Output1(result) => result,
                     SelectOutput::Output2(()) => Err(SysError::EAGAIN),
                 }
             } else {
                 receive.await
+            };
+            if self.nonblock() && matches!(result, Ok((bytes, _)) if bytes > 0) {
+                // Reading frees receive-window space and can unblock the peer.
+                let timestamp = SOCKET_SET.poll_interfaces();
+                SOCKET_SET.check_poll(timestamp);
             }
+            result
         }
         
     }

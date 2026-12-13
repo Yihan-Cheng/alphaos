@@ -5,6 +5,7 @@
 #![allow(missing_docs)]
 pub mod stdio;
 pub mod ext4;
+pub mod vfat;
 pub mod vfs;
 pub mod pipefs;
 pub mod page;
@@ -64,6 +65,9 @@ fn register_all_fs() {
         FS_MANAGER.lock().insert(name.to_string(), Ext4FSType::new(name));
     }
 
+    let vfat = vfat::VfatType::new();
+    FS_MANAGER.lock().insert(vfat.name().to_string(), vfat);
+
     let devfs = DevFsType::new();
     FS_MANAGER.lock().insert(devfs.name().to_string(), devfs);
 
@@ -85,6 +89,15 @@ pub fn get_filesystem(name: &str) -> &'static Arc<dyn FSType> {
 }
 
 
+fn is_whole_disk_ext4(device: &alloc::sync::Arc<dyn crate::devices::BlockDevice>) -> bool {
+    if device.block_size() != 512 || device.size() < 2048 {
+        return false;
+    }
+    let mut sector = [0; 512];
+    device.direct_read_block(2, &mut sector);
+    sector[56..58] == [0x53, 0xef]
+}
+
 /// init the file system
 pub fn init() {
     register_all_fs();
@@ -97,13 +110,17 @@ pub fn init() {
     let root_idx = if disks.len() == 1 {
         0
     } else {
-        disks.iter().position(|d| d.meta().name == root_name).expect("root disk missing")
+        let historical = disks.iter().position(|d| d.meta().name == root_name);
+        historical.filter(|&index| disks[index].clone().as_blk().is_some_and(|dev| is_whole_disk_ext4(&dev)))
+            .or_else(|| disks.iter().position(|device| device.clone().as_blk()
+                .is_some_and(|dev| is_whole_disk_ext4(&dev))))
+            .or(historical)
+            .expect("root disk missing")
     };
     let disk_device = disks.remove(root_idx).as_blk().expect("root device must be a disk");
     #[cfg(not(feature = "vf2"))]
-    let sdcard_device = disks.into_iter()
-        .find(|d| d.meta().name == if root_name == "sda0" { "sda1" } else { "sda0" })
-        .and_then(|d| d.as_blk());
+    let sdcard_device = disks.into_iter().filter_map(|device| device.as_blk())
+        .find(is_whole_disk_ext4);
 
     // create the ext4 file system using the block device
     let diskfs = get_filesystem(DISK_FS_NAME);

@@ -24,39 +24,39 @@ pub fn get_current_time() -> usize {
 
 /// get current time in seconds
 pub fn get_current_time_sec() -> usize {
-    let cycles = Timer::read() as u128;
-    let freq = Timer::get_timer_freq() as u128;
-    (cycles / freq) as usize
+    Timer::read() / Timer::get_timer_freq()
+}
+
+#[inline]
+fn scale_ticks(cycles: usize, units_per_sec: usize, freq: usize) -> usize {
+    if let Some(scaled) = cycles.checked_mul(units_per_sec) {
+        scaled / freq
+    } else {
+        ((cycles as u128 * units_per_sec as u128) / freq as u128) as usize
+    }
 }
 
 /// get current time in milliseconds
 pub fn get_current_time_ms() -> usize {
-    let cycles = Timer::read() as u128;
-    let freq = Timer::get_timer_freq() as u128;
-    ((cycles * MSEC_PER_SEC as u128) / freq) as usize
+    scale_ticks(Timer::read(), MSEC_PER_SEC, Timer::get_timer_freq())
 }
 
 /// get current time in microseconds
 pub fn get_current_time_us() -> usize {
-    let cycles = Timer::read() as u128;
-    let freq = Timer::get_timer_freq() as u128;
-    ((cycles * USEC_PER_SEC as u128) / freq) as usize
+    scale_ticks(Timer::read(), USEC_PER_SEC, Timer::get_timer_freq())
 }
 /// get current time in nanoseconds
 pub fn get_current_time_ns() -> usize {
-    let cycles = Timer::read() as u128;
-    let freq = Timer::get_timer_freq() as u128;
-    ((cycles * NSEC_PER_SEC as u128) / freq) as usize
+    scale_ticks(Timer::read(), NSEC_PER_SEC, Timer::get_timer_freq())
 }
 
 /// get current time in duration
 pub fn get_current_time_duration() -> Duration {
-    let mut cycles = Timer::read() as u64;
-    let freq = Timer::get_timer_freq() as u64;
+    let cycles = Timer::read();
+    let freq = Timer::get_timer_freq();
     let secs = cycles / freq;
-    cycles = cycles % freq;
-    let nanos =((cycles as u128 * NSEC_PER_SEC as u128) / freq as u128) as u32;
-    Duration::new(secs, nanos)
+    let nanos = scale_ticks(cycles % freq, NSEC_PER_SEC, freq);
+    Duration::new(secs as u64, nanos as u32)
 }
 
 /// set the next timer interrupt dynamically aligned to the earliest pending timer

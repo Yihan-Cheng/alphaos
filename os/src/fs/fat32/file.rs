@@ -34,6 +34,10 @@ impl FatFile {
 
 #[async_trait]
 impl File for FatFile {
+    fn uses_default_poll(&self) -> bool {
+        true
+    }
+
     fn file_inner(&self) -> &FileInner {
         self.inner.exclusive_access()
     }

@@ -117,14 +117,16 @@ pub async fn sys_ppoll(fds: usize, nfds: usize, timeout_ts: usize, sigmask: usiz
     }
     let mut polls = Vec::with_capacity(nfds);
     let mut count = 0;
-    for (index, slot) in slots.iter_mut().enumerate() {
-        slot.revents = PollEvents::empty();
-        if slot.fd < 0 { continue; }
-        match task.with_fd_table(|table| table.get_file(slot.fd as usize)) {
-            Ok(file) => polls.push((index, slot.events, file)),
-            Err(_) => { slot.revents = PollEvents::INVAL; count += 1; }
+    task.with_fd_table(|table| {
+        for (index, slot) in slots.iter_mut().enumerate() {
+            slot.revents = PollEvents::empty();
+            if slot.fd < 0 { continue; }
+            match table.get_file(slot.fd as usize) {
+                Ok(file) => polls.push((index, slot.events, file)),
+                Err(_) => { slot.revents = PollEvents::INVAL; count += 1; }
+            }
         }
-    }
+    });
     let ready = wait_for_fds(PPollFuture { polls, invalid: count != 0 }, timeout, mask).await?;
     count += ready.len();
     for (index, events) in ready { slots[index].revents = events; }
@@ -163,18 +165,20 @@ pub async fn sys_pselect6(
         }
     }
     let mut polls = Vec::new();
-    for fd in 0..nfds {
-        let mut requested = PollEvents::empty();
-        for (set, event) in sets.iter().zip(events) {
-            if set[fd / 8] & (1 << (fd % 8)) != 0 {
-                requested.insert(event);
+    task.with_fd_table(|table| {
+        for fd in 0..nfds {
+            let mut requested = PollEvents::empty();
+            for (set, event) in sets.iter().zip(events) {
+                if set[fd / 8] & (1 << (fd % 8)) != 0 {
+                    requested.insert(event);
+                }
+            }
+            if !requested.is_empty() {
+                polls.push((fd, requested, table.get_file(fd)?));
             }
         }
-        if !requested.is_empty() {
-            let file = task.with_fd_table(|table| table.get_file(fd))?;
-            polls.push((fd, requested, file));
-        }
-    }
+        Ok::<_, SysError>(())
+    })?;
     let timeout = poll_timeout(timeout_ptr)?;
     let mask = if sigmask_ptr == 0 {
         None

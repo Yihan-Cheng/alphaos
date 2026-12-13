@@ -11,6 +11,14 @@ use smoltcp::{
     iface::{SocketHandle, SocketSet},
     wire::{IpAddress, IpEndpoint, IpProtocol},
 };
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+static UDP_OBSERVERS: AtomicUsize = AtomicUsize::new(0);
+
+pub(super) fn observes_udp() -> bool {
+    UDP_OBSERVERS.load(Ordering::Acquire) != 0
+}
+
 pub struct RawSocket {
     handle: UPSafeCell<Option<SocketHandle>>,
     protocol: IpProtocol,
@@ -20,6 +28,9 @@ impl RawSocket {
     pub fn new(protocol: IpProtocol) -> Self {
         let socket = SocketSetWrapper::new_raw_socket(protocol);
         let handle = SOCKET_SET.add_socket(socket);
+        if protocol == IpProtocol::Udp {
+            UDP_OBSERVERS.fetch_add(1, Ordering::AcqRel);
+        }
         Self {
             handle: UPSafeCell::new(Some(handle)),
             protocol,
@@ -28,7 +39,7 @@ impl RawSocket {
 
     pub async fn send(&self, data: &[u8], remote: Option<IpEndpoint>) -> SockResult<usize> {
         let waker = get_waker().await;
-        let handle: SocketHandle = self.handle.exclusive_access().unwrap();
+        let handle: SocketHandle = self.handle.exclusive_access().ok_or(SysError::ENOTCONN)?;
         let ret = self
             .block_on(|| {
                 SOCKET_SET.with_socket_mut::<smoltcp::socket::raw::Socket, _, _>(handle, |socket| {
@@ -91,7 +102,7 @@ impl RawSocket {
     }
 
     pub async fn recv(&self, data: &mut [u8]) -> SockResult<usize> {
-        let handle = self.handle.exclusive_access().unwrap();
+        let handle = self.handle.exclusive_access().ok_or(SysError::ENOTCONN)?;
         let waker = get_waker().await;
         let ret = self
             .block_on(|| {
@@ -138,11 +149,26 @@ impl RawSocket {
         }
     }
 
+    fn remove(&self) {
+        if let Some(handle) = self.handle.exclusive_access().take() {
+            SOCKET_SET.remove(handle);
+            if self.protocol == IpProtocol::Udp {
+                UDP_OBSERVERS.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    }
+
     pub fn shutdown(&self) -> SockResult<()> {
-        SOCKET_SET.remove(self.handle.exclusive_access().unwrap());
+        self.remove();
         let timestamp = SOCKET_SET.poll_interfaces();
         SOCKET_SET.check_poll(timestamp);
         Ok(())
+    }
+}
+
+impl Drop for RawSocket {
+    fn drop(&mut self) {
+        self.remove();
     }
 }
 

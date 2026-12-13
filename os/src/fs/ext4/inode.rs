@@ -4,6 +4,7 @@
 use core::cell::RefCell;
 use core::cmp;
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use alloc::string::{String, ToString};
 use alloc::ffi::CString;
@@ -40,20 +41,70 @@ pub struct Ext4Inode {
     file: SpinLock<Ext4File>,
     cache: Arc<PageCache>,
     persistent_id: Option<u64>,
+    backend_empty: AtomicBool,
 }
 
 unsafe impl Send for Ext4Inode {}
 unsafe impl Sync for Ext4Inode {}
 
 impl Ext4Inode {
+    fn write_dirty_pages(&self) -> Result<(), SysError> {
+        // File I/O runs after the page-map lock is released. Keep the page
+        // references alive and leave dirty bits set for concurrent writers.
+        let mut file = self.file.lock();
+        let end = self.cache.end();
+        let pages: Vec<_> = {
+            let cache = self.cache.get_pages().rlock();
+            cache.iter().filter(|(_, page)| page.is_dirty())
+                .map(|(&offset, page)| (offset, page.clone())).collect()
+        };
+        let mut pages = pages.into_iter().filter_map(|(offset, page)| {
+            let count = cmp::min(end.saturating_sub(offset), PAGE_SIZE);
+            (count != 0).then_some((offset, count, page))
+        }).peekable();
+        if pages.peek().is_none() {
+            return Ok(());
+        }
+
+        self.backend_empty.store(false, Ordering::Relaxed);
+        let path = file.get_path();
+        let path = path.to_str().map_err(|_| SysError::EINVAL)?;
+        file.file_open(path, O_RDWR).map_err(SysError::from_i32)?;
+        let result = (|| {
+            let mut cursor = 0;
+            for (offset, count, page) in pages {
+                if offset != cursor {
+                    file.file_seek(offset as i64, SEEK_SET).map_err(SysError::from_i32)?;
+                }
+                let written = file.file_write(&page.get_slice::<u8>()[..count])
+                    .map_err(SysError::from_i32)?;
+                if written != count {
+                    return Err(SysError::EIO);
+                }
+                cursor = offset + count;
+            }
+            Ok(())
+        })();
+        result.and(file.file_close().map(|_| ()).map_err(SysError::from_i32))
+    }
+
     /// Create a new inode
     pub fn new(super_block: Weak<dyn SuperBlock>, path: &str, types: InodeTypes) -> Self {
+        Self::with_backend_size(super_block, path, types, false)
+    }
+
+    fn with_backend_size(
+        super_block: Weak<dyn SuperBlock>,
+        path: &str,
+        types: InodeTypes,
+        newly_created_file: bool,
+    ) -> Self {
         //info!("Inode new {:?} {}", types, path);
         let mode = InodeMode::from_inode_type(types.clone());
         let mut file  = Ext4File::new(path, types);
         // (todo) notice that lwext4 mention in file_size(): should open file as RDONLY first 
         // may be a bug in the future
-        let size = if mode.get_type() == InodeMode::FILE {
+        let size = if mode.get_type() == InodeMode::FILE && !newly_created_file {
             let path = file.get_path();
             file.file_open(&path.to_str().unwrap(), O_RDONLY).expect("failed to open");
             let fsize = file.file_size() as usize;
@@ -82,6 +133,7 @@ impl Ext4Inode {
             file: SpinLock::new(file),
             cache,
             persistent_id,
+            backend_empty: AtomicBool::new(newly_created_file && !cfg!(feature = "smp")),
         }
     }
 
@@ -102,6 +154,7 @@ impl Ext4Inode {
     }
 
     pub fn move_to(&self, target: &str) -> Result<(), SysError> {
+        self.backend_empty.store(false, Ordering::Relaxed);
         let mut file = self.file.lock();
         let path = file.get_path();
         let path = path.to_str().map_err(|_| SysError::EINVAL)?;
@@ -169,23 +222,7 @@ impl Inode for Ext4Inode {
     }
 
     fn sync(&self) -> Result<(), SysError> {
-        let cache = self.cache.clone();
-        let dirty_pages: Vec<(usize, Arc<Page>)> = {
-            let pages = cache.get_pages().rlock();
-            pages.iter()
-                .filter(|(_, page)| page.is_dirty())
-                .map(|(&offset, page)| (offset, page.clone()))
-                .collect()
-        };
-        for (offset, page) in dirty_pages {
-            let count = cmp::min(cache.end().saturating_sub(offset), PAGE_SIZE);
-            if count == 0 { continue; }
-            let written = self.write_at(offset, &page.get_slice::<u8>()[..count])
-                .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
-            if written != count { return Err(SysError::EIO); }
-            // Keep dirty conservatively: no page generation protocol exists yet.
-            // A concurrent writer must never be hidden by clearing this bit.
-        }
+        self.write_dirty_pages()?;
         self.file.lock().file_cache_flush()
             .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
         let sb = self.inner.super_block.as_ref().and_then(|s| s.upgrade())
@@ -198,6 +235,14 @@ impl Inode for Ext4Inode {
     }
 
     fn read_page_at(self: Arc<Self>, offset: usize) -> Option<Arc<Page>> {
+        if offset < self.cache.end() {
+            let pages = self.cache.get_pages().rlock();
+            if offset < self.cache.end() {
+                if let Some(page) = pages.get(&offset) {
+                    return Some(page.clone());
+                }
+            }
+        }
         let size = self.getattr().st_size as usize;
         if offset >= size {
             info!("[Ext4 INode]: read_page_at: reach EOF, offset: {} size: {}", offset, size);
@@ -291,6 +336,7 @@ impl Inode for Ext4Inode {
     /// Write data to inode at offset
     fn write_at(&self, offset: usize, buf: &[u8]) -> Result<usize, i32> {
         debug!("To write_at {}, buf len={}", offset, buf.len());
+        self.backend_empty.store(false, Ordering::Relaxed);
         let mut file =  self.file.lock();
         let path = file.get_path();
         let path = path.to_str().unwrap();
@@ -304,13 +350,41 @@ impl Inode for Ext4Inode {
     }
 
     fn cache_read_at(self: Arc<Self>, offset: usize, buf: &mut [u8]) -> Result<usize, i32> {
+        // A complete cache hit below the cached EOF needs no backend lookup.
+        if !buf.is_empty() && buf.len() <= self.cache.end().saturating_sub(offset) {
+            let pages = self.cache.get_pages().rlock();
+            let end = offset + buf.len();
+            let first = offset / PAGE_SIZE * PAGE_SIZE;
+            let last = (end - 1) / PAGE_SIZE * PAGE_SIZE;
+            if end <= self.cache.end() {
+                if first == last {
+                    if let Some(page) = pages.get(&first) {
+                        return Ok(page.read_at(offset - first, buf));
+                    }
+                } else {
+                    let expected_pages = (last - first) / PAGE_SIZE + 1;
+                    if pages.range(first..=last).count() == expected_pages {
+                        let mut copied = 0;
+                        for (&page_offset, page) in pages.range(first..=last) {
+                            let in_page_offset = (offset + copied) - page_offset;
+                            copied += page.read_at(in_page_offset, &mut buf[copied..]);
+                        }
+                        return Ok(copied);
+                    }
+                }
+            }
+        }
+
         // get the page-aligned offset
         let mut total_read_size = 0usize;
         let mut current_offset = offset;
         let mut buf_offset = 0usize;
 
         // get the file size on disk (may not sync)
-        let file_size = {
+        let backend_empty = self.backend_empty.load(Ordering::Relaxed);
+        let file_size = if backend_empty {
+            0
+        } else {
             let mut file = self.file.lock();
             let cpath = file.get_path();
             let path = cpath.to_str().unwrap();
@@ -337,8 +411,11 @@ impl Inode for Ext4Inode {
                 // info!("[PAGE CACHE]: read miss at offset: {:#x}", page_offset);
                 // direct read at the offset of page size
                 let mut page = Page::new(page_offset);
-                let read_size = Arc::get_mut(&mut page).unwrap()
-                    .read_from(self.clone(), page_offset);
+                let read_size = if backend_empty {
+                    0
+                } else {
+                    Arc::get_mut(&mut page).unwrap().read_from(self.clone(), page_offset)
+                };
                 cache.insert_page(page_offset, page.clone());
                 cache.update_end(page_offset + read_size);
                 page
@@ -359,8 +436,40 @@ impl Inode for Ext4Inode {
     }
 
     fn cache_write_at(self: Arc<Self>, offset: usize, buf: &[u8]) -> Result<usize, i32> {
-        // get file size
-        let file_size = {
+        self.check_write_mount().map_err(|error| error as i32)?;
+        if buf.is_empty() {
+            return Ok(0);
+        }
+
+        let requested_end = offset.checked_add(buf.len()).ok_or(SysError::EFBIG as i32)?;
+        let first = offset / PAGE_SIZE * PAGE_SIZE;
+        let last = (requested_end - 1) / PAGE_SIZE * PAGE_SIZE;
+        if offset <= self.cache.end() {
+            let pages = self.cache.get_pages().wlock();
+            if offset <= self.cache.end() {
+                if first == last {
+                    if let Some(page) = pages.get(&first) {
+                        let written = page.write_at(offset - first, buf);
+                        page.set_dirty();
+                        self.cache.update_end(requested_end);
+                        return Ok(written);
+                    }
+                } else if pages.range(first..=last).count() == (last - first) / PAGE_SIZE + 1 {
+                    let mut written = 0;
+                    for (&page_offset, page) in pages.range(first..=last) {
+                        written += page.write_at(offset + written - page_offset, &buf[written..]);
+                        page.set_dirty();
+                    }
+                    self.cache.update_end(requested_end);
+                    return Ok(written);
+                }
+            }
+        }
+
+        let file_size = if self.backend_empty.load(Ordering::Relaxed) {
+            // Every byte lies in the cache until the first backend write.
+            0
+        } else {
             let mut file = self.file.lock();
             let cpath = file.get_path();
             let path = cpath.to_str().unwrap();
@@ -410,6 +519,7 @@ impl Inode for Ext4Inode {
     /// Truncate the inode to the given size
     fn truncate(&self, size: usize) -> Result<usize, SysError> {
         log::debug!("truncate file to size {}", size);
+        self.backend_empty.store(false, Ordering::Relaxed);
         let mut file = self.file.lock();
         let path = file.get_path();
         let path = path.to_str().unwrap();
@@ -455,9 +565,10 @@ impl Inode for Ext4Inode {
             }
             Ok(_) => {
                 log::debug!("create inode success");
-                Ok(Arc::new(Ext4Inode::new(
+                let newly_created_file = types == InodeTypes::EXT4_DE_REG_FILE;
+                Ok(Arc::new(Ext4Inode::with_backend_size(
                     self.inode_inner().super_block.clone().unwrap(),
-                    fpath, types)))
+                    fpath, types, newly_created_file)))
             }
         }
     }
@@ -587,6 +698,7 @@ impl Inode for Ext4Inode {
     }
 
     fn link(&self, target_path: &str) -> Result<usize, SysError> {
+        self.backend_empty.store(false, Ordering::Relaxed);
         let file = self.file.lock();
         // create hard link
         file.link_create(target_path).map_err(|e| SysError::from_i32(e))?;
@@ -650,6 +762,7 @@ impl Inode for Ext4Inode {
     }
 
     fn rename(&self, target: &str, new_inode: Option<Arc<dyn Inode>>) -> Result<(), SysError> {
+        self.backend_empty.store(false, Ordering::Relaxed);
         let mut file = self.file.lock();
         let path = file.get_path();
         let old_path = path.to_str().expect("failed");
@@ -681,6 +794,7 @@ impl Inode for Ext4Inode {
     }
 
     fn clean_cached(&self) {
+        self.backend_empty.store(false, Ordering::Relaxed);
         let cache = self.cache.clone();
         let pages = cache.get_pages().rlock();
         for (_, page) in pages.iter() {
@@ -693,23 +807,8 @@ impl Drop for Ext4Inode {
     fn drop(&mut self) {
         log::debug!("Drop struct Inode");
 
-        // flush the dirty page in page cache without holding the cache lock across I/O
-        let cache = self.cache.clone();
-        let dirty_pages: Vec<(usize, Arc<Page>)> = {
-            let pages = cache.get_pages().rlock();
-            pages.iter()
-                .filter(|(_, page)| page.is_dirty())
-                .map(|(&offset, page)| (offset, page.clone()))
-                .collect()
-        };
-        for (offset, page) in dirty_pages {
-            let buf_flush_size = cmp::min(cache.end().saturating_sub(offset), PAGE_SIZE);
-            if buf_flush_size == 0 {
-                continue;
-            }
-            if let Err(e) = self.write_at(offset, &page.get_slice::<u8>()[..buf_flush_size]) {
-                log::warn!("[Ext4Inode::drop] failed to flush dirty page at offset {:#x}: {}", offset, e);
-            }
+        if let Err(error) = self.write_dirty_pages() {
+            log::warn!("ext4 inode writeback on release failed: {:?}", error);
         }
     }
 }

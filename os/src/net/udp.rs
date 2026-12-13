@@ -1,6 +1,6 @@
-use core::{sync::atomic::AtomicBool, time};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 use fatfs::{info, warn};
 use lwext4_rust::bindings::EEXIST;
 use rand::{rngs::SmallRng, Rng, SeedableRng};
@@ -9,7 +9,9 @@ use spin::{RwLock, Spin};
 
 use crate::{net::{LISTEN_TABLE, PORT_END, PORT_START, SOCK_RAND_SEED}, sync::mutex::SpinNoIrqLock, syscall::{SysError, SysResult}, task::current_task, utils::{get_waker, suspend_now, yield_now}};
 
-use super::{addr::{is_unspecified, to_endpoint, SockAddr, UNSPECIFIED_LISTEN_ENDPOINT}, socket::{PollState, SockResult}, SocketSetWrapper, PORT_MANAGER, SOCKET_SET};
+use super::{addr::{LOCAL_IPV4, is_unspecified, to_endpoint, SockAddr, UNSPECIFIED_LISTEN_ENDPOINT}, socket::{PollState, SockResult}, udp_loopback::{self, Inbox, Reuse}, SocketSetWrapper, SOCKET_SET};
+
+const LOOPBACK_SEND_BURST: u8 = 8;
 
 pub struct UdpSocket {
     /// socket handle
@@ -22,6 +24,9 @@ pub struct UdpSocket {
     nonblock_flag: AtomicBool,
     /// reuse flag
     reuse_addr_flag: AtomicBool,
+    reuse_port_flag: AtomicBool,
+    loopback: Arc<Inbox>,
+    loopback_datagrams: AtomicU8,
 }
 
 impl UdpSocket {
@@ -35,6 +40,9 @@ impl UdpSocket {
             peer_endpoint: RwLock::new(None),
             nonblock_flag: AtomicBool::new(false),
             reuse_addr_flag: AtomicBool::new(false),
+            reuse_port_flag: AtomicBool::new(false),
+            loopback: Arc::new(Inbox::new()),
+            loopback_datagrams: AtomicU8::new(0),
         }
     }
     /// check if the nonblock flag is nonblock
@@ -48,6 +56,14 @@ impl UdpSocket {
     /// set reuse addr flag
     pub fn set_reuse_addr(&self, reuse_flag: bool) {
         self.reuse_addr_flag.store(reuse_flag, core::sync::atomic::Ordering::Release)
+    }
+
+    pub fn get_reuse_port(&self) -> bool {
+        self.reuse_port_flag.load(Ordering::Acquire)
+    }
+
+    pub fn set_reuse_port(&self, enabled: bool) {
+        self.reuse_port_flag.store(enabled, Ordering::Release);
     }
 
     pub fn set_ttl(&self, ttl: u8) {
@@ -69,15 +85,19 @@ impl UdpSocket {
         if local_addr.is_some() {
             return Err(SysError::EINVAL);
         }
-        SOCKET_SET.with_socket_mut::<smoltcp::socket::udp::Socket,_,_>(self.handle, |socket|{
-            socket.bind(local_endpoint).map_err(|e| {
-                log::debug!("socket bind error: {}", e);
-                match e {
-                    BindError::InvalidState => SysError::EEXIST,
-                    BindError::Unaddressable => SysError::EINVAL,
-                }
-            })
-        })?;
+        let reuse = Reuse { addr: self.get_reuse_addr(), port: self.get_reuse_port() };
+        udp_loopback::register(&self.loopback, local_endpoint, reuse)?;
+        let bound = SOCKET_SET.with_socket_mut::<smoltcp::socket::udp::Socket, _, _>(
+            self.handle,
+            |socket| socket.bind(local_endpoint),
+        );
+        if let Err(error) = bound {
+            udp_loopback::unregister(&self.loopback, local_endpoint.port);
+            return Err(match error {
+                BindError::InvalidState => SysError::EEXIST,
+                BindError::Unaddressable => SysError::EINVAL,
+            });
+        }
         *local_addr = Some(local_endpoint);
         log::debug!(
             "[Udpsocket::bind] handle {} bound on {local_endpoint}",
@@ -85,20 +105,6 @@ impl UdpSocket {
         );
         Ok(())
     }
-    /// for udp socket, two socket can bound to one same port, but need to check if the local addr is the same
-    pub fn bind_check(&self, fd: usize, mut robust_addr: IpListenEndpoint) -> Option<usize> {
-        if let Some((fd, prev_bound_addr)) = PORT_MANAGER.get(robust_addr.port) {
-            if robust_addr == prev_bound_addr {
-                // reuse prev socket
-                return Some(fd);
-            }
-        }
-        if robust_addr.port == 0 {
-            robust_addr.port = self.get_ephemeral_port().unwrap();
-        }
-        PORT_MANAGER.insert(robust_addr.port, fd, robust_addr);
-        None
-    } 
     /// Change the blocking mode for subsequent socket operations.
     pub fn set_nonblocking(&self, enabled: bool) {
         self.nonblock_flag.store(enabled, core::sync::atomic::Ordering::Release);
@@ -109,6 +115,8 @@ impl UdpSocket {
             self.bind(UNSPECIFIED_LISTEN_ENDPOINT)?;
         }
         let mut peer_addr = self.peer_endpoint.write();
+        let local = self.local_endpoint.read().ok_or(SysError::ENOTCONN)?;
+        udp_loopback::connect(&self.loopback, local.port, addr);
         *peer_addr = Some(addr);
         Ok(())
     }
@@ -130,46 +138,20 @@ impl UdpSocket {
     }
     /// send data to the peer
     pub async fn send(&self, data: &[u8]) -> SockResult<usize> {
-        let remote_endpoint = self.peer_addr()?;
-        if self.local_endpoint.read().is_none() {
-            self.bind(UNSPECIFIED_LISTEN_ENDPOINT)?;
-        }
-        let waker =get_waker().await;
-        let bytes = self.block_on(|| {
-            SOCKET_SET.with_socket_mut::<smoltcp::socket::udp::Socket,_,_>(self.handle, |socket|{
-                if socket.can_send() {
-                    socket.send_slice(data, remote_endpoint)
-                    .map_err(|e|match e {
-                        SendError::BufferFull => {
-                            socket.register_send_waker(&waker);
-                            SysError::EAGAIN
-                        }
-                        SendError::Unaddressable => {
-                            SysError::ECONNREFUSED
-                        }
-                    })?;
-                    Ok(data.len())
-                }else {
-                    socket.register_send_waker(&waker);
-                    Err(SysError::EAGAIN)
-                }
-            })
-        }).await?;
-        yield_now().await;
-        return Ok(bytes);
+        self.send_to(data, self.peer_addr()?).await
     }
+
     pub async fn send_to(&self, data: &[u8], remote_endpoint: IpEndpoint) -> SockResult<usize> {
-        // log::info!("in send to");
         if remote_endpoint.port == 0 || remote_endpoint.addr.is_unspecified() {
-            log::debug!("socket send_to() failed: invalid remote address");
             return Err(SysError::EINVAL);
         }
         if self.local_endpoint.read().is_none() {
-            log::debug!(
-                "[send_impl] UDP socket {}: not bound. Use 127.0.0.1",
-                self.handle
-            );
             self.bind(UNSPECIFIED_LISTEN_ENDPOINT)?;
+        }
+        let local = self.local_endpoint.read().ok_or(SysError::ENOTCONN)?;
+        if udp_loopback::deliver(local, remote_endpoint, data) {
+            self.yield_after_send(true, data.len()).await;
+            return Ok(data.len());
         }
         let waker = get_waker().await;
         let bytes = self.block_on(|| {
@@ -199,9 +181,22 @@ impl UdpSocket {
                 }
             })
         }).await?;
-        // log::info!("[UdpSocket::send_impl] send {bytes}bytes to {remote_endpoint:?}");
-        yield_now().await;
-        return Ok(bytes);
+        if self.is_nonblocking() {
+            let timestamp = SOCKET_SET.poll_interfaces();
+            SOCKET_SET.check_poll(timestamp);
+        }
+        self.yield_after_send(remote_endpoint.addr == LOCAL_IPV4, bytes).await;
+        Ok(bytes)
+    }
+
+    async fn yield_after_send(&self, loopback: bool, bytes: usize) {
+        // Bound consecutive delivery so a runnable recipient can drain its queue.
+        if !loopback || bytes >= 16 * 1024 ||
+            self.loopback_datagrams.fetch_add(1, Ordering::Relaxed) % LOOPBACK_SEND_BURST
+                == LOOPBACK_SEND_BURST - 1
+        {
+            yield_now().await;
+        }
     }
 
     pub async fn recv(&self, data: &mut [u8]) -> SockResult<(usize, IpEndpoint)> {
@@ -210,7 +205,10 @@ impl UdpSocket {
             return Err(SysError::ENOTCONN);
         }
         let waker = get_waker().await;
-        let ret = self.block_on(||{
+        let result = self.block_on(||{
+            if let Some(datagram) = self.loopback.receive(data, &waker) {
+                return Ok(datagram);
+            }
             SOCKET_SET.with_socket_mut::<smoltcp::socket::udp::Socket,_,_>(self.handle, |socket|{
                 if socket.can_recv() {
                     match socket.recv_slice(data) {
@@ -231,11 +229,17 @@ impl UdpSocket {
                     return Err(SysError::EAGAIN);
                 } 
             })
-        }).await;    
-        yield_now().await;
-        ret   
+        }).await;
+        if matches!(result, Ok((_, endpoint)) if endpoint.addr != LOCAL_IPV4) {
+            yield_now().await;
+        }
+        result
     }
     pub fn shutdown(&self) -> SockResult<()> {
+        if let Some(endpoint) = self.local_endpoint.read().as_ref() {
+            udp_loopback::unregister(&self.loopback, endpoint.port);
+        }
+        self.loopback.close();
         SOCKET_SET.with_socket_mut::<smoltcp::socket::udp::Socket,_,_>(self.handle, |socket| {
             socket.close();
         });
@@ -252,8 +256,9 @@ impl UdpSocket {
             };
         }
         let waker = get_waker().await;
+        let local_readable = self.loopback.readable(&waker);
         SOCKET_SET.with_socket_mut::<smoltcp::socket::udp::Socket, _, _>(self.handle, |socket|{
-            let readable = socket.can_recv();
+            let readable = local_readable || socket.can_recv();
             let writable = socket.can_send();
             if !readable {
                 log::debug!("[UdpSocket::poll] handle{} can't recv now, rx buffer is empty", self.handle);
@@ -288,7 +293,7 @@ impl UdpSocket {
             } else {
                 *curr += 1;
             }
-            if LISTEN_TABLE.can_listen(port) {
+            if !udp_loopback::port_in_use(port) {
                 return Ok(port);
             }
             tries += 1;
@@ -335,8 +340,5 @@ impl Drop for UdpSocket {
         log::debug!("[UdpSocket::drop] handle {} dropped", self.handle);
         self.shutdown().ok();
         SOCKET_SET.remove(self.handle);
-        if let Ok(addr) = self.local_addr() {
-            PORT_MANAGER.remove(addr.port);
-        }
     }
 }

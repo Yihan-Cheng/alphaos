@@ -88,7 +88,7 @@ pub async fn sys_futex(
     };
     match futex_op {
         FutexOp::Wait | FutexOp::WaitBitset => {
-            log::info!("[sys_futex] task {} wait at {:?}", task.tid(), key);
+            log::debug!("[sys_futex] task {} wait at {:?}", task.tid(), key);
             let mask = if futex_op == FutexOp::WaitBitset {
                 if val3 == 0 {
                     return Err(SysError::EINVAL);
@@ -145,7 +145,7 @@ pub async fn sys_futex(
                     if fm.remove_waiter(&key, task.tid()).is_none() {
                         return Ok(0);
                     }
-                    log::info!("[sys_futex] Woken by timeout");
+                    log::debug!("[sys_futex] Woken by timeout");
                     return Err(SysError::ETIMEOUT);
                 }
             } else {
@@ -168,10 +168,10 @@ pub async fn sys_futex(
                 if fm.remove_waiter(&key, task.tid()).is_none() {
                     return Ok(0);
                 }
-                log::info!("[sys_futex] Woken by signal");
+                log::debug!("[sys_futex] Woken by signal");
                 return Err(SysError::EINTR);
             }
-            log::info!("[sys_futex] woken at {:#x}", uaddr_raw);
+            log::debug!("[sys_futex] woken at {:#x}", uaddr_raw);
             task.set_running();
             Ok(0)
         }

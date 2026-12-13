@@ -76,6 +76,12 @@ impl PageQuota {
     }
 }
 
+pub struct BlockUsage {
+    pub block_size: u32,
+    pub blocks: u64,
+    pub free: u64,
+}
+
 /// super block trait left for file system implement
 pub trait SuperBlock: Send + Sync {
     /// get the inner data of superblock
@@ -84,6 +90,11 @@ pub trait SuperBlock: Send + Sync {
     fn set_root_dentry(&self, root: Arc<dyn Dentry>) {
         self.inner().root.call_once(|| root);
     }
+    fn block_usage(&self) -> Result<Option<BlockUsage>, crate::syscall::SysError> {
+        Ok(None)
+    }
+
+    fn finish_unmount(&self) -> Result<(), crate::syscall::SysError> { Ok(()) }
     /// get root dir inode (will only use construct)
     fn get_root_inode(&'static self, name: &str) -> Arc<dyn Inode>;
 }

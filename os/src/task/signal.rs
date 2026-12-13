@@ -277,7 +277,7 @@ impl Future for IntrBySignalFuture {
     fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
         let has_signal = self.task.sig_manager.lock().check_pending_flag(!self.mask);
         if has_signal {
-            log::warn!("[IntrBySignalFuture] received interupt signal");
+            log::debug!("[IntrBySignalFuture] received interrupt signal");
             Poll::Ready(())
         } else {
             Poll::Pending

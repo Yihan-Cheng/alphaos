@@ -24,6 +24,7 @@ pub mod urandom;
 pub mod zero;
 pub mod cpu_dma_latency;
 pub mod loop_dev;
+pub mod partition;
 
 /// init the whole /dev
 pub fn init_devfs(root_dentry: Arc<dyn Dentry>) {
@@ -84,6 +85,7 @@ pub fn init_devfs(root_dentry: Arc<dyn Dentry>) {
     let loop_dev_inode = LoopDevInode::new();
     loop_dev.set_inode(loop_dev_inode);
     root_dentry.add_child(loop_dev);
+    partition::add_partitions(root_dentry.clone());
 
     // add /dev/shm
     // TODO: now only implement by tmp file
