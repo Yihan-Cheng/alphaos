@@ -28,6 +28,9 @@ impl UserVmSpace {
     }
 
     pub fn enable(&self) {
+        if self.page_table.enabled() {
+            return;
+        }
         unsafe {
             self.get_page_table().enable_low();
             Instruction::tlb_flush_all();
