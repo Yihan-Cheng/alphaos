@@ -205,8 +205,8 @@ pub async fn sys_futex(
             let n_req = (timeout.0 as usize) & (u32::MAX as usize);
             let mut fm = futex_manager();
             let n_woke = fm.wake(&key, val)?;
-            fm.requeue_waiters(key, new_key, n_req)?;
-            Ok(n_woke)
+            let n_requeued = fm.requeue_waiters(key, new_key, n_req)?;
+            Ok(n_woke + n_requeued)
         }
         FutexOp::CmpRequeue => {
             if uaddr2_raw == 0 || (uaddr2_raw & 0x3) != 0 {
