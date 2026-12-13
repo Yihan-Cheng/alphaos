@@ -2,9 +2,24 @@
 
 ## 12/13 · A 线进程、虚存与调度
 
-Codex / `round4-a-process-vm-scheduler` 从 GitHub main `80c158e` 开出。希冀 2596.0781 为基线，A 线目标 lmbench +42、libcbench +15、cyclictest +2。首批覆盖信号表写时复制、同步系统调用分发和陷入计时。原版 fork、pipe、lat_ctx、信号、空系统调用与 libcbench 配对专项使用相同 CPU 和锁定镜像。双架构 make test 通过，跨代 fork、COW、mprotect、munmap 探针通过。记录位于 tests/results/a1，专项净增与正式增量待核。
+Codex / `round4-a-process-vm-scheduler` 从 GitHub main `80c158e` 开出。希冀 2596.0781 为基线，A 线目标 lmbench +42、libcbench +15、cyclictest +2。首批覆盖信号表写时复制、同步系统调用分发和陷入计时。原版 fork、pipe、lat_ctx、信号、空系统调用与 libcbench 配对专项使用相同 CPU 和锁定镜像。双架构 make test 通过，跨代 fork、COW、mprotect、munmap 探针通过。记录位于 tests/results/a1，首批同核专项合计 +1.4344，正式增量待核。
 
 A2 在 `1389aec` 上修正 FUTEX_REQUEUE 返回值（`854bc7e`），再合并退出时的 VM 加锁、复用空队列和整队迁移（`2d3341c`）。双架构 make test 成功，各 32 次跨进程共享 futex 迁移与唤醒通过，QEMU 退出 0。CPU RV 8–9、LA 10–11，原版 libcbench 按 glibc-LA/RV、musl-LA/RV 对比。对照 `80c158e` 为 38.5911 / 33.7928 / 33.1734 / 28.7342，候选为 38.9119 / 32.7411 / 32.9951 / 28.8685，合计 134.2915 → 133.5166（−0.7749），其中 pthread +0.1549。基线探针使用 CMP_REQUEUE，候选使用 REQUEUE，均在计分组前完成。证据位于本分支 tests/results/a2 和相邻 alphaos-a2-control/tests/results。该对比包含首批改动，无法单独归因，暂不作为增分候选。
+
+A3 `3d7e67e` 合批优化任务状态、信号检查、页表失效、映射释放、pselect、指定 PID 等待和时钟频率读取。锁定镜像下 make test 通过。双架构混合普通文件与管道 select、无效 fd、信号屏蔽后递送、fork 写时复制、waitpid、64 页解除映射后重新映射的零值检查通过。
+
+首次本地回放在两架构 glibc lmbench 中断，保留 `tests/results/a3` 和 T103358、T103404 原串口。随后只补 glibc lmbench，见 `tests/results/a3-resume` 和 T122213 串口。两次内核源码相同，内嵌启动脚本及二进制哈希不同。RV 12–13、LA 14–15，使用仓库构建的 FAT 附加盘；基准为 `20389f1` 上次整机回放，运行顺序、核心和缓存状态有差别。原盘 hello 包装执行报错，exec 与 shell 的判分值不能证明成功启动。两次均未运行 LTP。
+
+补跑双架构均退出 0，校验原盘与附加盘哈希通过。按原判分器合计，本地所测组相对上次整机 **+12.8829**。分段测量无法直接推算希冀总分，A 线 +59 尚未达成。汇总见 `tests/results/a3-resume/comparison.json`。
+
+| 分组 | glibc-LA | glibc-RV | musl-LA | musl-RV | 合计 | 本地差额 |
+|---|---:|---:|---:|---:|---:|---:|
+| basic | 102 | 102 | 102 | 102 | 408 | 0 |
+| lmbench | 53.2331 | 50.3329 | 52.7007 | 50.2821 | 206.5487 | +10.3891 |
+| libcbench | 38.8701 | 34.3315 | 33.2994 | 29.1999 | 135.7009 | +0.7520 |
+| cyclictest | 6.0183 | 5.9158 | 0 | 5.0230 | 16.9572 | +1.7419 |
+
+100 fd select +2.854，切换 +0.848，pthread +0.174。线程本地分配 −0.570，稀疏分配 −0.282。去掉受原盘包装缺陷影响的 fork+execve 和 shell 两项差额后，余项净差 **+10.6742**。下一批优先查内存分配与调度开销。正式基线仍为 2596.0781。
 
 ## 12/11–12/14 · 冲前十与 2700 分
 
