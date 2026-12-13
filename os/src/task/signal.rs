@@ -142,7 +142,7 @@ impl TaskControlBlock {
                         && sig.si_signo != SIGSTOP
                     {
                         let dfl = KSigAction::new(sig.si_signo, false);
-                        sig_manager.sig_handler[sig.si_signo] = dfl;
+                        sig_manager.set_sigaction(sig.si_signo, dfl);
                         self.reset_sigaction_other_threads(sig.si_signo, dfl);
                     }
 

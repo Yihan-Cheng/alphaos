@@ -85,7 +85,8 @@ impl TimeRecorder {
     /// for trap_return recording: form kernel to user
     pub fn record_trap_return(&mut self){
         let current_time = get_current_time_duration();
-        self.kernel_time += current_time - self.user_start;    
+        // Only charge time since trap entry or the latest resumption.
+        self.kernel_time += current_time - self.kernel_start;
         self.user_start = current_time;
     }
 }

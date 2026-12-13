@@ -1,5 +1,9 @@
 # 01 · 进度与计划
 
+## 12/13 · A 线进程、虚存与调度
+
+Codex / `round4-a-process-vm-scheduler` 从 GitHub main `80c158e` 开出。希冀 2596.0781 为基线，A 线目标 lmbench +42、libcbench +15、cyclictest +2。首批覆盖信号表写时复制、同步系统调用分发和陷入计时。原版 fork、pipe、lat_ctx、信号、空系统调用与 libcbench 配对专项使用相同 CPU 和锁定镜像。双架构 make test 通过，跨代 fork、COW、mprotect、munmap 探针通过。记录位于 tests/results/a1，专项净增与正式增量待核。
+
 ## 12/11–12/14 · 冲前十与 2700 分
 
 12/11 希冀正式 **2516.7196**，榜单 **第 34**。第 10 为 **2696.3370**，第 9 为 **2705.3773**。当前距第 10 **179.6174**，距 2700 **183.2804**。送测前远端为 `a354699`，平台报告未显示拉取 SHA。同提交本地双架构均正常退出，原判分器合计 **2580.6633**，高 **63.9437**。差额分布为 IOzone **28.4969**、libcbench **18.4113**、lmbench **11.0498**、netperf **4.0504**、cyclictest **1.9353**。其余组计入总分一致。原始报告与榜单保存在 `tests/results/dec11-score-floor/` 的 `platform-20261211.txt`、`ranking-20261211.txt`。
