@@ -137,7 +137,9 @@ pub async fn user_trap_handler() -> bool {
             set_next_trigger();
             // FIFO threads run until they block, yield, or a higher-priority thread preempts them.
             // The latter is checked at the common userspace return point.
-            if !current_task().unwrap().is_fifo() {
+            // Only yield on timer tick when another runnable task is actually waiting.
+            // Avoids redundant context switch + TLB flush during single-task CPU workloads.
+            if !current_task().unwrap().is_fifo() && crate::executor::has_runnable_task() {
                 yield_now().await;
             }
         }

@@ -126,8 +126,13 @@ pub fn defer_kernel_tick() {
     local_queue().deferred_tick.store(true, Ordering::Relaxed);
 }
 
+pub fn has_runnable_task() -> bool {
+    let ready = local_queue().ready.lock();
+    !ready.realtime.is_empty() || ready.wakeup.is_some() || !ready.normal.is_empty()
+}
+
 pub fn time_slice_elapsed(task: &TaskControlBlock) -> bool {
-    local_queue().deferred_tick.load(Ordering::Relaxed) && !task.is_fifo()
+    local_queue().deferred_tick.load(Ordering::Relaxed) && !task.is_fifo() && has_runnable_task()
 }
 
 pub fn higher_priority_ready(task: &TaskControlBlock) -> bool {

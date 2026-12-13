@@ -772,9 +772,13 @@ impl UserVmSpace {
 
 impl Drop for UserVmSpace {
     fn drop(&mut self) {
-        // if this page table is using, switch to KVMSPACE
         if self.page_table.enabled() {
-            KVMSPACE.lock().enable();
+            let kernel_space = KVMSPACE.lock();
+            #[cfg(target_arch = "loongarch64")]
+            unsafe {
+                kernel_space.get_page_table().enable_low();
+            }
+            kernel_space.enable();
         }
     }
 }
@@ -1320,6 +1324,8 @@ impl UserLazyFaultHandler for UserStackHandler {
     }
 }
 
+const FAULT_AROUND_PAGES: usize = 8;
+
 impl UserLazyFaultHandler for UserHeapHandler {
     fn handle_lazy_page_fault(
             vma: &mut UserVmArea,
@@ -1327,7 +1333,18 @@ impl UserLazyFaultHandler for UserHeapHandler {
             vpn: VirtPageNum,
             access_type: PageFaultAccessType,
         ) -> Result<(), ()> {
-        PageFaultProcessor::map_zero_page(page_table, vpn, access_type, vma.map_perm, &mut vma.frames)
+        PageFaultProcessor::map_zero_page(page_table, vpn, access_type, vma.map_perm, &mut vma.frames)?;
+        let end_vpn = vma.range_va.end.ceil().0.min(vpn.0 + FAULT_AROUND_PAGES);
+        for next in (vpn.0 + 1)..end_vpn {
+            let next_vpn = VirtPageNum(next);
+            if page_table.find_pte(next_vpn).is_some_and(|(pte, _)| pte.is_valid()) {
+                break;
+            }
+            if PageFaultProcessor::map_zero_page(page_table, next_vpn, access_type, vma.map_perm, &mut vma.frames).is_err() {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1339,9 +1356,11 @@ impl UserLazyFaultHandler for UserMmapHandler {
         access_type: PageFaultAccessType,
     ) -> Result<(), ()> {
         let vma_file = vma.file.clone();
+        let end_vpn = vma.range_va.end.ceil().0.min(vpn.0 + FAULT_AROUND_PAGES);
         if let UserVmFile::File(file) = vma_file {
             // file mapping
-            let offset = vma.offset + (vpn.0 - vma.range_va.start.floor().0) * Constant::PAGE_SIZE;
+            let base_vpn = vma.range_va.start.floor().0;
+            let offset = vma.offset + (vpn.0 - base_vpn) * Constant::PAGE_SIZE;
             assert_eq!(offset % Constant::PAGE_SIZE, 0);
             if vma.map_flags.contains(MapFlags::SHARED) {
                 PageFaultProcessor::map_shared_file(
@@ -1352,7 +1371,20 @@ impl UserLazyFaultHandler for UserMmapHandler {
                     offset,
                     vma.map_perm, 
                     &mut vma.frames
-                )
+                )?;
+                for next in (vpn.0 + 1)..end_vpn {
+                    let next_vpn = VirtPageNum(next);
+                    if page_table.find_pte(next_vpn).is_some_and(|(pte, _)| pte.is_valid()) {
+                        break;
+                    }
+                    let next_off = vma.offset + (next - base_vpn) * Constant::PAGE_SIZE;
+                    if PageFaultProcessor::map_shared_file(
+                        page_table, next_vpn, access_type, file.clone(), next_off, vma.map_perm, &mut vma.frames
+                    ).is_err() {
+                        break;
+                    }
+                }
+                Ok(())
             } else {
                 // private file mapping
                 PageFaultProcessor::map_private_file(
@@ -1364,7 +1396,22 @@ impl UserLazyFaultHandler for UserMmapHandler {
                     Constant::PAGE_SIZE,
                     vma.map_perm, 
                     &mut vma.frames
-                )
+                )?;
+                if !access_type.contains(PageFaultAccessType::WRITE) {
+                    for next in (vpn.0 + 1)..end_vpn {
+                        let next_vpn = VirtPageNum(next);
+                        if page_table.find_pte(next_vpn).is_some_and(|(pte, _)| pte.is_valid()) {
+                            break;
+                        }
+                        let next_off = vma.offset + (next - base_vpn) * Constant::PAGE_SIZE;
+                        if PageFaultProcessor::map_private_file(
+                            page_table, next_vpn, access_type, file.clone(), next_off, Constant::PAGE_SIZE, vma.map_perm, &mut vma.frames
+                        ).is_err() {
+                            break;
+                        }
+                    }
+                }
+                Ok(())
             }
         } else if let UserVmFile::Shm(shm) = vma_file {
             // shm mapping
@@ -1386,7 +1433,19 @@ impl UserLazyFaultHandler for UserMmapHandler {
                 access_type, 
                 vma.map_perm, 
                 &mut vma.frames
-            )
+            )?;
+            for next in (vpn.0 + 1)..end_vpn {
+                let next_vpn = VirtPageNum(next);
+                if page_table.find_pte(next_vpn).is_some_and(|(pte, _)| pte.is_valid()) {
+                    break;
+                }
+                if PageFaultProcessor::map_zero_page(
+                    page_table, next_vpn, access_type, vma.map_perm, &mut vma.frames
+                ).is_err() {
+                    break;
+                }
+            }
+            Ok(())
         }
     }
 }

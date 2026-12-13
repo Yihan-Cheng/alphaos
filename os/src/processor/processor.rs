@@ -190,6 +190,10 @@ pub fn switch_to_current_task(processor: &mut Processor, task: &mut Arc<TaskCont
 pub fn switch_out_current_task(processor: &mut Processor, env: &mut EnvContext){
     unsafe { Instruction::disable_interrupt()};
     unsafe {env.auto_sum()};
+    // On single-core, every user page table maps the full kernel high-half.
+    // Defer switching page tables until the next user task activates (or
+    // UserVmSpace::drop detaches an active page table), avoiding redundant TLB flushes.
+    #[cfg(feature = "smp")]
     KVMSPACE.lock().enable();
     core::mem::swap(processor.env_mut(), env);
     let current = processor.current().unwrap();
