@@ -2,6 +2,8 @@
 
 ## 12/13 · A 线进程、虚存与调度
 
+送测候选已推进到 `94e9289`，新增条件式时钟让出、单核页表切换、8 页预映射和同地址空间跳过冗余 TLB 刷新。最新双架构专项均退出 0，证据为 tests/results/T132420、T132429 对应目录。正式成绩待希冀回执。用户授权 GitHub 开发分支按需提交，希冀 main 发布说明标注 A 线与优化范围。
+
 Codex / `round4-a-process-vm-scheduler` 从 GitHub main `80c158e` 开出。希冀 2596.0781 为基线，A 线目标 lmbench +42、libcbench +15、cyclictest +2。首批覆盖信号表写时复制、同步系统调用分发和陷入计时。原版 fork、pipe、lat_ctx、信号、空系统调用与 libcbench 配对专项使用相同 CPU 和锁定镜像。双架构 make test 通过，跨代 fork、COW、mprotect、munmap 探针通过。记录位于 tests/results/a1，首批同核专项合计 +1.4344，正式增量待核。
 
 A2 在 `1389aec` 上修正 FUTEX_REQUEUE 返回值（`854bc7e`），再合并退出时的 VM 加锁、复用空队列和整队迁移（`2d3341c`）。双架构 make test 成功，各 32 次跨进程共享 futex 迁移与唤醒通过，QEMU 退出 0。CPU RV 8–9、LA 10–11，原版 libcbench 按 glibc-LA/RV、musl-LA/RV 对比。对照 `80c158e` 为 38.5911 / 33.7928 / 33.1734 / 28.7342，候选为 38.9119 / 32.7411 / 32.9951 / 28.8685，合计 134.2915 → 133.5166（−0.7749），其中 pthread +0.1549。基线探针使用 CMP_REQUEUE，候选使用 REQUEUE，均在计分组前完成。证据位于本分支 tests/results/a2 和相邻 alphaos-a2-control/tests/results。该对比包含首批改动，无法单独归因，暂不作为增分候选。
