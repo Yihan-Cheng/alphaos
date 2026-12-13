@@ -2,7 +2,17 @@
 
 ## 12/13 · B 线协作区
 
-Codex / b-storage-net，基于 80c158e（送测代码 20389f1，合并说明 2596.0781）。范围为 os/src/fs/ext4、文件向量 I/O 与 os/src/net。目标总分 2750，B 线从 183.323337841227111 净增至少 60。各组四列、原满分用例及 LTP 原始通过数均不得退步。历史已验收高分逐列抬高门槛，缺样不得放行。下一检查点为分离 ext4 写回和向量 I/O，逐项串行同机对照。
+Codex / b-storage-net，基于 80c158e（送测代码 20389f1，合并说明 2596.0781）。范围为 os/src/fs/ext4、文件向量 I/O、os/src/task/fs.rs、os/src/net 和 os/src/syscall/net.rs。目标总分 2750，B 线从 183.323337841227111 净增至少 60。各组四列、原满分用例及 LTP 原始通过数均不得退步。历史已验收高分逐列抬高门槛，缺样不得放行。下一检查点为检查服务端是否在重建监听期间收到新 SYN，同时记录建连、accept、关闭顺序与失败原因。
+
+GitHub 开发分支 b-storage-net 的对照提交 673fbeb 与第六轮内核相同。本批仅向 GitHub 发布，不同步希冀。希冀 main 最近读到 966b9ee（A 线），后续集成需要保留其独立改动。以下各候选独立基于 673fbeb，官方 20260510 镜像内 make test 均通过（宿主 3/3 和双架构构建），本机专项见 tests/results/b-sync，非平台成绩。
+
+本次 GitHub 发布前用官方 20260510 镜像重新执行 make test，宿主 3/3、双架构构建通过。独立测试盘上的 RV 和 LA 均通过监听关闭回归，TCP 断流各 16 次均正常结束，运行器退出 0。证据见 tests/results/b-github。未复跑全套，未确认增分。
+
+- ext4 同步缓存调用（sync.patch）避免每段分配 Future。basic 408、BusyBox 216、Lua 36，逐项持平。IOzone 四列按下表顺序 38.6135/38.7661/38.4227/38.0466 → 38.6834/37.9689/38.8230/38.2484，合计 153.8489 → 153.7238，37 个子项小幅或明显下降。两架构跨页读回通过，仍撤出。
+- UDP 复用排队报文并修复 accept、sendto 错误返回的任务状态（net.patch）。独立 512 次收发探针在 QEMU 指令计时下 RV/LA 模拟耗时下降 12.24%/7.59%，覆盖零长、截断、来源、错误和阻塞唤醒。官方组首轮 RV glibc 反向 UDP 停滞，复测样本齐全。原版复测 RV glibc 并行 TCP 停滞。两次停滞均人工终止，保留日志。负载存在重叠，未计分，撤出组合。
+- TCP 监听队列清理（li.patch）。原版两架构中，客户端完成握手但还未被 accept 时，关闭监听导致 poll 超时。现在先从监听表摘除条目，释放端口锁后对队列连接发送重置，再释放句柄。li-old 与 li-new 双架构探针由失败转为通过，已接受连接仍可通信，端口可复用。两轮网络组均结束，但 RV 各有一次 iperf 拒连。该修复作为独立功能改动进入 B 线开发分支，并加入 tests/guest/tcp_listener_close.c。未合入 main，尚未通过完整的无回退验收。
+- close.patch 叠加文件描述符取出优化，重复关闭、dup 与槽位复用探针通过。使用 basic、BusyBox、Lua、netperf、iperf 相同顺序，control 的 iperf/netperf 为 39.1759/33.8668，候选两次为 39.0975/33.6767 和 37.5367/33.7368，三个功能组持平。原版 RV musl REVERSE_TCP 虽有判分但脚本失败，候选次轮 LA musl BASIC_UDP 遇到拒连。样本不稳定，未采用。
+- ready.patch 叠加的是已监听回环端口免主动让出，未含 fd.patch。独立的未监听端口拒连与 128 次 TCP 请求响应通过，两轮 netperf 为 33.9543、34.8257，但 iperf 仅 36.6513、36.1401。首轮 RV 两库并行 TCP 均重置，次轮 RV musl 并行 TCP 与 RV glibc 反向 UDP 失样，已撤出。逐项验收同时检查原始脚本成功标记和 judge 分数。本轮未计入增分。
 
 12/12 第六次平台成绩（负责人提供），对照[历史榜单](baseline/round1-ranking.txt)“别急我在自旋”。四列依次为 glibc-LA、glibc-RV、musl-LA、musl-RV。
 

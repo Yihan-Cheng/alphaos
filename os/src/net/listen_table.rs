@@ -52,10 +52,6 @@ impl ListenEntry {
             None => true,
         }
     }
-    /// get self waker wake
-    pub fn wake(self) {
-        self.waker.wake_by_ref()
-    }
 }
 
 impl Drop for ListenEntry {
@@ -104,8 +100,21 @@ impl ListenTable {
     /// unlisten a port, used in shutdown a socket
     pub fn unlisten(&self, port: u16) {
         log::debug!("TCP socket unlisten on {}", port);
-        if let Some(entry) = self.inner[port as usize].lock().take() {
-            entry.wake()
+        // Detach before polling: processing a SYN can lock this port again.
+        let entry = self.inner[port as usize].lock().take();
+        if let Some(entry) = entry {
+            // Peers may already have completed the handshake. Give smoltcp
+            // a chance to transmit their resets before Drop removes handles.
+            // Accepted sockets have already left syn_queue.
+            if !entry.syn_queue.is_empty() {
+                for &handle in &entry.syn_queue {
+                    SOCKET_SET.with_socket_mut::<tcp::Socket, _, _>(handle, |socket| {
+                        socket.abort();
+                    });
+                }
+                SOCKET_SET.poll_interfaces();
+            }
+            entry.waker.wake_by_ref();
         }
     }
     /// accept a connection, check the syn queue and find the available connection
