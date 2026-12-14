@@ -1,9 +1,9 @@
 //! pipe file system
 //! adapt from phoenix
 
-use core::{task::{Poll, Waker}};
+use core::task::{Poll, Waker};
 
-use alloc::{collections::vec_deque::VecDeque, string::ToString, sync::Arc};
+use alloc::{vec::Vec, string::ToString, sync::Arc};
 use alloc::boxed::Box;
 use async_trait::async_trait;
 
@@ -18,12 +18,43 @@ pub struct PipeInode {
     pipe_meta: SpinNoIrqLock<PipeMeta>
 }
 
+// One reader and one writer is the common case. Poll/select and blocking
+// operations may share an endpoint, so an obsolete registration must not
+// consume the only notification for a live waiter.
+#[derive(Default)]
+struct PipeWaiters {
+    first: Option<Waker>,
+    more: Vec<Waker>,
+}
+
+impl PipeWaiters {
+    fn register(&mut self, waker: &Waker) {
+        match &self.first {
+            None => self.first = Some(waker.clone()),
+            Some(first) if first.will_wake(waker) => {}
+            Some(_) if !self.more.iter().any(|w| w.will_wake(waker)) => {
+                self.more.push(waker.clone());
+            }
+            _ => {}
+        }
+    }
+
+    fn wake(self) {
+        if let Some(waker) = self.first {
+            waker.wake();
+        }
+        for waker in self.more {
+            waker.wake();
+        }
+    }
+}
+
 pub struct PipeMeta {
     is_write_closed: bool,
     is_read_closed: bool,
     ring_buffer: RingBuffer,
-    read_waker: VecDeque<Waker>,
-    write_waker: VecDeque<Waker>,
+    read_waker: PipeWaiters,
+    write_waker: PipeWaiters,
 }
 
 impl PipeInode {
@@ -33,8 +64,8 @@ impl PipeInode {
             is_write_closed: false,
             is_read_closed: false,
             ring_buffer: RingBuffer::new(len),
-            read_waker: VecDeque::new(),
-            write_waker: VecDeque::new(),
+            read_waker: PipeWaiters::default(),
+            write_waker: PipeWaiters::default(),
         });
         Arc::new(Self { inner, pipe_meta })
     }
@@ -164,17 +195,13 @@ impl PollIo for PipeFile {
             if meta.is_write_closed {
                 return Poll::Ready(Ok(0));
             }
-            if !meta.read_waker.iter().any(|w| w.will_wake(cx.waker())) {
-                meta.read_waker.push_back(cx.waker().clone());
-            }
+            meta.read_waker.register(cx.waker());
             return Poll::Pending;
         }
         let n = meta.ring_buffer.read(buf);
-        let wake = meta.write_waker.pop_front();
+        let wake = core::mem::take(&mut meta.write_waker);
         drop(meta);
-        if let Some(waker) = wake {
-            waker.wake();
-        }
+        wake.wake();
         Poll::Ready(Ok(n))
     }
 
@@ -185,24 +212,18 @@ impl PollIo for PipeFile {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        // Check readiness and transfer under one lock. A competing reader
-        // cannot drain the buffer between checking and copying.
         let mut meta = self.pipe.pipe_meta.lock();
         if meta.is_read_closed {
             return Poll::Ready(Err(SysError::EPIPE));
         }
         if meta.ring_buffer.is_full() {
-            if !meta.write_waker.iter().any(|w| w.will_wake(cx.waker())) {
-                meta.write_waker.push_back(cx.waker().clone());
-            }
+            meta.write_waker.register(cx.waker());
             return Poll::Pending;
         }
         let n = meta.ring_buffer.write(buf);
-        let wake = meta.read_waker.pop_front();
+        let wake = core::mem::take(&mut meta.read_waker);
         drop(meta);
-        if let Some(waker) = wake {
-            waker.wake();
-        }
+        wake.wake();
         Poll::Ready(Ok(n))
     }
 }
@@ -245,59 +266,46 @@ impl File for PipeFile {
     }
 
     async fn base_poll(&self, events: PollEvents) -> PollEvents {
-        if self.operate == false {
-            // writer
-            let waker = get_waker().await;
-            let pipe = self.pipe.clone();
-            let mut meta = pipe.pipe_meta.lock();
-            let mut res = PollEvents::empty();
-            if meta.is_read_closed {
-                res |= PollEvents::ERR;
-            }
-            if events.contains(PollEvents::OUT) && !meta.ring_buffer.is_full() {
-                res |= PollEvents::OUT;
-            } else {
-                meta.write_waker.push_back(waker);
-            }
-            res
-        } else {
-            // reader
-            let pipe = self.pipe.clone();
-            let waker = get_waker().await;
-            let mut meta = pipe.pipe_meta.lock();
-            let mut res = PollEvents::empty();
+        let waker = get_waker().await;
+        let mut meta = self.pipe.pipe_meta.lock();
+        let mut ready = PollEvents::empty();
+        if self.operate {
             if meta.is_write_closed {
-                res |= PollEvents::HUP;
+                ready |= PollEvents::HUP;
             }
             if events.contains(PollEvents::IN) && !meta.ring_buffer.is_empty() {
-                res |= PollEvents::IN;
-            } else {
-                meta.read_waker.push_back(waker);
+                ready |= PollEvents::IN;
             }
-            res
+            if ready.is_empty() {
+                meta.read_waker.register(&waker);
+            }
+        } else {
+            if meta.is_read_closed {
+                ready |= PollEvents::ERR;
+            }
+            if events.contains(PollEvents::OUT) && !meta.ring_buffer.is_full() {
+                ready |= PollEvents::OUT;
+            }
+            if ready.is_empty() {
+                meta.write_waker.register(&waker);
+            }
         }
+        ready
     }
 }
 
 impl Drop for PipeFile {
     fn drop(&mut self) {
-        if self.operate == true {
-            log::debug!("drop a pipe reader");
-            let pipe = self.pipe.clone();
-            let mut meta = pipe.pipe_meta.lock();
+        let mut meta = self.pipe.pipe_meta.lock();
+        let wake = if self.operate {
             meta.is_read_closed = true;
-            while let Some(waker) = meta.write_waker.pop_front() {
-                waker.wake();
-            }
+            core::mem::take(&mut meta.write_waker)
         } else {
-            log::debug!("drop a pipe writer");
-            let pipe = self.pipe.clone();
-            let mut meta = pipe.pipe_meta.lock();
             meta.is_write_closed = true;
-            while let Some(waker) = meta.read_waker.pop_front() {
-                waker.wake();
-            }
-        }
+            core::mem::take(&mut meta.read_waker)
+        };
+        drop(meta);
+        wake.wake();
     }
 }
 

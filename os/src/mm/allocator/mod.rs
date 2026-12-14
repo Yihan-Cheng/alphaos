@@ -1,3 +1,4 @@
+mod cached_heap;
 mod frame_allocator;
 mod heap_allocator;
 mod slab_allocator;

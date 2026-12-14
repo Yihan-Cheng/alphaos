@@ -8,7 +8,7 @@ use strum::FromRepr;
 use virtio_drivers::PAGE_SIZE;
 use crate::{config::BLOCK_SIZE, drivers::BLOCK_DEVICE, fs::{
     fs::CNXFS, get_filesystem, pipefs::make_pipe, vfs::{dentry::{self, global_find_dentry, global_update_dentry}, file::{open_file, SeekFrom}, fstype::MountFlags, inode::{DirentFileType, InodeMode}, Dentry, DentryState, File}, AtFlags, Kstat, OpenFlags, RenameFlags, RwfFlags, SpliceFlags, StatFs, Xstat, XstatMask, BLKSSZGET
-}, mm::{translate_uva_checked, vm::{PageFaultAccessType, UserVmSpaceHal}, UserPtrRaw, UserSliceRaw}, processor::context::SumGuard, task::{fs::{FdFlags, FdInfo}, signal::IntrBySignalFuture, task::TaskControlBlock}, timer::{ffi::TimeSpec, get_current_time_duration}, utils::{block_on, is_page_aligned}};
+}, mm::{translate_uva_checked, vm::{PageFaultAccessType, UserVmSpaceHal}, UserPtrRaw, UserSliceRaw}, processor::context::SumGuard, task::{fs::{FdFlags, FdInfo}, task::TaskControlBlock}, timer::{ffi::TimeSpec, get_current_time_duration}, utils::{block_on, is_page_aligned}};
 use crate::utils::{
     path::*,
     string::*,
@@ -19,7 +19,7 @@ use crate::processor::processor::{current_processor,current_task,current_user_to
 
 /// syscall: write
 pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     log::debug!("task {} trying to write fd {}", task.gettid(), fd);
     let file = task.with_fd_table(|table| table.get_writable_file(fd))?;
     if len == 0 {
@@ -42,7 +42,7 @@ pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
 
 /// syscall: read
 pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     // log::info!("task {} trying to read fd {} to buf {:#x} with len {:#x}", task.gettid(), fd, buf, len);
     let file = task.with_fd_table(|table| table.get_readable_file(fd))?;
     if len == 0 {
@@ -59,27 +59,29 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
             None => file.read(buf).await,
         }
     });
-    let mut interrupted = None;
+    let mut armed = false;
     let result = poll_fn(|cx| {
         if let Poll::Ready(result) = read.as_mut().poll(cx) {
             return Poll::Ready(result);
         }
 
-        // Arm signal wakeups only when the file has to wait. The check
-        // below also observes signals received during the first poll.
-        let signal = interrupted.get_or_insert_with(|| {
-            let mask = task.sig_manager.lock().get_sigmask();
+        // Reacquire the CPU-local slot after suspension. Arm and check
+        // under one lock so a signal cannot fall between the two.
+        let task = current_task().unwrap();
+        let mut manager = task.sig_manager.lock();
+        let deliverable = !manager.get_sigmask();
+        if !armed {
+            manager.wake_sigs = deliverable;
             task.set_interruptable();
-            task.set_wake_up_sigs(!mask);
-            IntrBySignalFuture { task: task.clone(), mask }
-        });
-        if core::pin::Pin::new(signal).poll(cx).is_ready() {
+            armed = true;
+        }
+        if manager.check_pending_flag(deliverable) {
             return Poll::Ready(Err(SysError::EINTR));
         }
         Poll::Pending
     }).await;
-    if interrupted.is_some() {
-        task.set_running();
+    if armed {
+        current_task().unwrap().set_running();
     }
     let read_size = result?;
     if read_size != 0 {

@@ -8,13 +8,13 @@ const KERNEL_HEAP_SIZE: usize = 256 * 1024 * 1024;
 use core::{alloc::{GlobalAlloc, Layout}, ptr::NonNull};
 
 use alloc::alloc::Allocator;
-use buddy_system_allocator::{Heap, LockedHeap};
+use super::cached_heap::CachedHeap;
 use hal::println;
 
 use crate::sync::mutex::SpinNoIrqLock;
 
 /// heap allocator instance
-static HEAP_INSTANCE: SpinNoIrqLock<Heap> = SpinNoIrqLock::new(Heap::empty());
+static HEAP_INSTANCE: SpinNoIrqLock<CachedHeap> = SpinNoIrqLock::new(CachedHeap::empty());
 
 #[allow(unused)]
 #[global_allocator]
