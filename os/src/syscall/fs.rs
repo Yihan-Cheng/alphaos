@@ -657,7 +657,9 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     parent.remove_child(&name);
     fanotify::entry(&dentry, &inode, fanotify::DELETE);
     notify_unlink(&dentry, &inode);
-    dentry::global_uncache_dentry(&dentry);
+    if inode.downcast_ref::<TmpInode>().is_none() {
+        dentry::global_uncache_dentry(&dentry);
+    }
 
     Ok(0)
 }
@@ -1006,7 +1008,7 @@ pub fn sys_mount(
         let fs = crate::fs::clone_filesystem(&kind).ok_or(SysError::ENODEV)?;
         let sb = crate::fs::vfat::VfatType::attach(fs, disk, &cover, flags)?;
         crate::fs::procfs::mounts::mounted(&sb);
-        *cover.dentry_inner().mounted.lock() = Some(sb);
+        cover.dentry_inner().set_mounted(Some(sb));
         return Ok(0);
     }
     if matches!(kind.as_str(), "ext2" | "ext3" | "ext4") {
@@ -1025,7 +1027,7 @@ pub fn sys_mount(
         let fs = crate::fs::clone_filesystem(&kind).ok_or(SysError::ENODEV)?;
         let sb = crate::fs::ext4::Ext4FSType::create_mount(fs, device, &cover, flags)?;
         crate::fs::procfs::mounts::mounted(&sb);
-        *cover.dentry_inner().mounted.lock() = Some(sb);
+        cover.dentry_inner().set_mounted(Some(sb));
         return Ok(0);
     }
     if kind != "tmpfs" {
@@ -1064,7 +1066,7 @@ pub fn sys_mount(
         None,
     );
     crate::fs::procfs::mounts::mounted(&sb);
-    *mountpoint.dentry_inner().mounted.lock() = Some(sb);
+    mountpoint.dentry_inner().set_mounted(Some(sb));
     Ok(0)
 }
 
@@ -1109,8 +1111,10 @@ fn move_mount(root: &Arc<dyn Dentry>, cover: Arc<dyn Dentry>) -> SysResult {
     let old_cover = covered_mountpoint(root)?;
     let mut mounted = old_cover.dentry_inner().mounted.lock();
     let sb = mounted.take().ok_or(SysError::EINVAL)?;
+    old_cover.dentry_inner().has_mount.store(false, core::sync::atomic::Ordering::Release);
+    drop(mounted);
     root.relocate(&parent, cover.name());
-    *cover.dentry_inner().mounted.lock() = Some(sb);
+    cover.dentry_inner().set_mounted(Some(sb));
     Ok(0)
 }
 
@@ -1132,6 +1136,7 @@ pub fn sys_umount2(target: *const u8, flags: u32) -> SysResult {
     let mut mounted = covered.dentry_inner().mounted.lock();
     check_mount_idle(&root, mounted.as_ref().ok_or(SysError::EINVAL)?)?;
     let sb = mounted.take().ok_or(SysError::EINVAL)?;
+    covered.dentry_inner().has_mount.store(false, core::sync::atomic::Ordering::Release);
     crate::fs::procfs::mounts::unmounted(&sb);
     drop(mounted);
     drop(root);
@@ -2443,9 +2448,13 @@ pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: 
                 log::debug!("finish resolve parent {}, rel_path {}", parent_dentry.path(), rel_path);
             }
 
-            let fpath = rel_path_to_abs(&parent_dentry.path(), &rel_path).ok_or(SysError::ENOENT)?;
-            log::debug!("ffpath: {}", fpath);
-            global_find_dentry(&fpath)?
+            if !rel_path.split('/').any(|part| part == "..") {
+                parent_dentry.mounted_view().walk(rel_path)?
+            } else {
+                let fpath = rel_path_to_abs(&parent_dentry.path(), &rel_path).ok_or(SysError::ENOENT)?;
+                log::debug!("ffpath: {}", fpath);
+                global_find_dentry(&fpath)?
+            }
         }
     } else {
         if !flags.contains(AtFlags::AT_EMPTY_PATH) {

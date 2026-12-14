@@ -24,7 +24,7 @@ pub struct InodeInner {
     /// group
     pub gid: AtomicU32,
     /// mode of inode
-    pub mode: SpinNoIrqLock<InodeMode>,
+    pub mode: AtomicU32,
     /// last access time
     pub atime: SpinNoIrqLock<TimeSpec>,
     /// last modification time
@@ -48,11 +48,21 @@ impl InodeInner {
             nlink: AtomicUsize::new(1),
             uid: AtomicU32::new(0),
             gid: AtomicU32::new(0),
-            mode: SpinNoIrqLock::new(mode),
+            mode: AtomicU32::new(mode.bits()),
             atime: SpinNoIrqLock::new(ts),
             mtime: SpinNoIrqLock::new(ts),
             ctime: SpinNoIrqLock::new(ts),
         }
+    }
+    /// lock-free mode getter
+    #[inline]
+    pub fn mode(&self) -> InodeMode {
+        InodeMode::from_bits_truncate(self.mode.load(Ordering::Relaxed))
+    }
+    /// lock-free mode setter
+    #[inline]
+    pub fn set_mode(&self, mode: InodeMode) {
+        self.mode.store(mode.bits(), Ordering::Relaxed);
     }
     /// update access time
     pub fn update_atime(&self) {
@@ -77,7 +87,6 @@ impl InodeInner {
         nlink: usize
     );
     generate_lock_accessors!(
-        mode: InodeMode,
         atime: TimeSpec,
         mtime: TimeSpec,
         ctime: TimeSpec

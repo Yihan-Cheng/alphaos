@@ -119,6 +119,9 @@ pub struct TaskControlBlock {
     // ! mutable in self and other tasks
     /// virtual memory space of the task
     pub vm_space: UPSafeCell<Shared<UserVmSpace>>,
+    /// Lock-free cached page table root token and ASID for fast context switches
+    pub pt_token: AtomicUsize,
+    pub pt_asid: AtomicUsize,
     /// parent task
     pub parent: Shared<Option<Weak<TaskControlBlock>>>,
     /// child tasks
@@ -310,17 +313,24 @@ impl TaskControlBlock {
     pub fn get_trap_cx(&self) -> &mut TrapContext {
         self.trap_context.exclusive_access()
     }
-    /// get vm_space of the task
+    /// get vm_space token of the task (lock-free)
+    #[inline]
     pub fn get_user_token(&self) -> usize {
-        self.vm_space.as_ref().lock().get_page_table().get_token()
+        self.pt_token.load(Ordering::Relaxed)
     }
     /// get task_status of the task
     pub fn get_status(&self) -> TaskStatus {
         TaskStatus::from_repr(self.task_status.load(Ordering::Acquire)).unwrap()
     }
-    /// switch to the task's page table
+    /// switch to the task's page table (lock-free)
+    #[inline]
     pub unsafe fn switch_page_table(&self) {
-        self.vm_space.as_ref().lock().enable();
+        let token = self.pt_token.load(Ordering::Relaxed);
+        let asid = self.pt_asid.load(Ordering::Relaxed);
+        hal::pagetable::PageTable::<crate::mm::allocator::FrameAllocator>::enable_low_raw(token, asid);
+        if asid == 0 {
+            hal::instruction::Instruction::tlb_flush_all();
+        }
     }
     /// get memory space
     pub fn get_vm_space(&self) -> &Shared<UserVmSpace> {
@@ -445,6 +455,8 @@ impl TaskControlBlock {
             Arc::clone(dcache.get("/").unwrap())
         };
 
+        let pt_token = vm_space.get_page_table().get_token();
+        let pt_asid = vm_space.asid();
         let task_control_block = Arc::new(Self {
             tid: tid_handle,
             leader: None,
@@ -468,6 +480,8 @@ impl TaskControlBlock {
             task_status: AtomicUsize::new(TaskStatus::Ready as usize),
             signal_work: AtomicBool::new(false),
             vm_space: UPSafeCell::new(new_shared(vm_space)),
+            pt_token: AtomicUsize::new(pt_token),
+            pt_asid: AtomicUsize::new(pt_asid),
             parent: new_shared(None),
             children:new_shared(BTreeMap::new()),
             child_waiters: new_shared(BTreeMap::new()),
@@ -553,6 +567,8 @@ impl TaskControlBlock {
 
         // substitute memory_set
         // self.with_mut_vm_space(|m| *m = vm_space);
+        self.pt_token.store(vm_space.get_page_table().get_token(), Ordering::Relaxed);
+        self.pt_asid.store(vm_space.asid(), Ordering::Relaxed);
         *self.vm_space.exclusive_access() = new_shared(vm_space);
         // close fd on exec
         self.with_mut_fd_table(|fd_table|fd_table.do_close_on_exec());
@@ -620,18 +636,18 @@ impl TaskControlBlock {
         } else {
             (new_shared(self.cwd()), new_shared(*self.umask.lock()))
         };
-        let vm_space;
-        if flag.contains(CloneFlags::VM){
-            // println!("task {} cloning a vm", self.tid());
-            vm_space = UPSafeCell::new(self.vm_space.clone());
+        let (vm_space, pt_token, pt_asid) = if flag.contains(CloneFlags::VM) {
+            (
+                UPSafeCell::new(self.vm_space.clone()),
+                self.pt_token.load(Ordering::Relaxed),
+                self.pt_asid.load(Ordering::Relaxed),
+            )
         } else {
-            vm_space = UPSafeCell::new(new_shared(
-                self.with_mut_vm_space(
-                    |vm| 
-                        UserVmSpace::from_existed(vm)
-                )
-            ));
-        }
+            let new_vm = self.with_mut_vm_space(|vm| UserVmSpace::from_existed(vm));
+            let token = new_vm.get_page_table().get_token();
+            let asid = new_vm.asid();
+            (UPSafeCell::new(new_shared(new_vm)), token, asid)
+        };
         let fd_table = if flag.contains(CloneFlags::FILES) {
             //info!("cloning a file descriptor table");
             self.fd_table.clone()
@@ -659,6 +675,8 @@ impl TaskControlBlock {
             task_status: status,
             signal_work: AtomicBool::new(false),
             vm_space,
+            pt_token: AtomicUsize::new(pt_token),
+            pt_asid: AtomicUsize::new(pt_asid),
             parent,
             children,
             child_waiters: if flag.contains(CloneFlags::THREAD) {

@@ -386,6 +386,13 @@ impl<A: FrameAllocatorHal + Clone> PageTableHal<PageTableEntry, A> for PageTable
         asm!("csrw satp, {}", in(reg)(self.get_token()), options(nostack));
     }
 
+    #[inline]
+    unsafe fn enable_low_raw(token: usize, _asid: usize) {
+        if token != register::satp::read().bits() {
+            asm!("csrw satp, {}", in(reg)(token), options(nostack));
+        }
+    }
+
     fn translate_va(&self, va: crate::addr::VirtAddr) -> Option<crate::addr::PhysAddr> {
         let (pte, level) = self.find_pte(va.floor())?;
         if !pte.is_valid() {

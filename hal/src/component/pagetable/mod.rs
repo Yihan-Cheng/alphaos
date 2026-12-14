@@ -110,6 +110,7 @@ pub trait PageTableHal<PTE: PageTableEntryHal, A: FrameAllocatorHal> {
     fn clear(&mut self);
     unsafe fn enable_high(&self);
     unsafe fn enable_low(&self);
+    unsafe fn enable_low_raw(token: usize, asid: usize);
     fn enabled(&self) -> bool;
 }
 

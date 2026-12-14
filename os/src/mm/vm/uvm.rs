@@ -78,6 +78,11 @@ impl UserVmSpace {
         &self.page_table
     }
 
+    #[inline]
+    pub fn asid(&self) -> usize {
+        self.asid
+    }
+
     pub fn map_elf<T: Reader + ?Sized>(&mut self, elf: &xmas_elf::ElfFile<'_, T>, elf_file: Option<Arc<dyn File>>, offset: VirtAddr) -> 
         (MaxEndVpn, StartPoint) {
         let elf_header = elf.header;
@@ -1432,7 +1437,7 @@ impl UserLazyFaultHandler for UserStackHandler {
     }
 }
 
-const FAULT_AROUND_PAGES: usize = 8;
+const FAULT_AROUND_PAGES: usize = 16;
 
 // A first touch may be allocator metadata or a sparse reservation. Only
 // speculate after observing adjacent resident pages within this mapping.
@@ -1521,7 +1526,6 @@ impl UserLazyFaultHandler for UserMmapHandler {
                     break;
                 }
                 vma.frames.insert(next_vpn, page.frame());
-                unsafe { Instruction::tlb_flush_addr(next_vpn.start_addr().0); }
             }
             Ok(())
         } else if let UserVmFile::Shm(shm) = vma_file {

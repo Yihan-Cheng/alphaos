@@ -420,6 +420,16 @@ impl<A: FrameAllocatorHal + Clone> PageTableHal<PageTableEntry, A> for PageTable
         register::pgdl::set_base(self.get_token());
     }
 
+    #[inline]
+    unsafe fn enable_low_raw(token: usize, asid: usize) {
+        let pgdl = loongArch64::register::pgdl::read().base();
+        let cur_asid = loongArch64::register::asid::read().asid();
+        if token != pgdl || cur_asid != asid {
+            register::asid::set_asid(asid);
+            register::pgdl::set_base(token);
+        }
+    }
+
     fn clear(&mut self) {
         let root = self.frames.swap_remove(0);
         self.frames.clear();

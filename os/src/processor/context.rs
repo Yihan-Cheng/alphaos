@@ -16,6 +16,11 @@ impl EnvContext{
             sum_flag: 0,
         }
     }
+    /// Current sum_flag count
+    #[inline]
+    pub fn sum_flag(&self) -> usize {
+        self.sum_flag
+    }
     /// Auto set or clear sum flag
     pub unsafe fn auto_sum(&self) {
         log::trace!("[EnvContext::auto_sum] sum_cnt: {}", self.sum_flag);

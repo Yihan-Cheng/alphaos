@@ -602,6 +602,9 @@ pub fn emit(file: &Arc<dyn File>, event: u64) {
 }
 
 pub fn entry(dentry: &Arc<dyn Dentry>, inode: &Arc<dyn Inode>, mask: u64) {
+    if !HAS_GROUPS.load(core::sync::atomic::Ordering::Acquire) {
+        return;
+    }
     let mut groups = GROUPS.lock();
     groups.retain(|group| group.strong_count() != 0);
     if groups.is_empty() {
@@ -623,6 +626,9 @@ pub fn moved(
     source: &(String, Arc<dyn Dentry>),
     destination: &(String, Arc<dyn Dentry>),
 ) {
+    if !HAS_GROUPS.load(core::sync::atomic::Ordering::Acquire) {
+        return;
+    }
     let mut groups = GROUPS.lock();
     groups.retain(|group| group.strong_count() != 0);
     if groups.is_empty() {
