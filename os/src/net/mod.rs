@@ -191,6 +191,10 @@ pub fn tcp_ipv4_segment_size(handle: SocketHandle) -> u16 {
 pub const TCP_RX_BUF_LEN: usize = 128 * 1024;
 /// TCP RX and TX buffer size
 pub const TCP_TX_BUF_LEN: usize = 128 * 1024;
+// A short-lived local connection otherwise allocates and clears 1 MiB
+// across its two endpoints. Keep at most one pair outside the socket set.
+static IDLE_LOOPBACK_TCP: SpinNoIrqLock<Vec<Socket<'static>>> = SpinNoIrqLock::new(Vec::new());
+
 const UDP_RX_BUF_LEN: usize = 256 * 1024;
 const UDP_TX_BUF_LEN: usize = 128 * 1024;
 const RAW_RX_BUF_LEN: usize = 64 * 1024;
@@ -309,8 +313,15 @@ impl <'a> SocketSetWrapper<'a> {
         Self(SpinNoIrqLock::new(socket_set))
     }
     /// allocate tx buffer and rx buffer ,return a Socket struct in smoltcp
-    pub fn new_tcp_socket(peer: IpAddress) -> smoltcp::socket::tcp::Socket<'a> {
+    fn new_tcp_socket(peer: IpAddress) -> smoltcp::socket::tcp::Socket<'a> {
         let loopback = matches!(peer, IpAddress::Ipv4(addr) if addr.is_loopback());
+        if loopback {
+            if let Some(socket) = IDLE_LOOPBACK_TCP.lock().pop() {
+                // Both callers run smoltcp connect/listen (which reset the
+                // queues and sequence state) before publishing the handle.
+                return socket;
+            }
+        }
         let rx_capacity = if loopback { 2 * TCP_RX_BUF_LEN } else { TCP_RX_BUF_LEN };
         let tx_capacity = if loopback { 2 * TCP_TX_BUF_LEN } else { TCP_TX_BUF_LEN };
         let mut socket = Socket::new(
@@ -384,10 +395,34 @@ impl <'a> SocketSetWrapper<'a> {
         .check_poll(timestamp, &self.0)
     }
 
+}
+
+impl SocketSetWrapper<'static> {
     pub fn remove(&self, handle: SocketHandle) {
-        let mut sockets = self.0.lock();
-        sockets.remove(handle);
-        TCP_PEER_MSS.lock().remove(&handle);
+        let removed = {
+            let mut sockets = self.0.lock();
+            let socket = sockets.remove(handle);
+            TCP_PEER_MSS.lock().remove(&handle);
+            socket
+        };
+        if let smoltcp::socket::Socket::Tcp(mut tcp) = removed {
+            if tcp.remote_endpoint().is_some_and(|peer| peer.addr == LOCAL_IPV4)
+                && tcp.recv_capacity() == 2 * TCP_RX_BUF_LEN
+                && tcp.send_capacity() == 2 * TCP_TX_BUF_LEN
+            {
+                // Detach first: abort must never emit a new RST on the wire.
+                // Clear registered wakers and options that survive reset().
+                tcp.abort();
+                tcp.set_keep_alive(None);
+                tcp.set_timeout(None);
+                tcp.set_hop_limit(None);
+                tcp.set_nagle_enabled(true);
+                let mut idle = IDLE_LOOPBACK_TCP.lock();
+                if idle.len() < 2 {
+                    idle.push(tcp);
+                }
+            }
+        }
         log::debug!("socket {:?}: destroyed", handle);
     }
 }

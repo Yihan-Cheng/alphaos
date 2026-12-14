@@ -35,7 +35,7 @@ make smoke ARCH=loongarch64
 
 两次冒烟应分别打印对应架构的 PASS。需要手动进入系统时使用 `make run ARCH=riscv64`，按 `Ctrl+A` 再按 `X` 退出 QEMU。上述命令使用运行锁指定的本机资源，近期公开比赛盘的测试结果见 01。
 
-`tests/results/` 保存串口、返回码和配置，Git 默认忽略该目录。报告中的本机日志链接需要对应日志副本。独立克隆时先准备资源再重跑，测试命令与环境以本页为准。最近新增的专项源码是 `tests/guest/fd_access_mode.c` 和 `tests/guest/tcp_stream_end.c`，可在客态回归时使用。
+`tests/results/` 保存串口、返回码和配置，Git 默认忽略该目录。报告中的本机日志链接需要对应日志副本。独立克隆时先准备资源再重跑，测试命令与环境以本页为准。客态专项可使用 `tests/guest/fd_access_mode.c`、`tests/guest/tcp_stream_end.c` 和 `tests/guest/tcp_listener_close.c`。最后一项用目标架构 musl GCC 加 `-static -fno-pie -no-pie -O2` 编译，在独立测试盘内运行，预期打印 `listener PASS` 并退出 0。它检查关闭监听后的待接收连接重置、已接收连接继续传输及端口复用。
 
 ## 1. 环境与依赖（首次）
 

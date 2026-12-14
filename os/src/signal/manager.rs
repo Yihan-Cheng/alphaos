@@ -3,7 +3,6 @@
 //! it is responsible for receving signal and check and handle them
 
 use core::arch::global_asm;
-use alloc::sync::Arc;
 
 use alloc::{collections::{btree_map::BTreeMap, vec_deque::VecDeque}, vec::Vec};
 use hal::{addr::VirtAddr, signal::*};
@@ -25,7 +24,7 @@ pub struct SigManager {
     /// Blocked signals
     pub blocked_sigs: SigSet,
     /// Signal handler for every signal
-    pub sig_handler: Arc<[KSigAction; SIGRTMAX + 1]>,
+    pub sig_handler: [KSigAction; SIGRTMAX + 1],
     /// Wake up signals
     pub wake_sigs: SigSet,
     /// LIFO stack of active user-space UContext pointers for nested signal frames
@@ -44,7 +43,7 @@ impl SigManager {
             pending_rt_sigs: BTreeMap::new(),
             bitmap: SigSet::empty(),
             blocked_sigs: SigSet::empty(),
-            sig_handler: Arc::new(core::array::from_fn(|signo| KSigAction::new(signo, false))),
+            sig_handler: core::array::from_fn(|signo| KSigAction::new(signo, false)),
             wake_sigs: SigSet::empty(),
             ucontext_stack: Vec::new(),
             saved_sigmask: None,
@@ -58,7 +57,7 @@ impl SigManager {
             pending_rt_sigs: BTreeMap::new(),
             bitmap: SigSet::empty(),
             blocked_sigs: sig_manager.blocked_sigs,
-            sig_handler: Arc::clone(&sig_manager.sig_handler),
+            sig_handler: sig_manager.sig_handler,
             wake_sigs: SigSet::empty(),
             ucontext_stack: Vec::new(),
             saved_sigmask: None,
@@ -173,7 +172,7 @@ impl SigManager {
             if (sigaction.sa.sa_flags as u32 & super::SigActionFlag::SA_RESTORER.bits()) != 0 {
                 self.uses_sa_restorer = true;
             }
-            Arc::make_mut(&mut self.sig_handler)[signo] = sigaction;
+            self.sig_handler[signo] = sigaction;
         }
     }
 
@@ -259,9 +258,8 @@ impl SigManager {
         // During an execve(2), the dispositions of handled
         // signals are reset to the default; the dispositions of ignored
         // signals are left unchanged.
-        let actions = Arc::make_mut(&mut self.sig_handler);
         for signo in 1..=SIGRTMAX {
-            let old_action = actions[signo];
+            let old_action = self.sig_handler[signo];
             if old_action.sa.sa_handler == ign_sig_handler as *const() as usize {
                 // handler is ignore, 2 cases
                 // 1. default handler is IGN
@@ -270,7 +268,7 @@ impl SigManager {
                 continue;
             } else {
                 let new_action = KSigAction::new(signo, false);
-                actions[signo] = new_action;
+                self.sig_handler[signo] = new_action;
             }
         }
         self.ucontext_stack.clear();

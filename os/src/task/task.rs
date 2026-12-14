@@ -113,9 +113,7 @@ pub struct TaskControlBlock {
     /// base address of the user stack, can be used in thread create
     pub base_size: AtomicUsize,
     /// status of the task
-    pub(super) task_status: AtomicUsize,
-    /// Set under the signal lock on enqueue or deferred mask restoration.
-    pub(crate) signal_work: AtomicBool,
+    pub task_status: SpinNoIrqLock<TaskStatus>,
     // ! mutable in self and other tasks
     /// virtual memory space of the task
     pub vm_space: UPSafeCell<Shared<UserVmSpace>>,
@@ -250,6 +248,7 @@ impl TaskControlBlock {
         fd_table: FdTable,
         children: BTreeMap<Pid, Arc<TaskControlBlock>>,
         thread_group: ThreadGroup,
+        task_status: TaskStatus,
         sig_manager: SigManager,
         cwd: Arc<dyn Dentry>,
         vm_space: UserVmSpace,
@@ -316,7 +315,7 @@ impl TaskControlBlock {
     }
     /// get task_status of the task
     pub fn get_status(&self) -> TaskStatus {
-        TaskStatus::from_repr(self.task_status.load(Ordering::Acquire)).unwrap()
+        *self.task_status.lock()
     }
     /// switch to the task's page table
     pub unsafe fn switch_page_table(&self) {
@@ -460,8 +459,7 @@ impl TaskControlBlock {
             exit_code: AtomicUsize::new(0),
             wait_job_event: AtomicUsize::new(0),
             base_size: AtomicUsize::new(user_sp),
-            task_status: AtomicUsize::new(TaskStatus::Ready as usize),
-            signal_work: AtomicBool::new(false),
+            task_status: SpinNoIrqLock::new(TaskStatus::Ready),
             vm_space: UPSafeCell::new(new_shared(vm_space)),
             parent: new_shared(None),
             children:new_shared(BTreeMap::new()),
@@ -574,7 +572,7 @@ impl TaskControlBlock {
         // alloc a pid and a kernel stack in kernel space
         let tid_handle = tid_alloc();
         // ---- hold parent PCB lock
-        let status = AtomicUsize::new(self.get_status() as usize);
+        let status = SpinNoIrqLock::new(self.get_status());
         let leader;
         let is_leader;
         let parent;
@@ -592,9 +590,8 @@ impl TaskControlBlock {
 
         if flag.contains(CloneFlags::THREAD){
             is_leader = false;
-            let group_leader = self.get_leader();
-            leader = Some(Arc::downgrade(&group_leader));
-            parent = group_leader.parent.clone();
+            leader = Some(Arc::downgrade(&self.get_leader()));
+            parent = self.get_leader().parent.clone();
             children = self.children.clone();
             thread_group = self.thread_group.clone();
             pgid = self.pgid.clone();
@@ -652,7 +649,6 @@ impl TaskControlBlock {
             wait_job_event: AtomicUsize::new(0),
             base_size: AtomicUsize::new(0),
             task_status: status,
-            signal_work: AtomicBool::new(false),
             vm_space,
             parent,
             children,
@@ -822,12 +818,11 @@ impl TaskControlBlock {
         match self.tid_address_ref().clear_child_tid {
             Some(addr) if addr != 0 && (addr & 3) == 0 => {
                 let child_tid_ptr = UserPtrRaw::new(addr as *mut AtomicU32);
-                let mut vm = self.get_vm_space().lock();
-                if let Some(child_tid) = child_tid_ptr.ensure_write(&mut vm) {
+                if let Some(child_tid) = child_tid_ptr.ensure_write(&mut self.get_vm_space().lock()) {
                     child_tid.to_mut().store(0, Ordering::Release);
                 }
-                self.futex_wake(addr, false, &mut vm);
-                self.futex_wake(addr, true, &mut vm);
+                self.futex_wake(addr, false, &mut self.get_vm_space().lock());
+                self.futex_wake(addr, true, &mut self.get_vm_space().lock());
                 self.tid_address().clear_child_tid = None;
             }
             _ => {}
@@ -1004,8 +999,6 @@ impl TaskControlBlock {
 
 #[derive(Copy, Clone, PartialEq)]
 /// 
-#[derive(strum::FromRepr)]
-#[repr(usize)]
 pub enum TaskStatus {
     /// task is ready to run
     Ready,

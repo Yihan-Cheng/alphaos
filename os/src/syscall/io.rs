@@ -165,37 +165,16 @@ pub async fn sys_pselect6(
         }
     }
     let mut polls = Vec::new();
-    let mut output = [[0u8; MAX_FDS.div_ceil(8)]; 3];
-    let mut count = 0;
     task.with_fd_table(|table| {
-        for byte in 0..nfds.div_ceil(8) {
-            let mut bits = sets[0][byte] | sets[1][byte] | sets[2][byte];
-            while bits != 0 {
-                let bit = bits.trailing_zeros() as usize;
-                let fd = byte * 8 + bit;
-                if fd >= nfds {
-                    break;
+        for fd in 0..nfds {
+            let mut requested = PollEvents::empty();
+            for (set, event) in sets.iter().zip(events) {
+                if set[fd / 8] & (1 << (fd % 8)) != 0 {
+                    requested.insert(event);
                 }
-                bits &= bits - 1;
-                let entry = table.fd_table.get(fd).and_then(Option::as_ref)
-                    .ok_or(SysError::EBADF)?;
-                // Default polling reports read/write synchronously. Snapshot
-                // these bits under the descriptor lock and retain only dynamic files.
-                if entry.file.uses_default_poll() {
-                    for index in 0..2 {
-                        let selected = sets[index][byte] & (1 << bit);
-                        output[index][byte] |= selected;
-                        count += isize::from(selected != 0);
-                    }
-                } else {
-                    let mut requested = PollEvents::empty();
-                    for (set, event) in sets.iter().zip(events) {
-                        if set[byte] & (1 << bit) != 0 {
-                            requested.insert(event);
-                        }
-                    }
-                    polls.push((fd, requested, entry.file.clone()));
-                }
+            }
+            if !requested.is_empty() {
+                polls.push((fd, requested, table.get_file(fd)?));
             }
         }
         Ok::<_, SysError>(())
@@ -208,11 +187,9 @@ pub async fn sys_pselect6(
             .ensure_read(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?.to_ref();
         poll_mask(address, size)?
     };
-    let ready = if count != 0 && polls.is_empty() && mask.is_none() {
-        Vec::new()
-    } else {
-        wait_for_fds(PSelectFuture { polls, already_ready: count != 0 }, timeout, mask).await?
-    };
+    let ready = wait_for_fds(PSelectFuture { polls }, timeout, mask).await?;
+    let mut output = [[0u8; MAX_FDS.div_ceil(8)]; 3];
+    let mut count = 0;
     for (fd, ready_events) in ready {
         for (set, event) in output.iter_mut().zip(events) {
             if ready_events.contains(event) {
@@ -233,7 +210,6 @@ pub async fn sys_pselect6(
 
 /// select future for aysnc select system call
 pub struct PSelectFuture {
-    already_ready: bool,
     polls: Vec<(usize, PollEvents, Arc<dyn File>)>,
 }
 
@@ -259,7 +235,7 @@ impl Future for PSelectFuture {
                 }
             }
         }
-        if self.already_ready || !ret_vec.is_empty() {
+        if ret_vec.len() > 0 {
             Poll::Ready(ret_vec)
         } else {
             Poll::Pending
