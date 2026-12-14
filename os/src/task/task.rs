@@ -330,6 +330,11 @@ impl TaskControlBlock {
     pub fn parent(&self) -> Option<Weak<Self>> {
         self.parent.lock().clone()
     }
+    /// Upgrade under the parent lock without copying the weak handle.
+    pub fn parent_task(&self) -> Option<Arc<Self>> {
+        self.parent.lock().as_ref().and_then(Weak::upgrade)
+    }
+
     /// get child tasks
     pub fn children(&self) -> impl DerefMut<Target = BTreeMap<Tid, Arc<Self>>> + '_ {
         self.children.lock()
@@ -824,8 +829,15 @@ impl TaskControlBlock {
                 if let Some(child_tid) = child_tid_ptr.ensure_write(&mut vm) {
                     child_tid.to_mut().store(0, Ordering::Release);
                 }
-                self.futex_wake(addr, false, &mut vm);
-                self.futex_wake(addr, true, &mut vm);
+                // Resolve the shared key before taking the futex queue lock.
+                let shared = translate_uva_checked(&mut vm, addr.into(), PageFaultAccessType::WRITE);
+                let private = FutexHashKey::Private { mm: self.get_raw_vm_ptr(), vaddr: addr.into() };
+                let mut queues = futex_manager();
+                let _ = queues.wake(&private, 1);
+                if let Some(paddr) = shared {
+                    let _ = queues.wake(&FutexHashKey::Shared { paddr }, 1);
+                }
+                drop(queues);
                 self.tid_address().clear_child_tid = None;
             }
             _ => {}

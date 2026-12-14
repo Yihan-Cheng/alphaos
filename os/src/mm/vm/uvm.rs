@@ -14,7 +14,9 @@ use super::{KernVmArea, KernVmAreaType, KernVmSpaceHal, MapFlags, MaxEndVpn, Pag
 pub struct UserVmSpace {
     page_table: PageTable,
     areas: RangeMap<VirtPageNum, UserVmArea>,
-    brk: Range<VirtAddr>
+    brk: Range<VirtAddr>,
+    anon_hint: VirtPageNum,
+    file_hint: VirtPageNum,
 }
 
 impl UserVmSpace {
@@ -24,6 +26,8 @@ impl UserVmSpace {
             page_table: PageTable::new_in(0, FrameAllocator),
             areas: RangeMap::new(),
             brk: VirtAddr(0)..VirtAddr(0),
+            anon_hint: VirtAddr(Constant::USER_SHARE_BEG).floor(),
+            file_hint: VirtAddr(Constant::USER_FILE_BEG).floor(),
         }
     }
 
@@ -289,6 +293,26 @@ impl UserVmSpace {
         ret
     }
     
+    // Search near the last allocation first. Always check the range map,
+    // including after MAP_FIXED. Retry from the beginning on fragmentation.
+    fn mmap_gap(&mut self, file: bool, pages: usize) -> Result<Range<VirtPageNum>, SysError> {
+        let (hint, low, high) = if file {
+            (&mut self.file_hint, Constant::USER_FILE_BEG, Constant::USER_FILE_END)
+        } else {
+            (&mut self.anon_hint, Constant::USER_SHARE_BEG, Constant::USER_SHARE_END)
+        };
+        let low = VirtAddr(low).floor();
+        let high = VirtAddr(high).floor();
+        if *hint >= high {
+            *hint = low;
+        }
+        let gap = self.areas.find_free_range(*hint..high, pages)
+            .or_else(|| if *hint == low { None } else { self.areas.find_free_range(low..high, pages) })
+            .ok_or(SysError::ENOMEM)?;
+        *hint = gap.end;
+        Ok(gap)
+    }
+
     pub fn alloc_mmap_area(&mut self, va: VirtAddr, len: usize, perm: MapPerm, flags: MmapFlags, file: Arc<dyn File>, offset: usize) -> Result<VirtAddr, SysError> {
         if len == 0 {
             return Err(SysError::EINVAL);
@@ -299,12 +323,7 @@ impl UserVmSpace {
             self.areas.is_range_free(range.clone()).map_err(|_| SysError::ENOMEM)?;
             range
         } else {
-            self.areas
-            .find_free_range(
-                VirtAddr::from(Constant::USER_FILE_BEG).floor()..VirtAddr::from(Constant::USER_FILE_END).floor(), 
-                len / Constant::PAGE_SIZE
-            )
-            .ok_or(SysError::ENOMEM)?
+            self.mmap_gap(true, len / Constant::PAGE_SIZE)?
         };
         let range_va = range.start.start_addr()..range.end.start_addr();
         let start = range_va.start;
@@ -334,12 +353,7 @@ impl UserVmSpace {
             self.areas.is_range_free(range.clone()).map_err(|_| SysError::ENOMEM)?;
             range
         } else {
-            self.areas
-                .find_free_range(
-                    VirtAddr::from(Constant::USER_SHARE_BEG).floor()..VirtAddr::from(Constant::USER_SHARE_END).floor(), 
-                    len / Constant::PAGE_SIZE
-                )
-                .ok_or(SysError::ENOMEM)?
+            self.mmap_gap(false, len / Constant::PAGE_SIZE)?
         };
         let range_va = range.start.start_addr()..range.end.start_addr();
         let start = range_va.start;
@@ -378,11 +392,41 @@ impl UserVmSpace {
         Ok(())
     }
     
+    /// Drop only resident private pages. Keep the VMA and shared backing
+    /// intact so the ordinary fault path can restore the mapping later.
+    pub fn advise_range(&mut self, range: Range<VirtPageNum>, discard: bool) -> Result<(), SysError> {
+        let mut start = range.start;
+        while start < range.end {
+            let area = self.areas.get_mut(start).ok_or(SysError::ENOMEM)?;
+            let end = area.range_vpn().end.min(range.end);
+            if discard && !area.map_flags.contains(MapFlags::SHARED) {
+                // Eager ELF segments without a backing file cannot be refaulted.
+                if area.vma_type == UserVmAreaType::Data {
+                    return Err(SysError::EINVAL);
+                }
+                // A large reserved thread stack often has only one resident
+                // page. Iterate the populated keys instead of the reservation.
+                while let Some((&vpn, _)) = area.frames.range(start..end).next() {
+                    self.page_table.unmap(vpn).map_err(|_| SysError::EFAULT)?;
+                    unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
+                    area.frames.remove(&vpn);
+                }
+            }
+            start = end;
+        }
+        Ok(())
+    }
+
     /// unmap one vma in the vpn range `va.floor()..(va+len).ceil()`
     /// return Err when no matched vma
     pub fn unmap(&mut self, va: VirtAddr, len: usize) -> Result<UserVmArea, SysError> {
         let vpn = va.floor();
         let pg_len = (va + len).ceil().0 - vpn.0;
+        if (Constant::USER_SHARE_BEG..Constant::USER_SHARE_END).contains(&va.0) {
+            self.anon_hint = self.anon_hint.min(vpn);
+        } else if (Constant::USER_FILE_BEG..Constant::USER_FILE_END).contains(&va.0) {
+            self.file_hint = self.file_hint.min(vpn);
+        }
         // Whole mappings need neither VMA splitting nor frame-tree migration.
         let range = vpn..vpn + pg_len;
         if self.areas.get(vpn).is_some_and(|area| area.range_vpn() == range) {
@@ -1317,6 +1361,16 @@ impl UserLazyFaultHandler for UserStackHandler {
 
 const FAULT_AROUND_PAGES: usize = 8;
 
+// A first touch may be allocator metadata or a sparse reservation. Only
+// speculate after observing adjacent resident pages within this mapping.
+fn anon_fault_end(vma: &UserVmArea, vpn: VirtPageNum) -> usize {
+    if vpn > vma.range_va.start.floor() && vma.frames.contains_key(&(vpn - 1)) {
+        vma.range_va.end.ceil().0.min(vpn.0 + FAULT_AROUND_PAGES)
+    } else {
+        vpn.0 + 1
+    }
+}
+
 impl UserLazyFaultHandler for UserHeapHandler {
     fn handle_lazy_page_fault(
             vma: &mut UserVmArea,
@@ -1325,7 +1379,7 @@ impl UserLazyFaultHandler for UserHeapHandler {
             access_type: PageFaultAccessType,
         ) -> Result<(), ()> {
         PageFaultProcessor::map_zero_page(page_table, vpn, access_type, vma.map_perm, &mut vma.frames)?;
-        let end_vpn = vma.range_va.end.ceil().0.min(vpn.0 + FAULT_AROUND_PAGES);
+        let end_vpn = anon_fault_end(vma, vpn);
         for next in (vpn.0 + 1)..end_vpn {
             let next_vpn = VirtPageNum(next);
             if page_table.find_pte(next_vpn).is_some_and(|(pte, _)| pte.is_valid()) {
@@ -1425,7 +1479,7 @@ impl UserLazyFaultHandler for UserMmapHandler {
                 vma.map_perm, 
                 &mut vma.frames
             )?;
-            for next in (vpn.0 + 1)..end_vpn {
+            for next in (vpn.0 + 1)..anon_fault_end(vma, vpn) {
                 let next_vpn = VirtPageNum(next);
                 if page_table.find_pte(next_vpn).is_some_and(|(pte, _)| pte.is_valid()) {
                     break;

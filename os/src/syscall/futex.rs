@@ -25,11 +25,10 @@ const FUTEX_OP_CMP_GT: u32 = 4;
 const FUTEX_OP_CMP_GE: u32 = 5;
 
 fn add_awaiter(fm: &mut FutexManager, task: &Arc<TaskControlBlock>, key: FutexHashKey, mask: u32) {
-    task.set_interruptable();
-    let wake_up_sigs = task.with_sig_manager(|s| {
-        !s.blocked_sigs
+    task.with_mut_sig_manager(|s| {
+        s.wake_sigs = !s.blocked_sigs | crate::signal::SigSet::SIGKILL | crate::signal::SigSet::SIGSTOP;
+        task.set_interruptable();
     });
-    task.set_wake_up_sigs(wake_up_sigs);
     fm.add_waiter(
         &key,
         FutexWaiter { 

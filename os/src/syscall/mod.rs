@@ -220,7 +220,7 @@ pub enum SyscallId {
     SYSCALL_MLOCKALL = 230,
     SYSCALL_MUNLOCKALL = 231,
     SYSCALL_MINCORE = 232,
-    SYSCALL_MADSIVE = 233,
+    SYSCALL_MADVISE = 233,
     SYSCALL_GET_MEMPOLICY = 236,
     SYSCALL_PERF_EVENT_OPEN = 241,
     SYSCALL_ACCEPT4 = 242,
@@ -305,23 +305,12 @@ use crate::{fs::RenameFlags, mm::{UserPtr, UserPtrRaw}, signal::{SigAction, SigS
 /// The result of a syscall, either Ok(return value) or Err(error code)
 pub type SysResult = Result<isize, SysError>;
 
-/// handle syscall exception with `syscall_id` and other arguments
-pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
+/// These calls use no user pointers or arguments. The trap handler can
+/// finish them before enabling supervisor access to userspace.
+#[inline]
+pub fn identity_call(id: SyscallId) -> Option<SysResult> {
     use SyscallId::*;
-    let num =  syscall_id as i32;
-    let Some(syscall_id) = SyscallId::from_repr(syscall_id) else {
-            log::warn!("Syscall number not included: {syscall_id}");
-            return -SysError::ENOSYS.code();
-    };
-
-    // log::warn!("task: {}, id: {},  syscall: {:?}, args: {:x?}", current_task().unwrap().tid() , num, syscall_id, args);
-
-    // Synchronous calls can finish without building the async dispatch frame.
-    let result = match syscall_id {
-        SYSCALL_CLOSE => sys_close(args[0]),
-        SYSCALL_FSTAT => sys_fstat(args[0], args[1]),
-        SYSCALL_CLOCK_GETTIME => sys_clock_gettime(args[0], args[1]),
-        SYSCALL_GETTIMEOFDAY => sys_gettimeofday(args[0]),
+    Some(match id {
         SYSCALL_GETPID => sys_getpid(),
         SYSCALL_GETPPID => sys_getppid(),
         SYSCALL_GETUID => sys_getuid(),
@@ -329,6 +318,21 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_GETGID => sys_getgid(),
         SYSCALL_GETEGID => sys_getegid(),
         SYSCALL_GETTID => sys_gettid(),
+        _ => return None,
+    })
+}
+
+/// Dispatch calls that need arguments or may suspend.
+pub async fn syscall(syscall_id: SyscallId, args: [usize; 6]) -> isize {
+    use SyscallId::*;
+    // Keep the most frequent operations out of the larger dispatch future.
+    let result = match syscall_id {
+        SYSCALL_CLOSE => sys_close(args[0]),
+        SYSCALL_FSTAT => sys_fstat(args[0], args[1]),
+        SYSCALL_CLOCK_GETTIME => sys_clock_gettime(args[0], args[1]),
+        SYSCALL_GETTIMEOFDAY => sys_gettimeofday(args[0]),
+        SYSCALL_GETPID | SYSCALL_GETPPID | SYSCALL_GETUID | SYSCALL_GETEUID
+        | SYSCALL_GETGID | SYSCALL_GETEGID | SYSCALL_GETTID => unreachable!(),
         SYSCALL_BRK => sys_brk(VirtAddr::from(args[0])),
         SYSCALL_READ => sys_read(args[0], args[1] , args[2]).await,
         SYSCALL_WRITE => sys_write(args[0], args[1] , args[2]).await,
@@ -536,7 +540,7 @@ async fn dispatch_remaining(syscall_id: SyscallId, args: [usize; 6]) -> SysResul
         SYSCALL_MLOCKALL => sys_temp(syscall_id),
         SYSCALL_MUNLOCKALL => sys_temp(syscall_id),
         SYSCALL_MINCORE => sys_temp(syscall_id),
-        SYSCALL_MADSIVE =>  sys_temp(syscall_id),
+        SYSCALL_MADVISE => mm::sys_madvise(VirtAddr(args[0]), args[1], args[2] as i32),
         SYSCALL_GET_MEMPOLICY => sys_temp(syscall_id),
         SYSCALL_PERF_EVENT_OPEN => sys_allocfd(syscall_id),
         SYSCALL_ACCEPT4 => sys_accept(args[0], args[1], args[2]).await,

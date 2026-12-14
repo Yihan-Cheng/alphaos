@@ -721,7 +721,7 @@ pub fn sys_brk(addr: VirtAddr) -> SysResult {
 /// syscall: get_ppid
 pub fn sys_getppid() -> SysResult {
     let task = current_task().unwrap();
-    if let Some(parent) = task.parent().and_then(|p| p.upgrade()) {
+    if let Some(parent) = task.parent_task() {
         return Ok(parent.pid() as isize);
     } else {
         return Ok(INITPROC.pid() as isize);

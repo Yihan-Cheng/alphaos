@@ -62,27 +62,22 @@ pub async fn user_trap_handler() -> bool {
             task.recv_sigs(SigInfo { si_signo: SIGTRAP, si_code: SigInfo::KERNEL, si_pid: None });
         }
         TrapType::Syscall => {
-            let _sum = SumGuard::new();
             let cx = current_task().unwrap().get_trap_cx();
             let syscall_id = cx.syscall_id();
             *cx.sepc() += 4;
-            // get system call return value
-            let result = syscall(
-                cx.syscall_id(), 
-                [
-                    cx.syscall_arg_nth(0), 
-                    cx.syscall_arg_nth(1), 
-                    cx.syscall_arg_nth(2), 
-                    cx.syscall_arg_nth(3), 
-                    cx.syscall_arg_nth(4), 
-                    cx.syscall_arg_nth(5)
-                ]
-            ).await;
-            // // cx is changed during sys_exec, so we have to call it again
-            // cx.save_to(0, cx.ret_nth(0));
-            // report that the syscall is interrupt
-            cx.set_ret_nth(0, result as usize);
-            // warn!("syscall {} ret {}", cx.syscall_id(), cx.ret_nth(0));
+            let Some(id) = crate::syscall::SyscallId::from_repr(syscall_id) else {
+                log::warn!("Syscall number not included: {syscall_id}");
+                cx.set_ret_nth(0, (-SysError::ENOSYS.code()) as usize);
+                return false;
+            };
+            if let Some(result) = crate::syscall::identity_call(id) {
+                cx.set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
+                return false;
+            }
+            let _sum = SumGuard::new();
+            let args = core::array::from_fn(|i| cx.syscall_arg_nth(i));
+            let result = syscall(id, args).await;
+            current_task().unwrap().get_trap_cx().set_ret_nth(0, result as usize);
 
             // Sleep and SysV send/receive return EINTR even with SA_RESTART.
             if result == -(SysError::EINTR as isize)

@@ -17,6 +17,10 @@ impl TaskControlBlock {
     /// all its follower should change
     pub fn set_sigaction(&self, signo: usize, sigaction: KSigAction) {
         self.with_mut_thread_group(|tg| {
+            if tg.len() == 1 && tg.iter_tid().next() == Some(&self.tid()) {
+                self.sig_manager.lock().set_sigaction(signo, sigaction);
+                return;
+            }
             for thread in tg.iter() {
                 thread.sig_manager.lock().set_sigaction(signo, sigaction);
             }

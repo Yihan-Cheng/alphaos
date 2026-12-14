@@ -138,8 +138,7 @@ pub fn sys_rt_sigaction(
         return Err(SysError::EINVAL);
     }
 
-    let task = current_task().unwrap().clone();
-    let _sum_guard = SumGuard::new();
+    let task = current_task().unwrap();
 
     // Parse incoming action first so we also know whether caller uses SA_RESTORER ABI
     let parsed_new_action = if action != 0 {

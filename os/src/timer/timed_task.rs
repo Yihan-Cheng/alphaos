@@ -109,9 +109,16 @@ pub async fn suspend_clock_sleep(task: &Arc<TaskControlBlock>, expire: Duration)
         }
     }
 
-    let wake_sigs = task.with_sig_manager(|manager| !(manager.blocked_sigs | manager.ignored_sets()));
-    task.set_interruptable();
-    task.set_wake_up_sigs(wake_sigs);
+    if expire <= get_current_time_duration() {
+        return Duration::ZERO;
+    }
+    // Publish the wake mask and state together, under the signal queue lock.
+    let wake_sigs = task.with_mut_sig_manager(|manager| {
+        let wake = !(manager.blocked_sigs | manager.ignored_sets());
+        manager.wake_sigs = wake | crate::signal::SigSet::SIGKILL | crate::signal::SigSet::SIGSTOP;
+        task.set_interruptable();
+        wake
+    });
 
     // Own the waker only while this sleep is active. A cancelled timer must
     // not wake a later syscall once its original deadline eventually arrives.
