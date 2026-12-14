@@ -25,6 +25,8 @@ trait FrameAllocatorTrait {
     fn dealloc_contiguous(&mut self, range_ppn: Range<PhysPageNum>);
 }
 
+const FRAME_CACHE_CAP: usize = 1024;
+
 /// Bitmap Frame Allocator, the supported maximum memory space is 64GiB
 struct BitMapFrameAllocator {
     range: Range<PhysPageNum>,
@@ -32,6 +34,9 @@ struct BitMapFrameAllocator {
     inner: bitmap_allocator::BitAlloc16M,
     total: usize,
     last: usize,
+    /// O(1) hot LIFO cache for single-page allocations/frees
+    free_cache: [usize; FRAME_CACHE_CAP],
+    cache_len: usize,
 }
 
 impl FrameAllocatorTrait for BitMapFrameAllocator {
@@ -40,7 +45,9 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
         align_log2: 8,
         inner: bitmap_allocator::BitAlloc16M::DEFAULT,
         total: 0,
-        last: 0
+        last: 0,
+        free_cache: [0; FRAME_CACHE_CAP],
+        cache_len: 0,
     };
 
     fn init(&mut self, range_pa: Range<PhysAddr>) {
@@ -60,15 +67,35 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
     }
     
     fn alloc_contiguous(&mut self, size: usize, align_log2: usize) -> Option<Range<PhysPageNum>> {
+        if size == 1 && align_log2 == 0 && self.cache_len > 0 {
+            self.cache_len -= 1;
+            let ppn = self.free_cache[self.cache_len];
+            self.last -= 1;
+            return Some(PhysPageNum(ppn)..PhysPageNum(ppn + 1));
+        }
         if align_log2 > self.align_log2 {
             log::warn!("BitMapFrameAllocator cannot support align to {:#x}", 1 << align_log2);
         }
         // Use the bitmap summary tree directly for ordinary page faults.
-        let allocation = if size == 1 && align_log2 == 0 {
+        let mut allocation = if size == 1 && align_log2 == 0 {
             self.inner.alloc()
         } else {
             self.inner.alloc_contiguous(None, size, align_log2)
         };
+        if allocation.is_none() && self.cache_len > 0 {
+            // Flush hot single-page cache back to bitmap to satisfy contiguous/fallback alloc.
+            let base = self.range.start.0;
+            while self.cache_len > 0 {
+                self.cache_len -= 1;
+                let ppn = self.free_cache[self.cache_len];
+                assert!(self.inner.dealloc(ppn - base));
+            }
+            allocation = if size == 1 && align_log2 == 0 {
+                self.inner.alloc()
+            } else {
+                self.inner.alloc_contiguous(None, size, align_log2)
+            };
+        }
         let mut start = match allocation {
             Some(v) => v,
             None => {
@@ -85,6 +112,12 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
     fn dealloc_contiguous(&mut self, range_ppn: Range<PhysPageNum>) {
         let size = range_ppn.end.0 - range_ppn.start.0;
         if size == 0 {
+            return;
+        }
+        if size == 1 && self.cache_len < FRAME_CACHE_CAP {
+            self.free_cache[self.cache_len] = range_ppn.start.0;
+            self.cache_len += 1;
+            self.last += 1;
             return;
         }
         let start = range_ppn.start.0 - self.range.start.0;

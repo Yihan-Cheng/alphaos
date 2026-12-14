@@ -1,6 +1,7 @@
 //! inode in memory
 
 use core::cmp;
+use hal::addr::RangePPNHal;
 
 use alloc::{collections::BTreeMap, string::{String, ToString}, sync::{Arc, Weak}, vec::Vec};
 
@@ -342,7 +343,7 @@ impl Inode for TmpInode {
                     }
                     break;
                 }
-                let Some(new_page) = Page::try_new(page_offset) else {
+                let Some(new_page) = Page::try_new_uninit(page_offset) else {
                     if let Some(q) = quota {
                         q.release(1);
                     }
@@ -351,6 +352,15 @@ impl Inode for TmpInode {
                     }
                     break;
                 };
+                // Only zero unwritten prefix/suffix of this brand-new page.
+                let write_len = cmp::min(PAGE_SIZE - within_page, buf.len() - written);
+                let page_slice = new_page.frame.range_ppn.get_slice_mut::<u8>();
+                if within_page > 0 {
+                    crate::utils::fast_zero(&mut page_slice[..within_page]);
+                }
+                if within_page + write_len < PAGE_SIZE {
+                    crate::utils::fast_zero(&mut page_slice[within_page + write_len..]);
+                }
                 pages.entry(page_offset).or_insert(new_page)
             };
             written += page.write_at(within_page, &buf[written..]);

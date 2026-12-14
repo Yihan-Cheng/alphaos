@@ -17,12 +17,57 @@ pub fn user_path_to_string(cpath: UserPtrRaw<u8>, vm: &mut crate::mm::vm::UserVm
     }
     let slice = cpath.cstr_slice(vm)?;
     let path = slice.to_str().map_err(|_| SysError::EINVAL)?;
-    // if path.eq("") {
-    //     Err(SysError::EINVAL)
-    // } else {
-    //     Ok(path.to_string())
-    // }
     Ok(path.to_string())
+}
+
+/// Zero-heap-allocation user path reader into a caller-provided stack buffer (falls back to heap if > 256B).
+pub enum StackPath {
+    Inline { buf: [u8; 256], len: usize },
+    Heap(String),
+}
+
+impl StackPath {
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        match self {
+            StackPath::Inline { buf, len } => unsafe { core::str::from_utf8_unchecked(&buf[..*len]) },
+            StackPath::Heap(s) => s.as_str(),
+        }
+    }
+}
+
+impl core::ops::Deref for StackPath {
+    type Target = str;
+    #[inline]
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+pub fn user_path_to_stack(cpath: UserPtrRaw<u8>, vm: &mut crate::mm::vm::UserVmSpace) -> Result<StackPath, SysError> {
+    if cpath.is_null() {
+        return Err(SysError::EINVAL);
+    }
+    let slice = cpath.cstr_slice(vm)?;
+    let path = slice.to_str().map_err(|_| SysError::EINVAL)?;
+    let bytes = path.as_bytes();
+    if bytes.len() <= 256 {
+        let mut buf = [0u8; 256];
+        buf[..bytes.len()].copy_from_slice(bytes);
+        Ok(StackPath::Inline { buf, len: bytes.len() })
+    } else {
+        Ok(StackPath::Heap(path.to_string()))
+    }
+}
+
+/// Zero-allocation basename extraction
+#[inline]
+pub fn path_basename(path: &str) -> Option<&str> {
+    if path.is_empty() {
+        None
+    } else {
+        path.trim_end_matches('/').rsplit('/').next()
+    }
 }
 
 /// get the file name using the absolute path

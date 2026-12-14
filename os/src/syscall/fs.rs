@@ -250,26 +250,25 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> S
     let open_flags = OpenFlags::from_bits_truncate(flags as i32);
     let at_flags = AtFlags::from_bits_truncate(flags as i32);
     let task = current_task().unwrap().clone();
-    let path = user_path_to_string(
+    let path = user_path_to_stack(
             UserPtrRaw::new(pathname), 
             &mut task.get_vm_space().lock()
     )?;
-    // log::warn!("path {:?}", path);
-    // log::info!("task {} trying to open {}, oflags: {:?}, atflags: {:?}, dirfd {}", task.tid(), path, open_flags, at_flags, dirfd);
-    let dentry = at_helper1(task.clone(), dirfd, &path, at_flags)?;
+    let path_str = path.as_str();
+    let dentry = at_helper1(task.clone(), dirfd, path_str, at_flags)?;
     let mut created = false;
     if open_flags.contains(OpenFlags::O_CREAT) {
         if open_flags.contains(OpenFlags::O_EXCL) && dentry.state() != DentryState::NEGATIVE {
             return Err(SysError::EEXIST);
         }
         if dentry.state() == DentryState::NEGATIVE {
-            let path_name = abs_path_to_name(&path).ok_or(SysError::ENOENT)?;
-            create_entry(&task, &dentry, &path_name, mode, InodeMode::FILE)?;
+            let path_name = path_basename(path_str).ok_or(SysError::ENOENT)?;
+            create_entry(&task, &dentry, path_name, mode, InodeMode::FILE)?;
             created = true;
         }
     }
     if dentry.state() == DentryState::NEGATIVE {
-        log::debug!("cannot open {}, not exist", path);
+        log::debug!("cannot open {}, not exist", path_str);
         return Err(SysError::ENOENT);
     }
     let inode = dentry.inode().ok_or(SysError::ENOENT)?;
@@ -606,16 +605,17 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
         return Err(SysError::EINVAL);
     }
     let task = current_task().unwrap().clone();
-    let path = user_path_to_string(
+    let path = user_path_to_stack(
             UserPtrRaw::new(pathname), 
             &mut task.get_vm_space().lock()
         )?;
-    if path == "." {
+    let path_str = path.as_str();
+    if path_str == "." {
         return Err(SysError::EINVAL)
     }
     let _topology = MOUNT_TOPOLOGY.lock();
-    log::debug!("[sys_unlinkat]: task {} unlink {}", task.tid(), path);
-    let dentry = at_helper1(task.clone(), dirfd, &path, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+    log::debug!("[sys_unlinkat]: task {} unlink {}", task.tid(), path_str);
+    let dentry = at_helper1(task.clone(), dirfd, path_str, AtFlags::AT_SYMLINK_NOFOLLOW)?;
     if dentry.is_mount_root() {
         return Err(SysError::EBUSY);
     }
@@ -2394,11 +2394,11 @@ pub fn at_helper(task: Arc<TaskControlBlock>, dirfd: isize, pathname: *const u8,
     if pathname.is_null() && !flags.contains(AtFlags::AT_EMPTY_PATH) {
         return Err(SysError::EFAULT);
     }
-    let path = user_path_to_string(
+    let path = user_path_to_stack(
             UserPtrRaw::new(pathname), 
             &mut task.get_vm_space().lock()
     )?;
-    at_helper1(task, dirfd, &path, flags)
+    at_helper1(task, dirfd, path.as_str(), flags)
 }
 
 pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: AtFlags) -> Result<Arc<dyn Dentry>, SysError> {
