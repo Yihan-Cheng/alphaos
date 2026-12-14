@@ -217,9 +217,8 @@ impl TcpSocket {
         yield_now().await;
         // now change the state to connecting , wait for poll connect event
         self.update_state(SocketState::Closed, SocketState::Connecting, ||{
-            let handle = self.handle().unwrap_or_else(|| SOCKET_SET.add_socket(SocketSetWrapper::new_tcp_socket(addr.addr)));
             let robust_endpoint = self.robost_port_endpoint()?;
-            let (local_endpoint, remote_endpoint) = SOCKET_SET.with_socket_mut::<tcp::Socket, _, _>(handle, |socket|{
+            let connect = |socket: &mut tcp::Socket| -> SockResult<_> {
                 socket.connect(ETH0.get().unwrap().iface.lock().context(),addr,robust_endpoint)
                 .or_else(|e| match e {
                     ConnectError::InvalidState => {
@@ -232,7 +231,14 @@ impl TcpSocket {
                     }
                 })?;
                 Ok((socket.local_endpoint(), socket.remote_endpoint()))
-            })?;
+            };
+            let (handle, (local_endpoint, remote_endpoint)) = if let Some(handle) = self.handle() {
+                (handle, SOCKET_SET.with_socket_mut(handle, connect)?)
+            } else {
+                let mut socket = SocketSetWrapper::new_tcp_socket(addr.addr);
+                let endpoints = connect(&mut socket)?;
+                (SOCKET_SET.add_socket(socket), endpoints)
+            };
             self.set_local_endpoint(local_endpoint.unwrap());
             self.set_remote_endpoint(remote_endpoint.unwrap());
             self.set_handle(handle);
