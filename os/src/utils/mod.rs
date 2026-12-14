@@ -16,7 +16,7 @@ pub use ring_buffer::*;
 pub use macro_utils::*;
 pub use round::*;
 
-/// 8x-unrolled 64-byte word copy optimized for QEMU TCG (avoids per-8B branch overhead).
+/// 16x-unrolled 128-byte word copy optimized for QEMU TCG (minimizes branch overhead).
 #[inline]
 pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
     let len = dst.len();
@@ -26,6 +26,45 @@ pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
     if len >= 64 && (((d as usize) | (s as usize)) & 7) == 0 {
         let mut rem = len;
         unsafe {
+            while rem >= 128 {
+                let d64 = d as *mut u64;
+                let s64 = s as *const u64;
+                let v0 = *s64;
+                let v1 = *s64.add(1);
+                let v2 = *s64.add(2);
+                let v3 = *s64.add(3);
+                let v4 = *s64.add(4);
+                let v5 = *s64.add(5);
+                let v6 = *s64.add(6);
+                let v7 = *s64.add(7);
+                *d64 = v0;
+                *d64.add(1) = v1;
+                *d64.add(2) = v2;
+                *d64.add(3) = v3;
+                *d64.add(4) = v4;
+                *d64.add(5) = v5;
+                *d64.add(6) = v6;
+                *d64.add(7) = v7;
+                let v8 = *s64.add(8);
+                let v9 = *s64.add(9);
+                let v10 = *s64.add(10);
+                let v11 = *s64.add(11);
+                let v12 = *s64.add(12);
+                let v13 = *s64.add(13);
+                let v14 = *s64.add(14);
+                let v15 = *s64.add(15);
+                *d64.add(8) = v8;
+                *d64.add(9) = v9;
+                *d64.add(10) = v10;
+                *d64.add(11) = v11;
+                *d64.add(12) = v12;
+                *d64.add(13) = v13;
+                *d64.add(14) = v14;
+                *d64.add(15) = v15;
+                d = d.add(128);
+                s = s.add(128);
+                rem -= 128;
+            }
             while rem >= 64 {
                 let d64 = d as *mut u64;
                 let s64 = s as *const u64;
@@ -64,7 +103,7 @@ pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
     }
 }
 
-/// 8x-unrolled 64-byte zeroing optimized for QEMU TCG.
+/// 16x-unrolled 128-byte zeroing optimized for QEMU TCG.
 #[inline]
 pub fn fast_zero(dst: &mut [u8]) {
     let len = dst.len();
@@ -72,6 +111,27 @@ pub fn fast_zero(dst: &mut [u8]) {
     if len >= 64 && ((d as usize) & 7) == 0 {
         let mut rem = len;
         unsafe {
+            while rem >= 128 {
+                let d64 = d as *mut u64;
+                *d64 = 0;
+                *d64.add(1) = 0;
+                *d64.add(2) = 0;
+                *d64.add(3) = 0;
+                *d64.add(4) = 0;
+                *d64.add(5) = 0;
+                *d64.add(6) = 0;
+                *d64.add(7) = 0;
+                *d64.add(8) = 0;
+                *d64.add(9) = 0;
+                *d64.add(10) = 0;
+                *d64.add(11) = 0;
+                *d64.add(12) = 0;
+                *d64.add(13) = 0;
+                *d64.add(14) = 0;
+                *d64.add(15) = 0;
+                d = d.add(128);
+                rem -= 128;
+            }
             while rem >= 64 {
                 let d64 = d as *mut u64;
                 *d64 = 0;

@@ -289,21 +289,28 @@ impl Inode for TmpInode {
             return Ok(0);
         }
         let max_read = cmp::min(buf.len(), size - offset);
+        let end_pos = offset + max_read;
+        let start_page = offset & !(PAGE_SIZE - 1);
         let pages = self.cache.get_pages().rlock();
-        let mut read = 0;
-        while read < max_read {
-            let pos = offset + read;
-            let within_page = pos & (PAGE_SIZE - 1);
-            let len = cmp::min(PAGE_SIZE - within_page, max_read - read);
-            let chunk = &mut buf[read..read + len];
-            if let Some(page) = pages.get(&(pos - within_page)) {
-                page.read_at(within_page, chunk);
-            } else {
-                chunk.fill(0);
+        let mut cur_pos = offset;
+        for (&page_off, page) in pages.range(start_page..end_pos) {
+            if page_off > cur_pos {
+                let gap = cmp::min(page_off - cur_pos, end_pos - cur_pos);
+                crate::utils::fast_zero(&mut buf[cur_pos - offset..cur_pos - offset + gap]);
+                cur_pos += gap;
+                if cur_pos >= end_pos {
+                    break;
+                }
             }
-            read += len;
+            let within = cur_pos - page_off;
+            let len = cmp::min(PAGE_SIZE - within, end_pos - cur_pos);
+            page.read_at(within, &mut buf[cur_pos - offset..cur_pos - offset + len]);
+            cur_pos += len;
         }
-        Ok(read)
+        if cur_pos < end_pos {
+            crate::utils::fast_zero(&mut buf[cur_pos - offset..max_read]);
+        }
+        Ok(max_read)
     }
 
     fn cache_write_at(self: Arc<Self>, offset: usize, buf: &[u8]) -> Result<usize, i32> {

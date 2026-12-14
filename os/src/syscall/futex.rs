@@ -1,4 +1,4 @@
-use core::{hash::{BuildHasher, Hasher}, ops::DerefMut, sync::atomic::{AtomicU32, Ordering}, task::Waker, time::Duration};
+use core::{hash::{BuildHasher, Hasher}, ops::DerefMut, sync::atomic::{AtomicU32, AtomicUsize, Ordering}, task::Waker, time::Duration};
 
 use alloc::{collections::vec_deque::VecDeque, sync::Arc, vec::Vec};
 use hal::{addr::{PhysAddr, VirtAddr}, println};
@@ -9,6 +9,8 @@ use smoltcp::time;
 use crate::{mm::{translate_uva_checked, vm::{PageFaultAccessType, UserVmSpaceHal}, UserPtrRaw}, processor::context::SumGuard, signal::{SigSet, SIGKILL, SIGSTOP}, sync::mutex::SpinNoIrqLock, task::{self, current_task, manager::TASK_MANAGER, task::TaskControlBlock}, timer::{self, clock::{CLOCK_DEVIATION, CLOCK_MONOTONIC, CLOCK_REALTIME}, ffi::TimeSpec, get_current_time_duration, timed_task::suspend_timeout}, utils::{suspend_now, SendWrapper}};
 
 use super::{SysError, SysResult};
+
+static ACTIVE_FUTEX_WAITERS: AtomicUsize = AtomicUsize::new(0);
 
 const FUTEX_OP_SET: u32 = 0;
 const FUTEX_OP_ADD: u32 = 1;
@@ -158,21 +160,29 @@ pub async fn sys_futex(
                 }
                 suspend_now().await;
             }
-            let mut fm = futex_manager();
-            let wake_up_sigs = task.with_sig_manager(|s| !s.blocked_sigs);
-            if task.with_sig_manager(|s| s.check_pending_flag(wake_up_sigs)) {
-                task.set_running();
-                if fm.remove_waiter(&key, task.tid()).is_none() {
-                    return Ok(0);
+            if task.signal_work.load(Ordering::Acquire) {
+                let mut fm = futex_manager();
+                let interrupted = task.with_sig_manager(|s| {
+                    let wake_up_sigs = !s.blocked_sigs;
+                    s.check_pending_flag(wake_up_sigs)
+                });
+                if interrupted {
+                    task.set_running();
+                    if fm.remove_waiter(&key, task.tid()).is_none() {
+                        return Ok(0);
+                    }
+                    log::debug!("[sys_futex] Woken by signal");
+                    return Err(SysError::EINTR);
                 }
-                log::debug!("[sys_futex] Woken by signal");
-                return Err(SysError::EINTR);
             }
             log::debug!("[sys_futex] woken at {:#x}", uaddr_raw);
             task.set_running();
             Ok(0)
         }
         FutexOp::Wake => {
+            if ACTIVE_FUTEX_WAITERS.load(Ordering::Acquire) == 0 {
+                return Ok(0);
+            }
             let n_wake = futex_manager().wake(&key, val)?;
             return Ok(n_wake);
         }
@@ -502,6 +512,7 @@ impl FutexManager {
         self.futexs.entry(*key)
             .or_insert_with(|| core::mem::take(&mut self.spare))
             .push_back(waiter);
+        ACTIVE_FUTEX_WAITERS.fetch_add(1, Ordering::Release);
     }
 
     fn remove_empty_queue(&mut self, key: &FutexHashKey) {
@@ -519,6 +530,7 @@ impl FutexManager {
             for i in 0..waiters.len() {
                 if waiters[i].tid == tid {
                     let removed = waiters.remove(i);
+                    ACTIVE_FUTEX_WAITERS.fetch_sub(1, Ordering::Release);
                     if waiters.is_empty() {
                         self.remove_empty_queue(key);
                     }
@@ -532,6 +544,9 @@ impl FutexManager {
     pub fn wake(&mut self, key: &FutexHashKey, n: u32) -> SysResult {
         if let Some(waiters) = self.futexs.get_mut(key) {
             let n = core::cmp::min(n as usize, waiters.len());
+            if n > 0 {
+                ACTIVE_FUTEX_WAITERS.fetch_sub(n, Ordering::Release);
+            }
             for _ in 0..n {
                 let waiter = waiters.pop_front().unwrap();
                 log::debug!("[futex_wake] task {} has been woken at {:?}", waiter.tid, key);
@@ -563,6 +578,9 @@ impl FutexManager {
                 } else {
                     i += 1;
                 }
+            }
+            if count > 0 {
+                ACTIVE_FUTEX_WAITERS.fetch_sub(count, Ordering::Release);
             }
             if waiters.is_empty() {
                 self.remove_empty_queue(key);
