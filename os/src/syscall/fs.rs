@@ -342,7 +342,7 @@ pub fn sys_mknodat(dirfd: isize, pathname: *const u8, mode: u32) -> SysResult {
 fn create_entry(
     task: &TaskControlBlock, dentry: &Arc<dyn Dentry>, name: &str, mode: u32, kind: InodeMode,
 ) -> SysResult {
-    if dentry.name() != name {
+    if !dentry.name_eq(name) {
         return Err(SysError::ENOENT);
     }
     let parent = dentry.parent().ok_or(SysError::ENOENT)?;
@@ -619,13 +619,14 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     if dentry.is_mount_root() {
         return Err(SysError::EBUSY);
     }
-    if dentry.parent().is_none() {
-        warn!("cannot unlink root!");
-        return Err(SysError::ENOENT);
-    }
     if dentry.is_negative() {
         return Err(SysError::ENOENT);
     }
+    let (name, parent) = dentry.location();
+    let Some(parent) = parent else {
+        warn!("cannot unlink root!");
+        return Err(SysError::ENOENT);
+    };
     let inode = dentry.inode().unwrap();
     inode.check_write_mount()?;
     inode.is_unlinkable()?;
@@ -647,8 +648,6 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
         }
     }
 
-    let name = dentry.name();
-    let parent = dentry.parent().ok_or(SysError::ENOENT)?;
     let directory = parent.inode().ok_or(SysError::ENOENT)?;
     inode.clean_cached();
     directory.remove(&name, inode_mode)
@@ -1137,6 +1136,7 @@ pub fn sys_umount2(target: *const u8, flags: u32) -> SysResult {
     check_mount_idle(&root, mounted.as_ref().ok_or(SysError::EINVAL)?)?;
     let sb = mounted.take().ok_or(SysError::EINVAL)?;
     covered.dentry_inner().has_mount.store(false, core::sync::atomic::Ordering::Release);
+    sb.root().dentry_inner().is_mount_root_flag.store(false, core::sync::atomic::Ordering::Release);
     crate::fs::procfs::mounts::unmounted(&sb);
     drop(mounted);
     drop(root);

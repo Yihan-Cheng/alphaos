@@ -27,6 +27,8 @@ pub struct DentryInner {
     pub state: AtomicU8,
     /// Fast atomic flag indicating whether `mounted` is `Some`
     pub has_mount: AtomicBool,
+    /// Fast atomic flag indicating whether this dentry is the root of a mount
+    pub is_mount_root_flag: AtomicBool,
     /// A filesystem covering this directory during pathname traversal.
     pub mounted: SpinNoIrqLock<Option<Arc<dyn SuperBlock>>>,
 }
@@ -44,13 +46,20 @@ impl DentryInner {
             children: SpinNoIrqLock::new(BTreeMap::new()),
             state: AtomicU8::new(DentryState::UNUSED as u8),
             has_mount: AtomicBool::new(false),
+            is_mount_root_flag: AtomicBool::new(false),
             mounted: SpinNoIrqLock::new(None),
         }
     }
 
     pub fn set_mounted(&self, sb: Option<Arc<dyn SuperBlock>>) {
         let is_some = sb.is_some();
-        *self.mounted.lock() = sb;
+        if let Some(ref new_sb) = sb {
+            new_sb.root().dentry_inner().is_mount_root_flag.store(true, Ordering::Release);
+        }
+        let old = core::mem::replace(&mut *self.mounted.lock(), sb);
+        if let Some(old_sb) = old {
+            old_sb.root().dentry_inner().is_mount_root_flag.store(false, Ordering::Release);
+        }
         self.has_mount.store(is_some, Ordering::Release);
     }
 
@@ -120,6 +129,10 @@ pub trait Dentry: Send + Sync {
     /// tider way to get name
     fn name(&self) -> String {
         self.dentry_inner().location.lock().0.clone()
+    }
+    /// compare name without cloning a heap String
+    fn name_eq(&self, expected: &str) -> bool {
+        self.dentry_inner().location.lock().0 == expected
     }
     fn location(&self) -> (String, Option<Arc<dyn Dentry>>) {
         let location = self.dentry_inner().location.lock();
@@ -201,16 +214,8 @@ impl dyn Dentry {
     }
 
     pub fn is_mount_root(&self) -> bool {
-        if super::bind::cover_of(self).is_some() {
-            return true;
-        }
-        self.parent()
-            .and_then(|parent| parent.get_child(&self.name()))
-            .is_some_and(|covered| {
-                covered.dentry_inner().has_mount.load(Ordering::Acquire)
-                    && covered.dentry_inner().mounted.lock().as_ref()
-                        .is_some_and(|sb| core::ptr::addr_eq(sb.root().as_ref(), self))
-            })
+        self.dentry_inner().is_mount_root_flag.load(Ordering::Acquire)
+            || super::bind::cover_of(self).is_some()
     }
 
     pub fn has_active_children(&self) -> bool {
