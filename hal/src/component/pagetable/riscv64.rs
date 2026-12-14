@@ -315,7 +315,8 @@ impl<A: FrameAllocatorHal + Clone> PageTableHal<PageTableEntry, A> for PageTable
 
     fn from_token(token: usize, alloc: A) -> Self {
         Self {
-            root_ppn: PhysPageNum(token & ((1 << Constant::PPN_WIDTH) - 1)), 
+            root_ppn: PhysPageNum(token & ((1 << Constant::PPN_WIDTH) - 1)),
+            asid: (token >> 44) & 0xffff,
             frames: Vec::new(),
             alloc
         }
