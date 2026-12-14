@@ -204,6 +204,30 @@ pub fn sys_mmap(
     }
 }
 
+/// File mappings alias the page cache, so there is no independent copy
+/// to invalidate. MS_SYNC must additionally wait for backing-store writes.
+pub fn sys_msync(addr: VirtAddr, len: usize, flags: i32) -> SysResult {
+    const ASYNC: i32 = 1;
+    const INVALIDATE: i32 = 2;
+    const SYNC: i32 = 4;
+    if addr.page_offset() != 0 || flags & !(ASYNC | INVALIDATE | SYNC) != 0
+        || flags & (ASYNC | SYNC) == (ASYNC | SYNC)
+    {
+        return Err(SysError::EINVAL);
+    }
+    let end = addr.0.checked_add(len).ok_or(SysError::ENOMEM)?;
+    if end > Constant::USER_ADDR_SPACE.end {
+        return Err(SysError::ENOMEM);
+    }
+    let targets = current_task().unwrap().with_mut_vm_space(|vm| {
+        vm.sync_targets(addr.floor()..VirtAddr(end).ceil(), flags & SYNC != 0)
+    })?;
+    for inode in targets {
+        inode.sync()?;
+    }
+    Ok(0)
+}
+
 /// Non-destructive access-pattern hints are advisory. DONTNEED must
 /// actually discard private pages, including COW copies after fork.
 pub fn sys_madvise(addr: VirtAddr, len: usize, advice: i32) -> SysResult {

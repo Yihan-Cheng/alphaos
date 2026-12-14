@@ -550,7 +550,7 @@ async fn dispatch_remaining(syscall_id: SyscallId, args: [usize; 6]) -> SysResul
         SYSCALL_TIMERFD_CREATE => sys_timerfd_create(args[0], args[1]),
         SYSCALL_TIMERFD_SETTIME => sys_timerfd_settime(args[0], args[1], args[2], args[3]),
         SYSCALL_TIMERFD_GETTIME => sys_timerfd_gettime(args[0], args[1]),
-        SYSCALL_MSYNC => sys_temp(syscall_id),
+        SYSCALL_MSYNC => mm::sys_msync(VirtAddr(args[0]), args[1], args[2] as i32),
         SYSCALL_MLOCK => sys_temp(syscall_id),
         SYSCALL_MEMBARRIER => sys_temp(syscall_id),
         SYSCALL_MLOCK2 => sys_temp(syscall_id),

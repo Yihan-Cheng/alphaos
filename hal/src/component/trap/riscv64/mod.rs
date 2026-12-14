@@ -423,19 +423,18 @@ pub unsafe fn try_write_user(uaddr: *const u8) -> Result<(), TrapType> {
 
 fn get_trap_type() -> TrapType {
     let scause = scause::read();
-    let stval = stval::read();
 
     match scause.cause() {
         Trap::Exception(Exception::Breakpoint) => TrapType::Breakpoint,
         Trap::Exception(Exception::UserEnvCall) => TrapType::Syscall,
-        Trap::Exception(Exception::LoadPageFault) => TrapType::LoadPageFault(stval),
-        Trap::Exception(Exception::StorePageFault) => TrapType::StorePageFault(stval),
-        Trap::Exception(Exception::InstructionPageFault) => TrapType::InstructionPageFault(stval),
-        Trap::Exception(Exception::IllegalInstruction) => TrapType::IllegalInstruction(stval),
+        Trap::Exception(Exception::LoadPageFault) => TrapType::LoadPageFault(stval::read()),
+        Trap::Exception(Exception::StorePageFault) => TrapType::StorePageFault(stval::read()),
+        Trap::Exception(Exception::InstructionPageFault) => TrapType::InstructionPageFault(stval::read()),
+        Trap::Exception(Exception::IllegalInstruction) => TrapType::IllegalInstruction(stval::read()),
         Trap::Interrupt(Interrupt::SupervisorTimer) => TrapType::Timer,
         Trap::Interrupt(Interrupt::SupervisorExternal) => TrapType::ExternalInterrupt,
         _ => {
-            info!("scause: {:?}, stval: {:x} sepc: {:x}", scause.cause(), stval, sepc::read());
+            info!("scause: {:?}, stval: {:x} sepc: {:x}", scause.cause(), stval::read(), sepc::read());
             TrapType::Other
         }
     }

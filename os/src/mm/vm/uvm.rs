@@ -392,6 +392,45 @@ impl UserVmSpace {
         Ok(())
     }
     
+    /// Shared mappings and read/write use the same cache pages. Collect
+    /// writeback targets while the VM is stable, then perform I/O unlocked.
+    pub fn sync_targets(&self, range: Range<VirtPageNum>, sync: bool)
+        -> Result<Vec<Arc<dyn crate::fs::vfs::Inode>>, SysError>
+    {
+        let mut targets = Vec::new();
+        let mut start = range.start;
+        while start < range.end {
+            let area = self.areas.get(start).ok_or(SysError::ENOMEM)?;
+            let end = range.end.min(area.range_vpn().end);
+            if sync && area.map_flags.contains(MapFlags::SHARED) {
+                if let UserVmFile::File(file) = &area.file {
+                    let inode = file.inode()?;
+                    if let Some(cache) = inode.cache().filter(|_| file.writable()) {
+                        let pages = cache.get_pages().rlock();
+                        // A store through an already writable PTE can bypass
+                        // the file write path. Include every resident alias,
+                        // even when mprotect has since removed write access.
+                        let base = area.range_vpn().start;
+                        for (&vpn, frame) in area.frames.range(start..end) {
+                            let offset = area.offset.checked_add((vpn.0 - base.0) * PAGE_SIZE)
+                                .ok_or(SysError::EOVERFLOW)?;
+                            if let Some(page) = pages.get(&offset) {
+                                if page.ppn() == frame.range_ppn.start {
+                                    page.set_dirty();
+                                }
+                            }
+                        }
+                    }
+                    if !targets.iter().any(|other| Arc::ptr_eq(other, &inode)) {
+                        targets.push(inode);
+                    }
+                }
+            }
+            start = end;
+        }
+        Ok(targets)
+    }
+
     /// Drop only resident private pages. Keep the VMA and shared backing
     /// intact so the ordinary fault path can restore the mapping later.
     pub fn advise_range(&mut self, range: Range<VirtPageNum>, discard: bool) -> Result<(), SysError> {
@@ -1405,59 +1444,52 @@ impl UserLazyFaultHandler for UserMmapHandler {
         if let UserVmFile::File(file) = vma_file {
             // file mapping
             let base_vpn = vma.range_va.start.floor().0;
-            let offset = vma.offset + (vpn.0 - base_vpn) * Constant::PAGE_SIZE;
+            let offset = vma.offset.checked_add((vpn.0 - base_vpn) * PAGE_SIZE).ok_or(())?;
             assert_eq!(offset % Constant::PAGE_SIZE, 0);
-            if vma.map_flags.contains(MapFlags::SHARED) {
+            let shared = vma.map_flags.contains(MapFlags::SHARED);
+            if shared {
                 PageFaultProcessor::map_shared_file(
-                    page_table, 
-                    vpn, 
-                    access_type, 
-                    file.clone(), 
-                    offset,
-                    vma.map_perm, 
-                    &mut vma.frames
+                    page_table, vpn, access_type, file.clone(), offset, vma.map_perm, &mut vma.frames,
                 )?;
-                for next in (vpn.0 + 1)..end_vpn {
-                    let next_vpn = VirtPageNum(next);
-                    if page_table.find_pte(next_vpn).is_some_and(|(pte, _)| pte.is_valid()) {
-                        break;
-                    }
-                    let next_off = vma.offset + (next - base_vpn) * Constant::PAGE_SIZE;
-                    if PageFaultProcessor::map_shared_file(
-                        page_table, next_vpn, access_type, file.clone(), next_off, vma.map_perm, &mut vma.frames
-                    ).is_err() {
-                        break;
-                    }
-                }
-                Ok(())
             } else {
-                // private file mapping
                 PageFaultProcessor::map_private_file(
-                    page_table, 
-                    vpn, 
-                    access_type, 
-                    file.clone(), 
-                    offset,
-                    Constant::PAGE_SIZE,
-                    vma.map_perm, 
-                    &mut vma.frames
+                    page_table, vpn, access_type, file.clone(), offset, PAGE_SIZE,
+                    vma.map_perm, &mut vma.frames,
                 )?;
-                if !access_type.contains(PageFaultAccessType::WRITE) {
-                    for next in (vpn.0 + 1)..end_vpn {
-                        let next_vpn = VirtPageNum(next);
-                        if page_table.find_pte(next_vpn).is_some_and(|(pte, _)| pte.is_valid()) {
-                            break;
-                        }
-                        let next_off = vma.offset + (next - base_vpn) * Constant::PAGE_SIZE;
-                        if PageFaultProcessor::map_private_file(
-                            page_table, next_vpn, access_type, file.clone(), next_off, Constant::PAGE_SIZE, vma.map_perm, &mut vma.frames
-                        ).is_err() {
-                            break;
-                        }
-                    }
-                }
-                Ok(())
             }
+            // Speculation must not perform backend I/O, dirty neighboring
+            // pages or break COW. Map only the contiguous resident prefix.
+            if access_type.contains(PageFaultAccessType::WRITE)
+                || (shared && vma.map_perm.contains(MapPerm::W))
+                || vpn.0 + 1 >= end_vpn
+            {
+                return Ok(());
+            }
+            let Some(cache) = file.inode().ok().and_then(|inode| inode.cache()) else {
+                return Ok(());
+            };
+            let pages = cache.get_pages().rlock();
+            let mut perm = vma.map_perm;
+            if !shared {
+                perm.remove(MapPerm::W);
+            }
+            for next in (vpn.0 + 1)..end_vpn {
+                let Some(off) = offset.checked_add((next - vpn.0) * PAGE_SIZE) else { break };
+                if off >= cache.end() {
+                    break;
+                }
+                let Some(page) = pages.get(&off) else { break };
+                let next_vpn = VirtPageNum(next);
+                if vma.frames.contains_key(&next_vpn) || page_table.find_pte(next_vpn).is_some() {
+                    break;
+                }
+                if page_table.map(next_vpn, page.ppn(), perm, PageLevel::Small).is_err() {
+                    break;
+                }
+                vma.frames.insert(next_vpn, page.frame());
+                unsafe { Instruction::tlb_flush_addr(next_vpn.start_addr().0); }
+            }
+            Ok(())
         } else if let UserVmFile::Shm(shm) = vma_file {
             // shm mapping
             let offset = vma.offset + (vpn.0 - vma.range_va.start.floor().0) * Constant::PAGE_SIZE;

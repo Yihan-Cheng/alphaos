@@ -48,7 +48,7 @@ hal::define_user_trap_handler!(user_trap_handler);
 /// return true if it is syscall and has been interrupted
 pub async fn user_trap_handler() -> bool {
     set_kernel_trap_entry();
-    let (trap_type, epc) = TrapType::get_debug();
+    let trap_type = TrapType::get();
     unsafe { Instruction::enable_interrupt() };
     match trap_type {
         TrapType::Breakpoint => {
@@ -110,6 +110,7 @@ pub async fn user_trap_handler() -> bool {
             match res {
                 Ok(()) => {}
                 Err(()) => {
+                    let epc = *task.get_trap_cx().sepc();
                     log::warn!(
                         "[user_trap_handler] task pid {}, tid {}, cannot handle page fault, addr {stval:#x} access_type: {access_type:?} epc: {epc:#x}",
                         task.pid(), task.tid()
