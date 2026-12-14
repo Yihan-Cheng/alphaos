@@ -1,5 +1,17 @@
 # 01 · 进度与计划
 
+## B 线回环流量对照
+
+12/14—15 · Codex / b-storage-net，基线 3889b49。范围为内核复制路径 os/build.rs、os/src/lang_items.rs、os/src/copy-*.S、tests/guest、tests/results/b-tcp-stream、00—03 和看板。仅提交 GitHub B 分支。下一检查点是并行收发的调度和控制连接重置。[执行区域](02-build-and-test.md#b-线整块复制回归)
+
+原版每 8 字节更新指针。先行 bulk 版仅加速 64 的整数倍，五组双轮网络均分 78.2429 → 78.2787，另一次六组 wideb 出现 LA glibc 反向 UDP 控制连接重置。netperf TCP_STREAM 的 1000 字节请求仍走原路径。扩展版 word2 支持对齐大块的余数，首次重建 word 因源码时间戳早于缓存，没有链接到新入口，反汇编拦截后作废。重新触发 build.rs 并核对双架构调用点和后备函数。
+
+20260510 离线容器内 word2.build 的 make test 通过宿主 3/3 与双架构构建。相同探针对照原版 fresh、先行版 blocks 和扩展版 words。每架构独立复制测试 15749 组通过，内核两端的收发、慢读、16 次断流、文件、权限和混合等待通过，运行器和 QEMU 退出 0。固定指令计时，五轮中位数相加，原版到扩展版 RV64 / LA64 的 1000 字节 TCP 收发耗时分别降低 6.03% / 6.67%，16 KiB TCP 降低 30.68% / 32.76%，16 KiB 文件四项合计降低 42.04% / 39.88%。详见本机 b-tcp-stream 的 inspectword2.log、next2.log 和 worddelta.txt。
+
+公开盘六组各一轮，原版 widea → 扩展版 widew 的三项合计 234.3158 → 234.8602（+0.5444）。IOzone 156.2831 → 156.2814，父进程统计变化中位数 +1.36%，判分峰值 −0.02%。netperf 35.7631 → 36.2104，iperf 42.2696 → 42.3684。双方 iperf 各 24/24、netperf 各 20/20，basic、BusyBox、Lua 逐项持平。RV64 并行 TCP 的 glibc、musl 吞吐各降约 10.4%、12.7%。全盘和平台未测。
+
+五组回放 a2/a3 → w1/w2 的两轮均分，iperf 42.4349 → 42.5318，netperf 36.0866 → 35.9589，网络合计 78.5215 → 78.4906。双方各 48/48、40/40，basic、BusyBox、Lua 逐项持平。RV64 并行 TCP 的 glibc、musl 分别 −3.92%、−19.67%，反向分别 +30.84%、−1.83%。固定量读写成本下降，尚未证明网络整组增分。保留扩展版作为 B 线进度，未合主线或送测。证据为 confirm.log、images2.log、finaldelta.txt。
+
 ## B 线连接与吞吐复核
 
 12/14 · Codex / b-storage-net，基线 99e9f0c。范围为 os/src/net/{mod,tcp}.rs、os/src/syscall/fs.rs、os/src/fs/{ext4,fanotify.rs,pipefs.rs}、tests/guest、tests/results/b-throughput、00—03 和看板。仅 GitHub B 分支，未合主线或送测。下一检查点为 RV64 反向与并行 TCP 的回退及 LA64 四进程文件吞吐。[命令和证据入口](02-build-and-test.md#b-线慢读与文件吞吐回归)

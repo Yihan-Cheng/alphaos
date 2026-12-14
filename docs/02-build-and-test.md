@@ -2,6 +2,22 @@
 
 需要按阶段执行验收而非查完整手册时，直接进入 [阶段时间线与复现记录](stage-records/README.md)。
 
+## B 线整块复制回归
+
+沿用下节环境和私有盘。执行目录为 `/home/gbg61/alphaos-b-storage-net/tests/results/b-tcp-stream`。构建、公开盘顺序、判分、指令计时及证据入口见该目录 README.md。在已安装两架构 musl 工具链的容器仓库根目录，可用以下命令额外生成两份独立探针。
+
+```bash
+set -e
+for arch in riscv64 loongarch64; do
+    "$arch-linux-musl-gcc" -static -fno-pie -no-pie -O2 -Wall -Werror -fno-builtin \
+        -Wl,--wrap=memcpy tests/guest/copy_blocks.c -x assembler \
+        "os/src/copy-$arch.S" -o "/tmp/copy_blocks-$arch"
+    "$arch-linux-musl-objdump" -d --disassemble=__wrap_memcpy "/tmp/copy_blocks-$arch"
+done
+```
+
+把对应探针装入各自私有盘的 `/copy_blocks`，在下节命令末尾追加 `&& /copy_blocks`。要求打印 `COPY PASS cases=15749` 且运行器退出 0。独立探针链接相同汇编和 musl 的后备函数。另查生产内核的反汇编，确认有调用点、回退分支确实指向原 memcpy，再检查内核收发和文件读写结果。把两类检查分开记录。
+
 ## B 线慢读与文件吞吐回归
 
 WSL、Docker Desktop、离线 20260510 构建镜像、只读 oscomp-pre-20250615-v1 卷和 d1bb3a3c 判分器。本机执行目录为 `/home/gbg61/alphaos-b-storage-net/tests/results/b-throughput`，完整的构建、镜像生成、QEMU 参数、补丁对应关系、日志与退出码见该目录 README.md。原始证据不入库。生产入口用静态 musl 私有盘验证，公开盘只改测试组顺序及范围，两架构单核各 1 GiB，musl、glibc 各一轮。先查串口脚本成功条数、运行器状态和关机，再对判分器输出，保留失败分项。
@@ -14,7 +30,7 @@ cd /
 /path_cost && /tcp_close_drain && /fd_access_mode && /file_io && /socket_poll
 ```
 
-预期每项退出 0。检查 16 次断流、四次关闭前后有效字节数和 EOF、88 项权限、通知、文件替换、管道和套接字混合等待。path_cost 每轮每种大小传 256 KiB，核对内容后对第 1—5 轮取中位数。固定指令计时只用于同架构同操作对照。公开组使用正常 QEMU 时钟，按两库合计每架构 12 组结束、iperf 12 次、netperf 10 次成功核对。
+预期每项退出 0。检查 16 次断流、四次关闭前后有效字节数和 EOF、88 项权限、通知、文件替换、管道和套接字混合等待。path_cost 每轮每种大小传 256 KiB，另测 262 个 1000 字节报文。核对内容后对第 1—5 轮取中位数。固定指令计时只用于同架构同操作对照。公开组使用正常 QEMU 时钟，按两库合计每架构 12 组结束、iperf 12 次、netperf 10 次成功核对。
 
 ## 执行区域
 

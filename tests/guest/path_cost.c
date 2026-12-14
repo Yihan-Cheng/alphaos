@@ -55,11 +55,15 @@ static void network(int type) {
     int rx = tcp ? accept(server, NULL, NULL) : server;
     CHECK(rx >= 0);
     for (int round = 0; round < 6; ++round) {
-        for (int size = 1024; size <= 16384; size *= 4) {
+        // Include a non-power-of-two message to exercise the tail copy.
+        const int sizes[] = {1024, 4096, 16384, 1000};
+        for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; ++i) {
+            int size = sizes[i];
+            int total = TOTAL / size * size;
             memset(dst, 0, TOTAL);
             long send_us = 0, recv_us = 0;
             int reads = 0;
-            for (int pos = 0; pos < TOTAL; pos += size) {
+            for (int pos = 0; pos < total; pos += size) {
                 long t = now();
                 CHECK(send(tx, src + pos, size, 0) == size);
                 long mid = now();
@@ -73,7 +77,7 @@ static void network(int type) {
                 recv_us += now() - mid;
                 send_us += mid - t;
             }
-            CHECK(!memcmp(src, dst, TOTAL));
+            CHECK(!memcmp(src, dst, total));
             printf("PATH %s %d %d %ld %ld %d\n", tcp ? "tcp" : "udp",
                    round, size, send_us, recv_us, reads);
         }

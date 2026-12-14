@@ -13,5 +13,6 @@ fn main() {
     let script = format!("src/linker-{arch}-qemu.ld");
     println!("cargo:rerun-if-changed={script}");
     let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    println!("cargo:rustc-link-arg=--wrap=memcpy");
     println!("cargo:rustc-link-arg=-T{root}/{script}");
 }
