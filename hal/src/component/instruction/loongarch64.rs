@@ -10,12 +10,14 @@ use super::{Instruction, InstructionHal};
 
 impl InstructionHal for Instruction {
     unsafe fn tlb_flush_addr(vaddr: usize) {
+        let cur_asid = register::asid::read().asid();
         core::arch::asm!(
             r"
             dbar 0
-            invtlb 0x5, $zero, {0}
-            ", 
-            in(reg) vaddr, 
+            invtlb 0x5, {asid}, {va}
+            ",
+            asid = in(reg) cur_asid,
+            va = in(reg) vaddr,
             options(nostack)
         );
     }
