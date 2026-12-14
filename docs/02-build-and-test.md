@@ -2,6 +2,20 @@
 
 需要按阶段执行验收而非查完整手册时，直接进入 [阶段时间线与复现记录](stage-records/README.md)。
 
+## B 线慢读与文件吞吐回归
+
+WSL、Docker Desktop、离线 20260510 构建镜像、只读 oscomp-pre-20250615-v1 卷和 d1bb3a3c 判分器。本机执行目录为 `/home/gbg61/alphaos-b-storage-net/tests/results/b-throughput`，完整的构建、镜像生成、QEMU 参数、补丁对应关系、日志与退出码见该目录 README.md。原始证据不入库。生产入口用静态 musl 私有盘验证，公开盘只改测试组顺序及范围，两架构单核各 1 GiB，musl、glibc 各一轮。先查串口脚本成功条数、运行器状态和关机，再对判分器输出，保留失败分项。
+
+在已准备好交叉工具链和 vendor 的独立副本内运行 `make test`。在可写 ext4 测试盘根目录装入 tests/guest 下同名静态程序，按以下顺序运行。程序会在根目录创建、覆盖和删除测试文件，勿在宿主根目录运行。
+
+```sh
+cd /
+/loopback_progress && /tcp_listener_close && /tcp_stream_end &&
+/path_cost && /tcp_close_drain && /fd_access_mode && /file_io && /socket_poll
+```
+
+预期每项退出 0。检查 16 次断流、四次关闭前后有效字节数和 EOF、88 项权限、通知、文件替换、管道和套接字混合等待。path_cost 每轮每种大小传 256 KiB，核对内容后对第 1—5 轮取中位数。固定指令计时只用于同架构同操作对照。公开组使用正常 QEMU 时钟，按两库合计每架构 12 组结束、iperf 12 次、netperf 10 次成功核对。
+
 ## 执行区域
 
 Linux / WSL，Bash；本机工作目录如下，其他克隆请替换路径。

@@ -7,7 +7,7 @@ use alloc::{
     vec::Vec,
 };
 use async_trait::async_trait;
-use core::{fmt::Write, future::poll_fn, mem::size_of, sync::atomic::AtomicUsize, task::{Poll, Waker}};
+use core::{fmt::Write, future::poll_fn, mem::size_of, sync::atomic::{AtomicBool, AtomicUsize, Ordering}, task::{Poll, Waker}};
 
 use crate::{
     fs::{file_handle::FileHandle, tmpfs::dentry::TmpDentry, vfs::{file::PollEvents, Dentry, File, FileInner, Inode}, AtFlags, FanotifyFlags, OpenFlags, SuperBlock},
@@ -58,6 +58,9 @@ const IGNORE_FLAGS: u32 = IGNORED_MASK | IGNORE;
 const MAX_EVENTS: usize = 16384;
 const MAX_MARKS: usize = 8192;
 
+// Writers publish this hint while holding GROUPS. Stale weak entries
+// can only cause an extra lookup, never suppress a registered group.
+static HAS_GROUPS: AtomicBool = AtomicBool::new(false);
 static GROUPS: SpinNoIrqLock<Vec<Weak<Group>>> = SpinNoIrqLock::new(Vec::new());
 
 enum Subject {
@@ -523,6 +526,7 @@ pub fn sys_fanotify_init(flags: u32, event_flags: u32) -> SysResult {
     let mut groups = GROUPS.lock();
     groups.retain(|group| group.strong_count() != 0);
     groups.push(Arc::downgrade(&group));
+    HAS_GROUPS.store(true, Ordering::Release);
     Ok(fd as isize)
 }
 
@@ -588,10 +592,7 @@ pub fn sys_fanotify_mark(fd: usize, flags: u32, mask: u64, dirfd: isize, path: *
 }
 
 pub fn emit(file: &Arc<dyn File>, event: u64) {
-    if file.downcast_ref::<EventFile>().is_some() {
-        return;
-    }
-    if GROUPS.lock().is_empty() {
+    if !HAS_GROUPS.load(Ordering::Acquire) || file.downcast_ref::<EventFile>().is_some() {
         return;
     }
     let Some(dentry) = file.dentry() else { return; };
@@ -603,6 +604,7 @@ pub fn entry(dentry: &Arc<dyn Dentry>, inode: &Arc<dyn Inode>, mask: u64) {
     let mut groups = GROUPS.lock();
     groups.retain(|group| group.strong_count() != 0);
     if groups.is_empty() {
+        HAS_GROUPS.store(false, Ordering::Release);
         return;
     }
     let Some(task) = current_task() else { return; };
@@ -623,6 +625,7 @@ pub fn moved(
     let mut groups = GROUPS.lock();
     groups.retain(|group| group.strong_count() != 0);
     if groups.is_empty() {
+        HAS_GROUPS.store(false, Ordering::Release);
         return;
     }
     let Some(task) = current_task() else { return; };

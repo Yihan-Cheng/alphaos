@@ -41,7 +41,8 @@ impl Dentry for Ext4Dentry {
     fn open(self: Arc<Self>, flags: OpenFlags) -> Option<Arc<dyn File>> {
         assert!(self.state() == DentryState::USED);
         let (readable, writable) = flags.read_write();
-        Some(Arc::new(Ext4File::new(readable, writable, self.clone())))
+        let inode = self.inode()?;
+        Some(Arc::new(Ext4File::new(readable, writable, self, inode)))
     }
     fn load_child_dentry(self: Arc<Self>) -> Result<Vec<Arc<dyn Dentry>>, SysError> {
         let inode = self.inode().ok_or(SysError::ENOENT)?;

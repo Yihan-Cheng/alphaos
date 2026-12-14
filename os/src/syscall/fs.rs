@@ -14,8 +14,30 @@ use crate::utils::{
     string::*,
 };
 use super::{SysResult,SysError};
-use crate::fs::{ext4::Ext4Inode, fanotify, tmpfs::inode::TmpInode, vfs::Inode};
+use crate::fs::{ext4::{Ext4File, Ext4Inode}, fanotify, tmpfs::inode::TmpInode, vfs::Inode};
 use crate::processor::processor::{current_processor,current_task,current_user_token};
+
+// Avoid async_trait's boxed future on each synchronous ext4 transfer.
+// Pipes, devices and sockets still use their original readiness and wait paths.
+async fn read_file(file: &dyn File, offset: Option<usize>, buf: &mut [u8]) -> Result<usize, SysError> {
+    if let Some(ext4) = file.downcast_ref::<Ext4File>() {
+        return ext4.read_cached(offset, buf);
+    }
+    match offset {
+        Some(pos) => file.read_at(pos, buf).await,
+        None => file.read(buf).await,
+    }
+}
+
+async fn write_file(file: &dyn File, offset: Option<usize>, buf: &[u8]) -> Result<usize, SysError> {
+    if let Some(ext4) = file.downcast_ref::<Ext4File>() {
+        return ext4.write_cached(offset, buf);
+    }
+    match offset {
+        Some(pos) => file.write_at(pos, buf).await,
+        None => file.write(buf).await,
+    }
+}
 
 /// syscall: write
 pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
@@ -30,7 +52,7 @@ pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
             .ensure_read(&mut task.get_vm_space().lock())
             .ok_or(SysError::EFAULT)?;
     let buf = user_buf.to_ref();
-    let ret = file.write(buf).await?;
+    let ret = write_file(&*file, None, buf).await?;
     if ret != 0 { fanotify::emit(&file, fanotify::MODIFY); }
 
     // let start = buf & !(Constant::PAGE_SIZE - 1);
@@ -64,7 +86,7 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
             .ensure_write(&mut task.get_vm_space().lock())
             .ok_or(SysError::EFAULT)?;
     let buf = user_buf.to_mut();
-    let mut read = core::pin::pin!(file.read(buf));
+    let mut read = core::pin::pin!(read_file(&*file, None, buf));
     let mut interrupted = None;
     let result = poll_fn(|cx| {
         if let Poll::Ready(result) = read.as_mut().poll(cx) {
@@ -657,9 +679,9 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     let name = dentry.name();
     let parent = dentry.parent().ok_or(SysError::ENOENT)?;
     let directory = parent.inode().ok_or(SysError::ENOENT)?;
-    inode.clean_cached();
     directory.remove(&name, inode_mode)
         .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
+    inode.clean_cached();
     dentry.clear_inode();
     parent.remove_child(&name);
     fanotify::entry(&dentry, &inode, fanotify::DELETE);
@@ -1318,7 +1340,7 @@ pub async fn sys_readv(fd: usize, iov: usize, iovcnt: usize) -> SysResult {
             UserSliceRaw::new(iov.base as *mut u8, iov.len)
                 .ensure_write(&mut task.get_vm_space().lock())
                 .ok_or(SysError::EFAULT)?;
-        let ret = file.read(iov_buf.to_mut()).await?;
+        let ret = read_file(&*file, None, iov_buf.to_mut()).await?;
         totol_len += ret;
         // offset += ret;
     }
@@ -1356,7 +1378,7 @@ pub async fn sys_writev(fd: usize, iov: usize, iovcnt: usize) -> SysResult {
         let data = UserSliceRaw::new(iov.base as *const u8, len)
             .ensure_read(&mut task.get_vm_space().lock());
         let result = match data {
-            Some(data) => file.write(data.to_ref()).await,
+            Some(data) => write_file(&*file, None, data.to_ref()).await,
             None => Err(SysError::EFAULT),
         };
         match result {
@@ -1392,7 +1414,7 @@ pub async fn sys_pread(fd: usize, buf: usize, count: usize, offset: usize) -> Sy
         UserSliceRaw::new(buf as *mut u8, count)
                 .ensure_write(&mut task.get_vm_space().lock())
                 .ok_or(SysError::EFAULT)?;
-    let ret = file.read_at(offset, user_buf.to_mut()).await?;
+    let ret = read_file(&*file, Some(offset), user_buf.to_mut()).await?;
     Ok(ret as isize)
 }
 
@@ -1408,7 +1430,7 @@ pub async fn sys_pwrite(fd: usize, buf: usize, count: usize, offset: usize) -> S
         UserSliceRaw::new(buf as *mut u8, count)
             .ensure_read(&mut task.get_vm_space().lock())
             .ok_or(SysError::EINVAL)?;
-    let ret = file.write_at(offset, user_buf.to_ref()).await?;
+    let ret = write_file(&*file, Some(offset), user_buf.to_ref()).await?;
     log::debug!("finish pwrite return {}", ret);
     Ok(ret as isize)
 }
@@ -1463,13 +1485,13 @@ pub async fn sys_preadv2(fd: usize, iov: usize, iovcnt: usize, offset: usize, fl
                 .ok_or(SysError::EFAULT)?;
         let ret = if flags.contains(RwfFlags::RWF_APPEND) {
             let old_pos = file.pos();
-            let read_size = file.read_at(old_pos, iov_buf.to_mut()).await?;
+            let read_size = read_file(&*file, Some(old_pos), iov_buf.to_mut()).await?;
             if (offset as isize) == -1 {
                 file.set_pos(old_pos + read_size);
             }
             read_size
         } else {
-            file.read_at(current_offset, iov_buf.to_mut()).await?
+            read_file(&*file, Some(current_offset), iov_buf.to_mut()).await?
         };
         if ret == 0 {
             break;
@@ -1522,13 +1544,13 @@ pub async fn sys_pwritev2(fd: usize, iov: usize, iovcnt: usize, offset: usize, f
 
         let ret = if flags.contains(RwfFlags::RWF_APPEND) {
             let old_pos = file.pos();
-            let write_size = file.write_at(old_pos, iov_buf.to_ref()).await?;
+            let write_size = write_file(&*file, Some(old_pos), iov_buf.to_ref()).await?;
             if (offset as isize) == -1 {
                 file.set_pos(old_pos + write_size);
             }
             write_size
         } else {
-            file.write_at(current_offset, iov_buf.to_ref()).await?
+            write_file(&*file, Some(current_offset), iov_buf.to_ref()).await?
         };
         total_len += ret;
         current_offset += ret;
@@ -2199,6 +2221,9 @@ pub fn sys_renameat2(old_dirfd: isize, old_path: *const u8, new_dirfd: isize, ne
         return rename_entry(&old_dentry, &new_dentry, &parent, flags, loop_inode);
     }
     let new_inode = new_dentry.inode();
+    if new_inode.as_ref().is_some_and(|new| Arc::ptr_eq(&old_inode, new)) {
+        return Ok(0);
+    }
     log::debug!("old inode size {}", old_inode.getattr().st_size);
     old_inode.rename(&new_dentry.path(), new_inode)?;
     new_dentry.set_inode(old_inode.clone());

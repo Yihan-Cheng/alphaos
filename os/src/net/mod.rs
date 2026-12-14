@@ -1,4 +1,4 @@
-use core::{ops::DerefMut, sync::atomic::{AtomicU64, Ordering}, time::Duration};
+use core::{ops::DerefMut, sync::atomic::{AtomicU64, AtomicUsize, Ordering}, time::Duration};
 
 use alloc::{boxed::Box, collections::btree_map::BTreeMap, vec,vec::Vec};
 use listen_table::ListenTable;
@@ -397,7 +397,62 @@ impl <'a> SocketSetWrapper<'a> {
 
 }
 
+// A successful write may still be waiting for the peer to reopen its
+// receive window. Keep the socket in smoltcp until the FIN is acknowledged.
+// Each loopback socket owns 512 KiB of queues. Bound detached storage to 8 MiB.
+const MAX_DRAINING_TCP: usize = 16;
+static DRAINING_TCP: AtomicUsize = AtomicUsize::new(0);
+
+struct TcpDrain {
+    handle: SocketHandle,
+    deadline: Duration,
+}
+
+impl TcpDrain {
+    fn pending(socket: &Socket<'_>) -> bool {
+        use smoltcp::socket::tcp::State;
+        matches!(socket.state(), State::FinWait1 | State::Closing | State::LastAck)
+            && socket.remote_endpoint().is_some_and(|peer| peer.addr == LOCAL_IPV4)
+    }
+}
+
+impl TimerEvent for TcpDrain {
+    fn callback(self: Box<Self>) -> Option<Timer> {
+        // This timer is the sole owner of the handle. Do not recycle the
+        // slot while another callback can still refer to it.
+        SOCKET_SET.poll_interfaces();
+        if SOCKET_SET.with_socket(self.handle, Self::pending) {
+            let now = get_current_time_duration();
+            if now < self.deadline {
+                return Some(Timer::new(now + Duration::from_millis(10), self));
+            }
+            SOCKET_SET.with_socket_mut(self.handle, Socket::abort);
+            SOCKET_SET.poll_interfaces();
+        }
+        SOCKET_SET.remove(self.handle);
+        DRAINING_TCP.fetch_sub(1, Ordering::Relaxed);
+        None
+    }
+}
+
 impl SocketSetWrapper<'static> {
+    fn close_tcp(&self, handle: SocketHandle) {
+        if self.with_socket(handle, TcpDrain::pending) {
+            if DRAINING_TCP.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < MAX_DRAINING_TCP).then_some(n + 1)
+            }).is_ok() {
+                let now = get_current_time_duration();
+                let drain = TcpDrain { handle, deadline: now + Duration::from_secs(5) };
+                TIMER_MANAGER.add_timer(Timer::new(now + Duration::from_millis(10), Box::new(drain)));
+                return;
+            }
+            // At capacity, notify the peer instead of silently losing a FIN.
+            self.with_socket_mut(handle, Socket::abort);
+            self.poll_interfaces();
+        }
+        self.remove(handle);
+    }
+
     pub fn remove(&self, handle: SocketHandle) {
         let removed = {
             let mut sockets = self.0.lock();
@@ -500,7 +555,7 @@ impl TimerEvent for NetPollTimer {
 }
 /// from core::time::Duration to smoltcp::time::Duration
 pub fn smol_dur_to_core_cur(duration: smoltcp::time::Duration) -> core::time::Duration {
-    core::time::Duration::from_micros(duration.micros())
+    core::time::Duration::from_micros(duration.total_micros())
 }
 
 pub fn init_network(dev: Box<dyn NetDevice>, dev_flag: bool) {

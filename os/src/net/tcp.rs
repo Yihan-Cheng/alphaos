@@ -213,8 +213,17 @@ impl TcpSocket {
 
 impl TcpSocket {
     pub async fn connect(&self, addr: IpEndpoint) ->SockResult<()>{
-        // first yield now 
         yield_now().await;
+        // A local service may be starting or rebinding. Give runnable peers
+        // a bounded chance before the SYN, never retry a refused handshake.
+        if addr.addr == LOCAL_IPV4 && !self.nonblock() {
+            for _ in 0..3 {
+                if !LISTEN_TABLE.can_listen(addr.port) {
+                    break;
+                }
+                yield_now().await;
+            }
+        }
         // now change the state to connecting , wait for poll connect event
         self.update_state(SocketState::Closed, SocketState::Connecting, ||{
             let robust_endpoint = self.robost_port_endpoint()?;
@@ -349,8 +358,8 @@ impl TcpSocket {
         }else {
             let handle = self.handle().unwrap();
             let waker = get_waker().await;
-            let ret = self.block_on(|| {
-                SOCKET_SET.with_socket_mut::<tcp::Socket,_,_>( handle, |socket| {
+            let send = || {
+                SOCKET_SET.with_socket_mut::<tcp::Socket, _, _>(handle, |socket| {
                     if !socket.is_active() || !socket.may_send() {
                         return Err(SysError::ECONNRESET);
                     }else if socket.can_send() {
@@ -366,8 +375,18 @@ impl TcpSocket {
                         Err(SysError::EAGAIN)
                     }
                 })
-            }).await;
-            // Let the socket's send window and waker handle backpressure.
+            };
+            // A loopback send always pumps the stack below. If there is room
+            // now, skip the extra poll before enqueueing. On a full queue
+            // progress the network and recheck before going to sleep.
+            let ret = if !self.nonblock() && self.remote_endpoint().is_some_and(|p| p.addr == LOCAL_IPV4) {
+                match send() {
+                    Err(SysError::EAGAIN) => self.block_on(send).await,
+                    result => result,
+                }
+            } else {
+                self.block_on(send).await
+            };
             let timestamp = SOCKET_SET.poll_interfaces();
             SOCKET_SET.check_poll(timestamp);
             ret
@@ -600,8 +619,8 @@ impl TcpSocket {
                     socket.register_recv_waker(&waker);
                     false
                 }
-                State::Established => {
-                    // this means the connection is established
+                State::Established | State::CloseWait => {
+                    // The peer can send its FIN before the client is scheduled.
                     self.set_state(SocketState::Connected as u8);
                     // info!("[TcpSocket::poll_concect] socket is connected");
                     true
@@ -681,7 +700,7 @@ impl Drop for TcpSocket {
         log::debug!("[TcpSocket::drop]");
         self.shutdown(SHUTRDWR).ok();
         if let Some(handle) = unsafe{self.handle.get().read()} {
-            SOCKET_SET.remove(handle);
+            SOCKET_SET.close_tcp(handle);
         }
     }
 }

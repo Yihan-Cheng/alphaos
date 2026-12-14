@@ -1,5 +1,26 @@
 # 01 · 进度与计划
 
+## B 线连接与吞吐复核
+
+12/14 · Codex / b-storage-net，基线 99e9f0c。范围为 os/src/net/{mod,tcp}.rs、os/src/syscall/fs.rs、os/src/fs/{ext4,fanotify.rs,pipefs.rs}、tests/guest、tests/results/b-throughput、00—03 和看板。仅 GitHub B 分支，未合主线或送测。下一检查点为 RV64 反向与并行 TCP 的回退及 LA64 四进程文件吞吐。[命令和证据入口](02-build-and-test.md#b-线慢读与文件吞吐回归)
+
+20260510 离线容器 fast.build 中 make test 通过宿主 3/3 和双架构构建。pfast 两架构均通过收发、背压、监听、16 次断流、四种慢读关闭、88 项权限、文件通知、向量、同名替换和混合等待。原版 pbase 写 393216 字节后只读到 262140，修订版四次均逐字节读完并收到 EOF。gbase → gfast 两架构各自延迟启动建连 24/60 → 60/60。bfast 验证 16 条等待排空、超限与超时重置及复用。pctrl 双架构出现观察者占用阻塞读者唤醒的超时，分开队列后原用法与满管道写都通过。上述通过批次运行器均退出 0。
+
+1 KiB 分块传 256 KiB，固定指令计时取五轮中位数。itcp → pfast 文件四项在两架构的耗时下降 8.1%—16.2%。itcp 的路径测试完成后同名重建检查失败，不能计作全套通过。psafe → pfast 的 TCP 收发合计耗时 RV64 降 6.4%，LA64 降 5.1%，其中接收单项略慢。另一版把每轮描述符扫描的网络轮询合并，五组回放 c1/c2 → n1/n2 的网络均分 77.8786 → 77.1693，后者 RV glibc 反向 UDP 控制消息重置一次，已撤回。
+
+公开盘按 fast1、a3、a4、fast2 顺序交替回放，a3/a4 为 99e9f0c，fast 为本批。两轮均分如下，脚本、运行器和判分各自核对。basic、BusyBox、Lua 逐项持平，双方 iperf 各 48/48、netperf 各 40/40，八次 QEMU 和运行器均退出 0。未跑全部组，不能预测平台增量。
+
+| 本地项目 | 原版 | 候选 | 变化 |
+|---|---:|---:|---:|
+| IOzone | 155.6665 | 156.4488 | +0.7823 |
+| netperf | 35.5192 | 36.1442 | +0.6249 |
+| iperf | 42.5509 | 42.1487 | −0.4022 |
+| 三组合计 | 233.7366 | 234.7417 | +1.0051 |
+
+先对每项取两轮均值。IOzone 80 项中 71 项增分，判分使用的单进程峰值相对变化中位数 +12.93%，父进程统计为 −5.11%，LA64 为 −11.02%。两者仅 31 项同向。netperf 的 TCP 项中位变化 +5.20%，iperf 的 TCP 为 −7.32%。原版逐项峰值与 12/14 11:09 提交的历史平台报告之比中位数两轮约 8.23，版本和环境均有差异，不作固定倍数换算。
+
+diskcheck 双架构同名重建与重命名覆盖后，通过旧描述符写入并同步，关机后四份新文件均逐字节验证通过。旧文件未驻留页返回 EIO，截断返回 EOPNOTSUPP。证据见本机 b-throughput 的 fast.build、fastplan.log、repeat.log、paired.txt、diskcheck.log 与校准记录。
+
 ## B 线收发优化
 
 12/14 · Codex / b-storage-net。以 88f6f9f 为基线，文件树与 4d375bf 一致。仅保留 single 版 udp.rs、udp_loopback.rs 的发送调度改动，新增 tests/guest/loopback_progress.c，维护 00—03 和看板。未合入主线，未送测。下一检查点为复现 RV64 监听就绪与 TCP 关闭问题。

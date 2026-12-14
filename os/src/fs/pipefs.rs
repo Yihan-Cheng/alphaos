@@ -4,7 +4,7 @@
 use core::{future::Future, pin::Pin, task::{Context, Poll, Waker}};
 
 use alloc::{collections::vec_deque::VecDeque, string::ToString, sync::Arc};
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use async_trait::async_trait;
 
 use crate::{fs::StatxTimestamp, sync::mutex::SpinNoIrqLock, syscall::{io::EPollEvents, SysError}, utils::{get_waker, RingBuffer}};
@@ -24,6 +24,22 @@ pub struct PipeMeta {
     ring_buffer: RingBuffer,
     read_waker: VecDeque<Waker>,
     write_waker: VecDeque<Waker>,
+    read_poll: Vec<Waker>,
+    write_poll: Vec<Waker>,
+}
+
+// A readiness scan can finish because of a different fd, leaving its
+// registration behind. It must never consume a blocking reader's wakeup.
+fn watch(waiters: &mut Vec<Waker>, waker: Waker) {
+    if !waiters.iter().any(|old| old.will_wake(&waker)) {
+        waiters.push(waker);
+    }
+}
+
+fn notify(waiters: &mut Vec<Waker>) {
+    for waker in waiters.drain(..) {
+        waker.wake();
+    }
 }
 
 impl PipeInode {
@@ -35,6 +51,8 @@ impl PipeInode {
             ring_buffer: RingBuffer::new(len),
             read_waker: VecDeque::new(),
             write_waker: VecDeque::new(),
+            read_poll: Vec::new(),
+            write_poll: Vec::new(),
         });
         Arc::new(Self { inner, pipe_meta })
     }
@@ -244,6 +262,7 @@ impl File for PipeFile {
 
         // log::info!("reading into buf ptr: {:p}", buf.as_ptr());
         let len = meta.ring_buffer.read(buf);
+        notify(&mut meta.write_poll);
         if let Some(waker) = meta.write_waker.pop_front() {
             waker.wake();
         }
@@ -263,6 +282,7 @@ impl File for PipeFile {
         assert!(revents.contains(PollEvents::OUT));
         let mut meta = pipe.pipe_meta.lock();
         let len = meta.ring_buffer.write(buf);
+        notify(&mut meta.read_poll);
         if let Some(waker) = meta.read_waker.pop_front() {
             waker.wake();
         }
@@ -290,7 +310,7 @@ impl File for PipeFile {
             if events.contains(PollEvents::OUT) && !meta.ring_buffer.is_full() {
                 res |= PollEvents::OUT;
             } else {
-                meta.write_waker.push_back(waker);
+                watch(&mut meta.write_poll, waker);
             }
             res
         } else {
@@ -305,7 +325,7 @@ impl File for PipeFile {
             if events.contains(PollEvents::IN) && !meta.ring_buffer.is_empty() {
                 res |= PollEvents::IN;
             } else {
-                meta.read_waker.push_back(waker);
+                watch(&mut meta.read_poll, waker);
             }
             res
         }
@@ -319,6 +339,7 @@ impl Drop for PipeFile {
             let pipe = self.pipe.clone();
             let mut meta = pipe.pipe_meta.lock();
             meta.is_read_closed = true;
+            notify(&mut meta.write_poll);
             while let Some(waker) = meta.write_waker.pop_front() {
                 waker.wake();
             }
@@ -327,6 +348,7 @@ impl Drop for PipeFile {
             let pipe = self.pipe.clone();
             let mut meta = pipe.pipe_meta.lock();
             meta.is_write_closed = true;
+            notify(&mut meta.read_poll);
             while let Some(waker) = meta.read_waker.pop_front() {
                 waker.wake();
             }
