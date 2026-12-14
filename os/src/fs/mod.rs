@@ -160,6 +160,24 @@ pub fn init() {
     log::info!("[FS] insert path: {}", tmpfs_root.path());
     DCACHE.lock().insert(tmpfs_root.path(), tmpfs_root);
 
+    // Mount tmpfs on /var/tmp (standard Linux volatile tmpfs layout).
+    // Ensure both /var and /var/tmp are attached to parent children maps AND DCACHE
+    // so ext4 lookup never shadows the mountpoint.
+    let var_dir = diskfs_root
+        .get_child("var")
+        .or_else(|| diskfs_root.clone().lookup_uncached_child("var"))
+        .or_else(|| tmpfs.mount("var", Some(diskfs_root.clone()), MountFlags::empty(), None));
+    if let Some(var_dir) = var_dir {
+        diskfs_root.add_child(var_dir.clone());
+        DCACHE.lock().insert(var_dir.path(), var_dir.clone());
+        if let Some(var_tmp_root) = tmpfs.mount("tmp", Some(var_dir.clone()), MountFlags::empty(), None) {
+            init_tmpfs(var_tmp_root.clone());
+            var_dir.add_child(var_tmp_root.clone());
+            log::info!("[FS] insert path: {}", var_tmp_root.path());
+            DCACHE.lock().insert(var_tmp_root.path(), var_tmp_root);
+        }
+    }
+
     info!("[FS] fs finish init");
 }
 
