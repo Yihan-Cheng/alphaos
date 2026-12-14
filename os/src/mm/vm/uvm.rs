@@ -13,30 +13,48 @@ use super::{KernVmArea, KernVmAreaType, KernVmSpaceHal, MapFlags, MaxEndVpn, Pag
 /// User's VmSpace
 pub struct UserVmSpace {
     page_table: PageTable,
+    asid: usize,
     areas: RangeMap<VirtPageNum, UserVmArea>,
     brk: Range<VirtAddr>,
     anon_hint: VirtPageNum,
     file_hint: VirtPageNum,
 }
 
-static NEXT_ASID: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(1);
-const MAX_ASID: usize = 255;
+/// Collision-free 10-bit ASID allocator (1..=1023, valid on both RV64 Sv39 and LA64).
+/// ASID 0 is reserved for KVMSPACE / fallback when all 1023 ASIDs are simultaneously live.
+static ASID_BITMAP: SpinNoIrqLock<[u64; 16]> = SpinNoIrqLock::new([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 
-#[inline]
 fn alloc_asid() -> usize {
-    let next = NEXT_ASID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    let asid = (next % MAX_ASID) + 1;
-    if asid == 1 && next > MAX_ASID {
-        unsafe { Instruction::tlb_flush_all(); }
+    let mut map = ASID_BITMAP.lock();
+    for (word_idx, word) in map.iter_mut().enumerate() {
+        let free = !*word;
+        if free != 0 {
+            let bit = free.trailing_zeros() as usize;
+            *word |= 1u64 << bit;
+            return word_idx * 64 + bit;
+        }
     }
-    asid
+    0
+}
+
+fn free_asid(asid: usize) {
+    if asid == 0 || asid >= 1024 {
+        return;
+    }
+    let mut map = ASID_BITMAP.lock();
+    map[asid / 64] &= !(1u64 << (asid % 64));
+    drop(map);
+    // Invalidate stale TLB entries for this recycled ASID (only on process exit, never on ctx switch).
+    unsafe { Instruction::tlb_flush_all(); }
 }
 
 impl UserVmSpace {
 
     pub fn new() -> Self {
+        let asid = alloc_asid();
         Self {
-            page_table: PageTable::new_in(alloc_asid(), FrameAllocator),
+            page_table: PageTable::new_in(asid, FrameAllocator),
+            asid,
             areas: RangeMap::new(),
             brk: VirtAddr(0)..VirtAddr(0),
             anon_hint: VirtAddr(Constant::USER_SHARE_BEG).floor(),
@@ -50,6 +68,9 @@ impl UserVmSpace {
         }
         unsafe {
             self.get_page_table().enable_low();
+            if self.asid == 0 {
+                Instruction::tlb_flush_all();
+            }
         }
     }
 
@@ -866,6 +887,7 @@ impl Drop for UserVmSpace {
             }
             kernel_space.enable();
         }
+        free_asid(self.asid);
     }
 }
 
