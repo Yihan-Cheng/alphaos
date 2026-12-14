@@ -252,7 +252,7 @@ impl Socket {
             file_inner: FileInner {
                 dentry: Arc::<usize>::new_zeroed(),
                 offset: AtomicUsize::new(0),
-                flags: SpinNoIrqLock::new(fd_flags),
+                flags: crate::fs::vfs::file::FileFlags::new(fd_flags),
             },
             send_buf_size: AtomicUsize::new(16 * 4096),
             recv_buf_size: AtomicUsize::new(16 * 4096),
@@ -274,7 +274,7 @@ impl Socket {
             file_inner: FileInner{
                 dentry: Arc::<usize>::new_zeroed(),
                 offset: AtomicUsize::new(0),
-                flags: SpinNoIrqLock::new(OpenFlags::O_RDWR),
+                flags: crate::fs::vfs::file::FileFlags::new(OpenFlags::O_RDWR),
             },
             send_buf_size: AtomicUsize::new(16 * 4096),
             recv_buf_size: AtomicUsize::new(16 * 4096),
@@ -365,9 +365,10 @@ impl File for Socket {
     }
 
     fn set_flags(&self, flags: OpenFlags) {
-        let mut current = self.file_inner.flags.lock();
-        self.sk.set_nonblocking(flags.contains(OpenFlags::O_NONBLOCK));
-        *current = flags;
+        self.file_inner.flags.update(|_| {
+            self.sk.set_nonblocking(flags.contains(OpenFlags::O_NONBLOCK));
+            flags
+        });
     }
 
     #[doc ="Read file to `UserBuffer`"]
@@ -521,7 +522,7 @@ impl Socket {
             file_inner: FileInner{
                 dentry: Arc::<usize>::new_zeroed(),
                 offset: AtomicUsize::new(0),
-                flags: SpinNoIrqLock::new(OpenFlags::O_RDWR),
+                flags: crate::fs::vfs::file::FileFlags::new(OpenFlags::O_RDWR),
             },
             send_buf_size: AtomicUsize::new(16 * 4096),
             recv_buf_size: AtomicUsize::new(16 * 4096),

@@ -104,16 +104,10 @@ impl FdTable {
     /// get the file using fd
     /// error if not found
     pub fn get_file(&self, fd: usize) -> Result<Arc<dyn File>, SysError> {
-        if fd >= self.fd_table.len() {
-            log::warn!("[get_file] fd {} is not valid",fd);
-            return Err(SysError::EBADF);
-        }
-        if let Some(fdinfo) = self.fd_table[fd].clone() {
-            return Ok(fdinfo.file)
-        } else {
-            log::warn!("[get_file_2] fd {} is not valid, table len {}, is true: {}",fd,self.fd_table.len(), !self.fd_table[fd].is_none());
-            return Err(SysError::EBADF);
-        }
+        self.fd_table.get(fd)
+            .and_then(Option::as_ref)
+            .map(|info| info.file.clone())
+            .ok_or(SysError::EBADF)
     }
     /// Resolve a descriptor for reading before touching user buffers or file state.
     pub fn get_readable_file(&self, fd: usize) -> Result<Arc<dyn File>, SysError> {

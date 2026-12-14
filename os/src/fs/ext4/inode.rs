@@ -264,30 +264,24 @@ impl Inode for Ext4Inode {
     /// Look up the node with given `name` in the directory
     /// Return the node if found.
     fn lookup(&self, name: &str) -> Option<Arc<dyn Inode>> {
-        let mut file = self.file.lock();
-        let full_path = String::from(file.get_path().to_str().unwrap().trim_end_matches('/')) + "/" + name;
-        log::debug!("try to look up {}", full_path);
-        if file.check_inode_exist(full_path.as_str(), InodeTypes::EXT4_DE_REG_FILE) {
-            log::debug!("lookup {} success", name);
-            return Some(Arc::new(Ext4Inode::new(
-                self.inode_inner().super_block.clone().unwrap(), 
-                full_path.as_str(), 
-                InodeTypes::EXT4_DE_REG_FILE)));
-        } else if file.check_inode_exist(full_path.as_str(), InodeTypes::EXT4_DE_DIR) {
-            log::debug!("lookup dir {} success", name);
-            return Some(Arc::new(Ext4Inode::new(
-                self.inode_inner().super_block.clone().unwrap(), 
-                full_path.as_str(), 
-                InodeTypes::EXT4_DE_DIR)));
-        } else if file.check_inode_exist(full_path.as_str(), InodeTypes::EXT4_DE_SYMLINK) {
-            log::debug!("look up symlink {} success", name);
-            return Some(Arc::new(Ext4Inode::new(
-                self.inode_inner().super_block.clone().unwrap(),
-                full_path.as_str(),
-                InodeTypes::EXT4_DE_SYMLINK)));
+        let path = self.child_path(name).ok()?;
+        let cpath = CString::new(path.as_str()).ok()?;
+        let mut mode = 0;
+        // A single untyped walk also handles negative lookups. lwext4
+        // returns the final inode mode without following a symlink.
+        let rc = unsafe { lwext4_rust::bindings::ext4_mode_get(cpath.as_ptr(), &mut mode) };
+        if rc != 0 {
+            return None;
         }
-        //info!("lookup {} failed", name);
-        None
+        let kind = match mode & 0o170000 {
+            0o100000 => InodeTypes::EXT4_DE_REG_FILE,
+            0o040000 => InodeTypes::EXT4_DE_DIR,
+            0o120000 => InodeTypes::EXT4_DE_SYMLINK,
+            _ => return None,
+        };
+        Some(Arc::new(Ext4Inode::new(
+            self.inode_inner().super_block.clone()?, &path, kind,
+        )))
     }
 
     /// list all files' name in the directory
@@ -350,6 +344,7 @@ impl Inode for Ext4Inode {
     }
 
     fn cache_read_at(self: Arc<Self>, offset: usize, buf: &mut [u8]) -> Result<usize, i32> {
+        let mut prefix = 0;
         // A complete cache hit below the cached EOF needs no backend lookup.
         if !buf.is_empty() && buf.len() <= self.cache.end().saturating_sub(offset) {
             let pages = self.cache.get_pages().rlock();
@@ -362,23 +357,26 @@ impl Inode for Ext4Inode {
                         return Ok(page.read_at(offset - first, buf));
                     }
                 } else {
-                    let expected_pages = (last - first) / PAGE_SIZE + 1;
-                    if pages.range(first..=last).count() == expected_pages {
-                        let mut copied = 0;
-                        for (&page_offset, page) in pages.range(first..=last) {
-                            let in_page_offset = (offset + copied) - page_offset;
-                            copied += page.read_at(in_page_offset, &mut buf[copied..]);
+                    let mut copied = 0;
+                    for (&page_offset, page) in pages.range(first..=last) {
+                        if page_offset > offset + copied {
+                            // Fill the remaining suffix through the regular miss path.
+                            break;
                         }
+                        copied += page.read_at(offset + copied - page_offset, &mut buf[copied..]);
+                    }
+                    if copied == buf.len() {
                         return Ok(copied);
                     }
+                    prefix = copied;
                 }
             }
         }
 
         // get the page-aligned offset
-        let mut total_read_size = 0usize;
-        let mut current_offset = offset;
-        let mut buf_offset = 0usize;
+        let mut total_read_size = prefix;
+        let mut current_offset = offset + prefix;
+        let mut buf_offset = prefix;
 
         // get the file size on disk (may not sync)
         let backend_empty = self.backend_empty.load(Ordering::Relaxed);

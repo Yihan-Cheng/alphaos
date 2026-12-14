@@ -15,6 +15,32 @@ use hal::println;
 use xmas_elf::reader::Reader;
 use super::{Dentry, Inode, DCACHE};
 
+/// Readers need one coherent snapshot. Serialize writers that also need
+/// to update device state (e.g. the socket nonblocking mode).
+pub struct FileFlags {
+    bits: core::sync::atomic::AtomicI32,
+    writer: SpinNoIrqLock<()>,
+}
+
+impl FileFlags {
+    pub fn new(flags: OpenFlags) -> Self {
+        Self {
+            bits: core::sync::atomic::AtomicI32::new(flags.bits()),
+            writer: SpinNoIrqLock::new(()),
+        }
+    }
+
+    #[inline]
+    pub fn load(&self) -> OpenFlags {
+        OpenFlags::from_bits_truncate(self.bits.load(Ordering::Acquire))
+    }
+
+    pub fn update(&self, f: impl FnOnce(OpenFlags) -> OpenFlags) {
+        let _guard = self.writer.lock();
+        self.bits.store(f(self.load()).bits(), Ordering::Release);
+    }
+}
+
 /// basic File object
 pub struct FileInner {
     /// the dentry it points to
@@ -22,7 +48,7 @@ pub struct FileInner {
     /// the current pos 
     pub offset: AtomicUsize,
     /// file flags
-    pub flags: SpinNoIrqLock<OpenFlags>,
+    pub flags: FileFlags,
 }
 
 bitflags! {
@@ -120,11 +146,11 @@ pub trait File: Send + Sync + DowncastSync {
     // }
     /// get the file flags
     fn flags(&self) -> OpenFlags {
-        self.file_inner().flags.lock().clone()
+        self.file_inner().flags.load()
     }
     /// set the file flags
     fn set_flags(&self, flags: OpenFlags) {
-        *self.file_inner().flags.lock() = flags
+        self.file_inner().flags.update(|_| flags)
     }
     /// the file size 
     /// (this method should only be called when inode is a file)

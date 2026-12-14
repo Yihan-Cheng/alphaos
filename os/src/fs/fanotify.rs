@@ -515,7 +515,7 @@ pub fn sys_fanotify_init(flags: u32, event_flags: u32) -> SysResult {
         inner: FileInner {
             dentry: TmpDentry::new("", None),
             offset: AtomicUsize::new(0),
-            flags: SpinNoIrqLock::new(open_flags),
+            flags: crate::fs::vfs::file::FileFlags::new(open_flags),
         },
         event_flags,
         flags,

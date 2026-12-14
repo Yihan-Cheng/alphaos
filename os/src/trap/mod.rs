@@ -75,8 +75,21 @@ pub async fn user_trap_handler() -> bool {
                 return false;
             }
             let _sum = SumGuard::new();
-            let args = core::array::from_fn(|i| cx.syscall_arg_nth(i));
-            let result = syscall(id, args).await;
+            // Keep stream I/O out of the large general dispatch future.
+            // Both paths still use the same EINTR and signal handling below.
+            use crate::syscall::{SyscallId::*, sys_read, sys_write};
+            let result = match id {
+                SYSCALL_READ | SYSCALL_WRITE => {
+                    let [fd, buf, len] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
+                    let ret = if id == SYSCALL_READ {
+                        sys_read(fd, buf, len).await
+                    } else {
+                        sys_write(fd, buf, len).await
+                    };
+                    ret.unwrap_or_else(|err| -err.code())
+                }
+                _ => syscall(id, core::array::from_fn(|i| cx.syscall_arg_nth(i))).await,
+            };
             current_task().unwrap().get_trap_cx().set_ret_nth(0, result as usize);
 
             // Sleep and SysV send/receive return EINTR even with SA_RESTART.
@@ -111,7 +124,7 @@ pub async fn user_trap_handler() -> bool {
                 Ok(()) => {}
                 Err(()) => {
                     let epc = *task.get_trap_cx().sepc();
-                    log::warn!(
+                    log::debug!(
                         "[user_trap_handler] task pid {}, tid {}, cannot handle page fault, addr {stval:#x} access_type: {access_type:?} epc: {epc:#x}",
                         task.pid(), task.tid()
                     );

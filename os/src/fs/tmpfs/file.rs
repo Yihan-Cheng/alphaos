@@ -29,7 +29,7 @@ impl TmpFile {
             inner: UPSafeCell::new(FileInner { 
                 offset: AtomicUsize::new(0), 
                 dentry, 
-                flags: SpinNoIrqLock::new(OpenFlags::empty()), 
+                flags: crate::fs::vfs::file::FileFlags::new(OpenFlags::empty()),
             }),
         }
     }

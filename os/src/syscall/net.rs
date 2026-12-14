@@ -293,7 +293,7 @@ pub async fn sys_accept(fd: usize, addr: usize, addr_len: usize) -> SysResult {
             let new_socket = socket_file.accept_alg()?;
             let new_fd = table.alloc_fd()?;
             log::debug!("[accept_alg] new_fd: {}", new_fd);
-            let inner_flags = socket_file.file_inner.flags.lock().clone();
+            let inner_flags = socket_file.file_inner.flags.load();
             let fd_info = FdInfo {
                 file: Arc::new(new_socket),
                 flags: inner_flags.into(),
@@ -1343,8 +1343,8 @@ pub fn sys_socketpair(domain: usize, types: usize, protocol: usize, sv: usize) -
         flags |= OpenFlags::O_CLOEXEC;
     }
     let (raw1, raw2) = make_socketpair(domain, sock_type, 16 * 4096, nonblock, protocol as u8);
-    *raw1.file_inner().flags.lock() |= flags;
-    *raw2.file_inner().flags.lock() |= flags;
+    raw1.file_inner().flags.update(|old| old | flags);
+    raw2.file_inner().flags.update(|old| old | flags);
     
     task.with_mut_fd_table(|table| -> SockResult <()> {
         // put first file

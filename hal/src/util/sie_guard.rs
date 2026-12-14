@@ -5,15 +5,26 @@ pub struct SieGuard(bool);
 
 impl SieGuard {
     /// Construct a SieGuard
+    #[inline(always)]
     pub fn new() -> Self {
-        Self(unsafe {
-            let sie_before = Instruction::is_interrupt_enabled();
-            Instruction::disable_interrupt();
-            sie_before
-        })
+        // Read and clear only the interrupt-enable bit as one operation.
+        // Nested guards remember that interrupts were already disabled.
+        let previous: usize;
+        unsafe {
+            #[cfg(target_arch = "riscv64")]
+            core::arch::asm!("csrrci {}, sstatus, 2", out(reg) previous, options(nostack));
+            #[cfg(target_arch = "loongarch64")]
+            core::arch::asm!("csrxchg {v}, {mask}, 0", v = inout(reg) 0usize => previous,
+                mask = in(reg) 4usize, options(nostack));
+        }
+        #[cfg(target_arch = "riscv64")]
+        return Self(previous & 2 != 0);
+        #[cfg(target_arch = "loongarch64")]
+        return Self(previous & 4 != 0);
     }
 }
 impl Drop for SieGuard {
+    #[inline(always)]
     fn drop(&mut self) {
         if self.0 {
             unsafe {

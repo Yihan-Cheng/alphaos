@@ -31,11 +31,13 @@ impl InstructionHal for Instruction {
     }
 
     unsafe fn enable_interrupt() {
-        register::crmd::set_ie(true);
+        core::arch::asm!("csrxchg {v}, {mask}, 0", v = inout(reg) 4usize => _,
+            mask = in(reg) 4usize, options(nostack));
     }
 
     unsafe fn disable_interrupt() {
-        register::crmd::set_ie(false);
+        core::arch::asm!("csrxchg {v}, {mask}, 0", v = inout(reg) 0usize => _,
+            mask = in(reg) 4usize, options(nostack));
     }
 
     unsafe fn enable_timer_interrupt() {

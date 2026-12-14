@@ -56,7 +56,13 @@ impl PageCache {
     }
     pub fn register_disk_cache(self: &Arc<Self>) {
         let mut caches = DISK_CACHES.lock();
-        caches.retain(|entry| entry.strong_count() != 0);
+        // Compact on growth, not on every inode creation. Keep enough
+        // slack to amortize scans even with a large live working set.
+        if caches.len() == caches.capacity() {
+            caches.retain(|entry| entry.strong_count() != 0);
+            let extra = caches.len().max(64);
+            caches.reserve(extra);
+        }
         caches.push(Arc::downgrade(self));
     }
 

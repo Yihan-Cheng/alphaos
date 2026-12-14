@@ -74,6 +74,7 @@ features = [
 
 [profile.release]
 debug = true
+lto = "thin"
 
 [package]
 name = "alphaos"

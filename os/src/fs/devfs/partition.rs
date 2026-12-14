@@ -224,7 +224,7 @@ impl Dentry for PartitionDentry {
         let inner = FileInner {
             dentry: self,
             offset: AtomicUsize::new(0),
-            flags: SpinNoIrqLock::new(flags),
+            flags: crate::fs::vfs::file::FileFlags::new(flags),
         };
         let (readable, writable) = flags.read_write();
         Some(Arc::new(PartitionFile {

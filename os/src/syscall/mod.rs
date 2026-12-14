@@ -334,8 +334,7 @@ pub async fn syscall(syscall_id: SyscallId, args: [usize; 6]) -> isize {
         SYSCALL_GETPID | SYSCALL_GETPPID | SYSCALL_GETUID | SYSCALL_GETEUID
         | SYSCALL_GETGID | SYSCALL_GETEGID | SYSCALL_GETTID => unreachable!(),
         SYSCALL_BRK => sys_brk(VirtAddr::from(args[0])),
-        SYSCALL_READ => sys_read(args[0], args[1] , args[2]).await,
-        SYSCALL_WRITE => sys_write(args[0], args[1] , args[2]).await,
+        SYSCALL_READ | SYSCALL_WRITE => unreachable!(),
         SYSCALL_RT_SIGACTION => sys_rt_sigaction(args[0] as i32, args[1], args[2], args[3]),
         SYSCALL_RT_SIGPROCMASK => sys_rt_sigprocmask(args[0] as i32, args[1] as *const SigSet, args[2] as *mut SigSet, args[3]),
         SYSCALL_RT_SIGRETURN => sys_rt_sigreturn(),

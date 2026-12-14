@@ -67,25 +67,17 @@ impl<T, S: MutexSupport> SpinMutex<T, S> {
     #[inline(always)]
     pub fn lock(&self) -> MutexGuard<T, S> {
         let support_guard = S::before_lock();
-        loop {
-            let old_owner = self.owner.load(Ordering::Acquire);
-            let new_owner = Instruction::get_tp();
-            if old_owner == new_owner {
-                panic!("[dead lock] hart {} is trying to get the lock, which is already hold by itself", new_owner);
+        let hart = Instruction::get_tp();
+        assert!(hart < Constant::MAX_PROCESSORS);
+        while let Err(owner) = self.owner.compare_exchange(
+            usize::MAX, hart, Ordering::Acquire, Ordering::Relaxed,
+        ) {
+            if owner == hart {
+                panic!("[dead lock] recursive lock on hart {}", hart);
             }
             self.wait_unlock();
-            if self
-                .owner
-                .compare_exchange(usize::MAX, new_owner, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
-            {
-                assert!(new_owner < Constant::MAX_PROCESSORS);
-                return MutexGuard {
-                    mutex: self,
-                    support_guard,
-                }
-            }
         }
+        MutexGuard { mutex: self, support_guard }
     }
 
     /// # Safety

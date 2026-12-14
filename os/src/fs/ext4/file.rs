@@ -59,7 +59,7 @@ impl Ext4File {
             inner: UPSafeCell::new(FileInner { 
                 offset: AtomicUsize::new(0), 
                 dentry, 
-                flags: SpinNoIrqLock::new(OpenFlags::empty()), 
+                flags: crate::fs::vfs::file::FileFlags::new(OpenFlags::empty()),
             }),
         }
     }
@@ -87,8 +87,9 @@ impl PollIo for Ext4File {
     fn poll_read(&self, _cx: &mut core::task::Context<'_>, buf: &mut [u8]) -> core::task::Poll<Result<usize, SysError>> {
         let inode = self.dentry().unwrap().inode().unwrap();
 
-        let size = inode.cache_read_at(self.pos(), buf).unwrap();
-        self.seek(SeekFrom::Current(size as i64)).expect("seek failed");
+        let offset = self.pos();
+        let size = inode.cache_read_at(offset, buf).map_err(SysError::from_i32)?;
+        self.set_pos(offset + size);
         core::task::Poll::Ready(Ok(size))
     }
 

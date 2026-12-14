@@ -339,7 +339,7 @@ impl EPollInstance  {
             file_inner: FileInner { 
                 dentry: TmpDentry::new("", None),
                 offset: AtomicUsize::new(0),
-                flags: SpinNoIrqLock::new(o_flags)
+                flags: crate::fs::vfs::file::FileFlags::new(o_flags)
             }
         }
     }

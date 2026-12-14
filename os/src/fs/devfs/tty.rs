@@ -175,7 +175,7 @@ impl TtyFile {
         let inner = FileInner {
             offset: 0.into(),
             dentry,
-            flags: SpinNoIrqLock::new(OpenFlags::empty()),
+            flags: crate::fs::vfs::file::FileFlags::new(OpenFlags::empty()),
         };
         Arc::new(Self { meta, inner })
     }

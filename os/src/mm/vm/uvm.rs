@@ -1004,7 +1004,7 @@ impl UserVmArea {
         access_type: PageFaultAccessType
     ) -> Result<(), ()> {
         if !access_type.can_access(self.map_perm) {
-            log::warn!(
+            log::debug!(
                 "[VmArea::handle_page_fault] permission not allowed, perm:{:?}",
                 self.map_perm
             );
