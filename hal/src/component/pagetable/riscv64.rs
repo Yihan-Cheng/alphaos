@@ -280,6 +280,7 @@ impl PageTableEntryHal for PageTableEntry {
 pub struct PageTable<A: FrameAllocatorHal + Clone = DynamicFrameAllocator> {
     /// root ppn
     pub root_ppn: PhysPageNum,
+    asid: usize,
     frames: Vec<FrameTracker<A>>,
     alloc: A,
 }
@@ -321,14 +322,15 @@ impl<A: FrameAllocatorHal + Clone> PageTableHal<PageTableEntry, A> for PageTable
     }
 
     fn get_token(&self) -> usize {
-        (8usize << 60) | self.root_ppn.0
+        (8usize << 60) | ((self.asid & 0xffff) << 44) | self.root_ppn.0
     }
 
-    fn new_in(_: usize, alloc: A) -> Self {
+    fn new_in(asid: usize, alloc: A) -> Self {
         let frame = alloc.alloc_tracker(1).unwrap();
         frame.range_ppn.get_slice_mut::<u8>().fill(0);
         Self {
             root_ppn: frame.range_ppn.start,
+            asid: asid & 0xffff,
             frames: alloc::vec![frame],
             alloc
         }

@@ -290,6 +290,7 @@ impl PageTableEntryHal for PageTableEntry {
 pub struct PageTable<A: FrameAllocatorHal + Clone = DynamicFrameAllocator> {
     /// root ppn
     pub root_ppn: PhysPageNum,
+    asid: usize,
     frames: Vec<FrameTracker<A>>,
     alloc: A,
 }
@@ -356,11 +357,12 @@ impl<A: FrameAllocatorHal + Clone> PageTableHal<PageTableEntry, A> for PageTable
         Some(PhysPageNum(ppn.0 + offset))
     }
  
-    fn new_in(_asid: usize, alloc: A) -> Self {
+    fn new_in(asid: usize, alloc: A) -> Self {
         let frame = alloc.alloc_tracker(1).unwrap();
         frame.range_ppn.get_slice_mut::<u8>().fill(0);
         Self {
             root_ppn: frame.range_ppn.start,
+            asid: asid & 0x3ff,
             frames: alloc::vec![frame],
             alloc
         }
@@ -409,12 +411,11 @@ impl<A: FrameAllocatorHal + Clone> PageTableHal<PageTableEntry, A> for PageTable
     }
 
     unsafe fn enable_high(&self) {
-        register::asid::set_asid(0);
         register::pgdh::set_base(self.get_token());
     }
 
     unsafe fn enable_low(&self) {
-        register::asid::set_asid(0);
+        register::asid::set_asid(self.asid);
         register::pgdl::set_base(self.get_token());
     }
 
@@ -427,7 +428,8 @@ impl<A: FrameAllocatorHal + Clone> PageTableHal<PageTableEntry, A> for PageTable
     fn enabled(&self) -> bool {
         let pgdl = loongArch64::register::pgdl::read().base();
         let pgdh = loongArch64::register::pgdh::read().base();
+        let cur_asid = loongArch64::register::asid::read().asid();
         let token = self.get_token();
-        token == pgdl || token == pgdh
+        (token == pgdl && cur_asid == self.asid) || token == pgdh
     }
 }

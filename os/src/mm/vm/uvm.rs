@@ -19,11 +19,24 @@ pub struct UserVmSpace {
     file_hint: VirtPageNum,
 }
 
+static NEXT_ASID: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(1);
+const MAX_ASID: usize = 255;
+
+#[inline]
+fn alloc_asid() -> usize {
+    let next = NEXT_ASID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    let asid = (next % MAX_ASID) + 1;
+    if asid == 1 && next > MAX_ASID {
+        unsafe { Instruction::tlb_flush_all(); }
+    }
+    asid
+}
+
 impl UserVmSpace {
 
     pub fn new() -> Self {
         Self {
-            page_table: PageTable::new_in(0, FrameAllocator),
+            page_table: PageTable::new_in(alloc_asid(), FrameAllocator),
             areas: RangeMap::new(),
             brk: VirtAddr(0)..VirtAddr(0),
             anon_hint: VirtAddr(Constant::USER_SHARE_BEG).floor(),
@@ -37,7 +50,6 @@ impl UserVmSpace {
         }
         unsafe {
             self.get_page_table().enable_low();
-            Instruction::tlb_flush_all();
         }
     }
 
