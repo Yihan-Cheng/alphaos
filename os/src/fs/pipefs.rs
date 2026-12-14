@@ -1,7 +1,7 @@
 //! pipe file system
 //! adapt from phoenix
 
-use core::{future::Future, pin::Pin, task::{Context, Poll, Waker}};
+use core::{task::{Poll, Waker}};
 
 use alloc::{collections::vec_deque::VecDeque, string::ToString, sync::Arc};
 use alloc::boxed::Box;
@@ -126,68 +126,6 @@ impl Inode for PipeInode {
     }
 }
 
-pub struct PipeWriteFuture {
-    events: PollEvents,
-    pipe: Arc<PipeInode>
-}
-
-impl PipeWriteFuture {
-    pub fn new(pipe: Arc<PipeInode>, events: PollEvents) -> Self {
-        Self { pipe, events }
-    }
-}
-
-impl Future for PipeWriteFuture {
-    type Output = PollEvents;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut meta = self.pipe.pipe_meta.lock();
-        let mut res = PollEvents::empty();
-        if meta.is_read_closed {
-            res |= PollEvents::ERR;
-            return Poll::Ready(res);
-        }
-        if self.events.contains(PollEvents::OUT) && !meta.ring_buffer.is_full() {
-            res |= PollEvents::OUT;
-            Poll::Ready(res)
-        } else {
-            meta.write_waker.push_back(cx.waker().clone());
-            Poll::Pending
-        }
-    }
-}
-
-pub struct PipeReadFuture {
-    events: PollEvents,
-    pipe: Arc<PipeInode>,
-}
-
-impl PipeReadFuture {
-    fn new(pipe: Arc<PipeInode>, events: PollEvents) -> Self {
-        Self { pipe, events }
-    }
-}
-
-impl Future for PipeReadFuture {
-    type Output = PollEvents;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut meta = self.pipe.pipe_meta.lock();
-        let mut res = PollEvents::empty();
-        if self.events.contains(PollEvents::IN) && !meta.ring_buffer.is_empty() {
-            res |= PollEvents::IN;
-            Poll::Ready(res)
-        } else {
-            if meta.is_write_closed {
-                res |= PollEvents::HUP;
-                return Poll::Ready(res);
-            }
-            meta.read_waker.push_back(cx.waker().clone());
-            Poll::Pending
-        }
-    }
-}
-
 pub struct PipeFile {
     pipe: Arc<PipeInode>,
     operate: bool,
@@ -209,8 +147,70 @@ impl PipeFile {
     }
 }
 
+use crate::fs::vfs::file::PollIo;
+
+impl PollIo for PipeFile {
+    fn poll_read(&self, cx: &mut core::task::Context<'_>, buf: &mut [u8]) -> core::task::Poll<Result<usize, SysError>> {
+        if !self.operate {
+            return Poll::Ready(Err(SysError::EBADF));
+        }
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        // Check readiness and transfer under one lock. A competing reader
+        // cannot drain the buffer between checking and copying.
+        let mut meta = self.pipe.pipe_meta.lock();
+        if meta.ring_buffer.is_empty() {
+            if meta.is_write_closed {
+                return Poll::Ready(Ok(0));
+            }
+            if !meta.read_waker.iter().any(|w| w.will_wake(cx.waker())) {
+                meta.read_waker.push_back(cx.waker().clone());
+            }
+            return Poll::Pending;
+        }
+        let n = meta.ring_buffer.read(buf);
+        let wake = meta.write_waker.pop_front();
+        drop(meta);
+        if let Some(waker) = wake {
+            waker.wake();
+        }
+        Poll::Ready(Ok(n))
+    }
+
+    fn poll_write(&self, cx: &mut core::task::Context<'_>, buf: &[u8]) -> core::task::Poll<Result<usize, SysError>> {
+        if self.operate {
+            return Poll::Ready(Err(SysError::EBADF));
+        }
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        // Check readiness and transfer under one lock. A competing reader
+        // cannot drain the buffer between checking and copying.
+        let mut meta = self.pipe.pipe_meta.lock();
+        if meta.is_read_closed {
+            return Poll::Ready(Err(SysError::EPIPE));
+        }
+        if meta.ring_buffer.is_full() {
+            if !meta.write_waker.iter().any(|w| w.will_wake(cx.waker())) {
+                meta.write_waker.push_back(cx.waker().clone());
+            }
+            return Poll::Pending;
+        }
+        let n = meta.ring_buffer.write(buf);
+        let wake = meta.read_waker.pop_front();
+        drop(meta);
+        if let Some(waker) = wake {
+            waker.wake();
+        }
+        Poll::Ready(Ok(n))
+    }
+}
+
 #[async_trait]
 impl File for PipeFile {
+    fn poll_io(&self) -> Option<&dyn PollIo> { Some(self) }
+
     fn file_inner(&self) ->  &FileInner {
         &self.inner
     }
@@ -229,44 +229,11 @@ impl File for PipeFile {
     }
 
     async fn read(&self, buf: &mut [u8]) -> Result<usize, SysError> {
-        // assert!(self.operate == true);
-        if self.operate == false {
-            return Err(SysError::EBADF)
-        }
-        let pipe = self.pipe.clone();
-        let events = PollEvents::IN;
-        let revents = PipeReadFuture::new(pipe.clone(), events).await;
-        if revents.contains(PollEvents::HUP) {
-            return Ok(0);
-        }
-        assert!(revents.contains(PollEvents::IN));
-        let mut meta = pipe.pipe_meta.lock();
-
-        // log::info!("reading into buf ptr: {:p}", buf.as_ptr());
-        let len = meta.ring_buffer.read(buf);
-        if let Some(waker) = meta.write_waker.pop_front() {
-            waker.wake();
-        }
-        return Ok(len);
+        core::future::poll_fn(|cx| self.poll_read(cx, buf)).await
     }
 
     async fn write(&self, buf: &[u8]) -> Result<usize, SysError> {
-        // assert!(self.operate == false);
-        if self.operate == true {
-            return Err(SysError::EBADF)
-        }
-        let pipe = self.pipe.clone();
-        let revents = PipeWriteFuture::new(pipe.clone(), PollEvents::OUT).await;
-        if revents.contains(PollEvents::ERR) {
-            return Err(SysError::EPIPE);
-        }
-        assert!(revents.contains(PollEvents::OUT));
-        let mut meta = pipe.pipe_meta.lock();
-        let len = meta.ring_buffer.write(buf);
-        if let Some(waker) = meta.read_waker.pop_front() {
-            waker.wake();
-        }
-        return Ok(len);
+        core::future::poll_fn(|cx| self.poll_write(cx, buf)).await
     }
 
     async fn read_at(&self, _offset: usize, _buf: &mut [u8]) -> Result<usize, SysError> {

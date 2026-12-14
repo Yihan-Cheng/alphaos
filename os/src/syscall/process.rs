@@ -720,7 +720,7 @@ pub fn sys_brk(addr: VirtAddr) -> SysResult {
 
 /// syscall: get_ppid
 pub fn sys_getppid() -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     if let Some(parent) = task.parent().and_then(|p| p.upgrade()) {
         return Ok(parent.pid() as isize);
     } else {
@@ -775,7 +775,7 @@ pub fn sys_exit_group(exit_code: i32) -> SysResult {
 /// These functions are always successful and never modify errno.
 /// todo
 pub fn sys_getuid() -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     Ok(task.ruid() as isize)
 }
 
@@ -783,12 +783,12 @@ pub fn sys_getuid() -> SysResult {
 /// returns the effective user ID of the calling process.
 /// todo
 pub fn sys_geteuid() -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     Ok(task.euid() as isize)
 }
 
 pub fn sys_getgid() -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     Ok(task.rgid() as isize)
 }
 
@@ -796,7 +796,7 @@ pub fn sys_getgid() -> SysResult {
 /// getegid() returns the effective group ID of the calling process.
 /// todo
 pub fn sys_getegid() -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     Ok(task.egid() as isize)
 }
 

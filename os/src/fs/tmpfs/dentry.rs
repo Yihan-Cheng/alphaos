@@ -74,6 +74,12 @@ impl Dentry for TmpDentry {
         Some(Arc::new(TmpFile::new(self.clone())))
     }
 
+    fn populate_child(self: Arc<Self>, _name: &str) -> Result<(), SysError> {
+        // All tmpfs children are already in memory. new_neg_dentry checks
+        // that the parent is a directory.
+        Ok(())
+    }
+
     fn load_child_dentry(self: Arc<Self>) -> Result<Vec<Arc<dyn Dentry>>, SysError> {
         if let Some(inode) = self.inode() {
             if !inode.inode_type().contains(InodeMode::DIR) {

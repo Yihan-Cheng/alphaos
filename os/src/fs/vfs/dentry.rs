@@ -147,6 +147,12 @@ pub trait Dentry: Send + Sync {
         None
     }
 
+    /// Resolve a name missing from the child map. Backends with a direct
+    /// lookup can avoid building a directory listing just to test one name.
+    fn populate_child(self: Arc<Self>, _name: &str) -> Result<(), SysError> {
+        self.load_child_dentry().map(|_| ())
+    }
+
     /// load all child dentry 
     /// can also be use to update
     /// since the on-disk fs dentry dont know child until lookup by inode
@@ -232,56 +238,32 @@ impl dyn Dentry {
     /// if find, should return a USED dentry
     /// if not find, should return a NEGATIVE dentry
     pub fn walk(self: Arc<Self>, path: &str) -> Result<Arc<dyn Dentry>, SysError> {
-        let mut current_dentry = self.clone();
-        // break down the path: string a/b/c -> vec [a, b, c]
-        let name_vec: Vec<&str> = path
-            .split('/')
-            .filter(|s| !s.is_empty() && *s != ".")
-            .collect();
-        // use the vec to walk, loop
-        // if the element exist, keeping walking
-        // if not exist, stop.
-        for name in name_vec.iter() {
-            if let Some(child_dentry) = current_dentry.get_child(name)
-                .or_else(|| current_dentry.clone().lookup_uncached_child(name))
-            {
-                // first look into self children field
-                // if find, just keep walking
-                current_dentry = child_dentry.mounted_view();
+        let mut current = self;
+        for name in path.split('/').filter(|s| !s.is_empty() && *s != ".") {
+            let child = current.get_child(name)
+                .or_else(|| current.clone().lookup_uncached_child(name));
+            if let Some(child) = child {
+                current = child.mounted_view();
+                continue;
+            }
+            current.clone().populate_child(name)?;
+            if let Some(child) = current.get_child(name) {
+                current = child.mounted_view();
             } else {
-                // not found, try to update the children
-                current_dentry.clone().load_child_dentry()?;
-                if let Some(child_dentry) = current_dentry.get_child(name) {
-                    // after update find child
-                    current_dentry = child_dentry.mounted_view();
-                } else {
-                    // child not exist
-                    // create a negative dentry
-                    // WARNING: the neg dentry and its parent should have same types
-                    // let neg_dentry = self.new(
-                    //     name,
-                    //     self.superblock(),
-                    //     Some(current_dentry)
-                    // );
-                    // neg_dentry.set_state(DentryState::NEGATIVE);
-                    // log::info!("current dentry path {}", current_dentry.path());
-                    let neg_dentry = current_dentry.new_neg_dentry(name)?;
-                    // info!("[DCACHE]: insert key: {}", neg_dentry.path());
-                    DCACHE.lock().insert(neg_dentry.path(), neg_dentry.clone());
-                    return Ok(neg_dentry);
-                }
+                let negative = current.new_neg_dentry(name)?;
+                let path = negative.path();
+                DCACHE.lock().insert(path, negative.clone());
+                return Ok(negative);
             }
         }
-
-        return Ok(current_dentry.clone());
+        Ok(current)
     }
 
     /// follow the link and jump until reach the first NOT link Inode or reach the max depth
     /// need to translate runtime
     pub fn follow(self: Arc<Self>, _task: Arc<TaskControlBlock>, _dirfd: isize, _flags: AtFlags) -> Result<Arc<dyn Dentry>, SysError> {
         const MAX_LINK_DEPTH: usize = 40;
-        let mut current = self.clone();
-        // log::info!("before follow, path {}", self.path());
+        let mut current = self;
 
         for _ in 0..MAX_LINK_DEPTH {
             if current.state() == DentryState::NEGATIVE {

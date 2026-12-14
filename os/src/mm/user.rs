@@ -309,25 +309,25 @@ impl<T> UserSliceRaw<T> {
 
     pub fn ensure_read(self, vm: &mut UserVmSpace) -> Option<UserSlice<T, ReadMark>> {
         let va = VirtAddr(self.ptr as usize);
-        vm.ensure_access(va, size_of::<T>()*self.len, PageFaultAccessType::READ).ok()?;
+        vm.ensure_access(va, size_of::<T>().checked_mul(self.len)?, PageFaultAccessType::READ).ok()?;
         Some(UserSlice { raw: self, _mark: PhantomData, _sum_guard: SumGuard::new(), locker: UserVmPagesLocker {  } })
     }
 
     pub fn ensure_read_with_lock(self, vm: &SpinRwMutex<UserVmSpace, impl MutexSupport>) -> Option<UserSlice<T, ReadMark>> {
         let va = VirtAddr(self.ptr as usize);
-        UserVmSpace::ensure_access_in_lock(vm, va, size_of::<T>()*self.len, PageFaultAccessType::READ).ok()?;
+        UserVmSpace::ensure_access_in_lock(vm, va, size_of::<T>().checked_mul(self.len)?, PageFaultAccessType::READ).ok()?;
         Some(UserSlice { raw: self, _mark: PhantomData, _sum_guard: SumGuard::new(), locker: UserVmPagesLocker {  } })
     }
 
     pub fn ensure_write(self, vm: &mut UserVmSpace) -> Option<UserSlice<T, WriteMark>> {
         let va = VirtAddr(self.ptr as usize);
-        vm.ensure_access(va, size_of::<T>()*self.len, PageFaultAccessType::WRITE).ok()?;
+        vm.ensure_access(va, size_of::<T>().checked_mul(self.len)?, PageFaultAccessType::WRITE).ok()?;
         Some(UserSlice { raw: self, _mark: PhantomData, _sum_guard: SumGuard::new(), locker: UserVmPagesLocker {  }  })
     }
 
     pub fn ensure_write_with_lock(self, vm: &SpinRwMutex<UserVmSpace, impl MutexSupport>) -> Option<UserSlice<T, WriteMark>> {
         let va = VirtAddr(self.ptr as usize);
-        UserVmSpace::ensure_access_in_lock(vm, va, size_of::<T>()*self.len, PageFaultAccessType::WRITE).ok()?;
+        UserVmSpace::ensure_access_in_lock(vm, va, size_of::<T>().checked_mul(self.len)?, PageFaultAccessType::WRITE).ok()?;
         Some(UserSlice { raw: self, _mark: PhantomData, _sum_guard: SumGuard::new(), locker: UserVmPagesLocker {  } })
     }
 }

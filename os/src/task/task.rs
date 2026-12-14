@@ -22,7 +22,7 @@ use crate::signal::{KSigAction, SigInfo, SigManager, SigSet, SIGCHLD, SIGKILL, S
 use crate::syscall::SysError;
 use crate::task::{current_task, INITPROC_PID};
 use crate::task::utils::user_stack_init;
-use crate::timer::get_current_time_duration;
+
 use crate::timer::recoder::TimeRecorder;
 use crate::timer::timer::{ITimer, PosixTimer, TimerId};
 use crate::utils::{get_waker, suspend_forever, SendWrapper};
@@ -696,8 +696,6 @@ impl TaskControlBlock {
         } else {
             // println!("[fork] new thread pid: {} tid: {}", task_control_block.pid(), task_control_block.tid());
         }
-        // update user start 
-        task_control_block.time_recorder().update_user_start(get_current_time_duration());
         task_control_block.thread_group.lock().push(task_control_block.clone());
         if task_control_block.is_leader() {
             PROCESS_GROUP_MANAGER.add_task_to_group(task_control_block.pgid(), &task_control_block);

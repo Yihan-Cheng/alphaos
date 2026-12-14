@@ -600,41 +600,29 @@ impl UserVmSpace {
     }
     
     pub fn ensure_access(&mut self, va: VirtAddr, len: usize, access_type: PageFaultAccessType) -> Result<(), ()> {
-        if va.0 >= Constant::USER_ADDR_SPACE.end {
+        let limit = Constant::USER_ADDR_SPACE.end;
+        if va.0 >= limit || len > limit - va.0 {
             return Err(());
         }
-        let mut vpn = va.floor();
-        let end = (va+len).ceil();
-        while vpn < end {
-            if access_type.contains(PageFaultAccessType::WRITE) {
-                let ret = unsafe { 
-                    hal::trap::try_write_user(vpn.start_addr().0 as *mut u8)
-                };
-                if ret.is_ok() {
-                    vpn += 1;
-                    continue;
-                }
-            } else if access_type.contains(PageFaultAccessType::READ) {
-                let ret = unsafe { 
-                    hal::trap::try_read_user(vpn.start_addr().0 as *mut u8)
-                };
-                if ret.is_ok() {
-                    vpn += 1;
-                    continue;
-                }
-            }
-            if let Some(area) = self.areas.get_mut(vpn) {
-                for vpn in vpn..end.min(area.range_vpn().end) {
-                    if !area.access_no_fault(vpn, access_type) {
-                        area.handle_page_fault(&mut self.page_table, vpn, access_type)?;
-                    }
-                }
-                vpn = area.range_vpn().end;
-            } else {
-                return Err(())
-            }
+        if len == 0 {
+            return Ok(());
         }
-        return Ok(());
+        // The caller already holds the VM lock. Inspect resident translations
+        // without changing trap vectors or touching the user's first byte.
+        let write = access_type.contains(PageFaultAccessType::WRITE);
+        for vpn in va.floor()..(va + len).ceil() {
+            if let Some((pte, _)) = self.page_table.find_pte(vpn) {
+                let flags = pte.flags();
+                if pte.is_valid() && flags.contains(MapPerm::U) && access_type.can_access(flags)
+                    && pte.is_access() && (!write || pte.is_dirty())
+                {
+                    continue;
+                }
+            }
+            // Resolve lazy mappings, first writes and COW with VMA checks.
+            self.handle_page_fault(vpn.start_addr(), access_type)?;
+        }
+        Ok(())
     }
 
     pub fn ensure_access_in_lock(mutex: &SpinRwMutex<Self, impl MutexSupport>, va: VirtAddr, len: usize, access_type: PageFaultAccessType) -> Result<(), ()> {

@@ -43,6 +43,24 @@ impl Dentry for Ext4Dentry {
         let (readable, writable) = flags.read_write();
         Some(Arc::new(Ext4File::new(readable, writable, self.clone())))
     }
+    fn populate_child(self: Arc<Self>, name: &str) -> Result<(), SysError> {
+        let inode = self.inode().ok_or(SysError::ENOENT)?;
+        if !inode.inode_type().is_dir() {
+            return Err(SysError::ENOTDIR);
+        }
+        if name != ".." {
+            if let Some(child_inode) = inode.lookup(name) {
+                let child = self.new(name, Some(self.clone()));
+                child.set_inode(child_inode);
+                child.set_state(DentryState::USED);
+                self.add_child(child.clone());
+                let path = child.path();
+                DCACHE.lock().insert(path, child);
+            }
+        }
+        Ok(())
+    }
+
     fn load_child_dentry(self: Arc<Self>) -> Result<Vec<Arc<dyn Dentry>>, SysError> {
         let inode = self.inode().ok_or(SysError::ENOENT)?;
         if !inode.inode_type().is_dir() {

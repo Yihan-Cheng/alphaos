@@ -60,9 +60,18 @@ pub enum SeekFrom {
     Current(i64),
 }
 
+/// Stateless I/O operations. Pending operations retain only the caller's waker.
+/// Stateful drivers continue to use their own boxed futures.
+pub trait PollIo: Sync {
+    fn poll_read(&self, cx: &mut core::task::Context<'_>, buf: &mut [u8]) -> Poll<Result<usize, SysError>>;
+    fn poll_write(&self, cx: &mut core::task::Context<'_>, buf: &[u8]) -> Poll<Result<usize, SysError>>;
+}
+
 #[async_trait]
 /// File trait
 pub trait File: Send + Sync + DowncastSync {
+    fn poll_io(&self) -> Option<&dyn PollIo> { None }
+
     /// get basic File object
     fn file_inner(&self) -> &FileInner;
     /// If readable

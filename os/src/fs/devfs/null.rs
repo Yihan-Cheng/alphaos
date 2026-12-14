@@ -22,8 +22,23 @@ impl NullFile {
     }
 }
 
+use crate::fs::vfs::file::PollIo;
+
+impl PollIo for NullFile {
+    fn poll_read(&self, _cx: &mut core::task::Context<'_>, _buf: &mut [u8]) -> core::task::Poll<Result<usize, SysError>> {
+        // reach EOF
+        core::task::Poll::Ready(Ok(0))
+    }
+
+    fn poll_write(&self, _cx: &mut core::task::Context<'_>, buf: &[u8]) -> core::task::Poll<Result<usize, SysError>> {
+        core::task::Poll::Ready(Ok(buf.len()))
+    }
+}
+
 #[async_trait]
 impl File for NullFile {
+    fn poll_io(&self) -> Option<&dyn PollIo> { Some(self) }
+
     fn file_inner(&self) ->  &FileInner {
         &self.inner
     }
@@ -36,13 +51,12 @@ impl File for NullFile {
         true
     }
 
-    async fn read(&self, _buf: &mut [u8]) -> Result<usize, SysError> {
-        // reach EOF
-        Ok(0)
+    async fn read(&self, buf: &mut [u8]) -> Result<usize, SysError> {
+        core::future::poll_fn(|cx| self.poll_read(cx, buf)).await
     }
 
     async fn write(&self, buf: &[u8]) -> Result<usize, SysError> {
-        Ok(buf.len())
+        core::future::poll_fn(|cx| self.poll_write(cx, buf)).await
     }
 }
 
