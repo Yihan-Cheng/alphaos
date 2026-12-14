@@ -101,18 +101,24 @@ pub(super) fn unregister(queue: &Arc<Inbox>, port: u16) {
     }
 }
 
-pub(super) fn deliver(local: IpListenEndpoint, destination: IpEndpoint, data: &[u8]) -> bool {
+pub(super) enum Delivery {
+    Stack,
+    Queued,
+    Yield,
+}
+
+pub(super) fn deliver(local: IpListenEndpoint, destination: IpEndpoint, data: &[u8]) -> Delivery {
     if destination.addr != LOCAL_IPV4
         || local.addr.is_some_and(|addr| addr != LOCAL_IPV4)
         || raw::observes_udp()
     {
-        return false;
+        return Delivery::Stack;
     }
     let source = IpEndpoint::new(LOCAL_IPV4, local.port);
     let queue = {
         let ports = PORTS.lock();
         let Some(bindings) = ports.get(&destination.port) else {
-            return false;
+            return Delivery::Stack;
         };
         bindings
             .iter()
@@ -131,10 +137,10 @@ pub(super) fn deliver(local: IpListenEndpoint, destination: IpEndpoint, data: &[
             .max_by_key(|(priority, _)| *priority)
             .map(|(_, queue)| queue)
     };
-    if let Some(queue) = queue {
-        queue.enqueue(source, data);
+    match queue {
+        Some(queue) => queue.enqueue(source, data),
+        None => Delivery::Yield,
     }
-    true
 }
 
 impl Inbox {
@@ -143,22 +149,23 @@ impl Inbox {
             state: SpinNoIrqLock::new(InboxState::default()),
         }
     }
-    fn enqueue(&self, source: IpEndpoint, data: &[u8]) {
-        let reader = {
+    fn enqueue(&self, source: IpEndpoint, data: &[u8]) -> Delivery {
+        let (reader, busy) = {
             let mut state = self.state.lock();
             if state.datagrams.len() == RX_DATAGRAMS || data.len() > RX_BYTES - state.bytes {
-                return;
+                return Delivery::Yield;
             }
             state.datagrams.push_back(Datagram {
                 source,
                 data: data.into(),
             });
             state.bytes += data.len();
-            state.reader.take()
+            (state.reader.take(), state.bytes >= RX_BYTES / 2)
         };
         if let Some(reader) = reader {
             reader.wake();
         }
+        if busy { Delivery::Yield } else { Delivery::Queued }
     }
 
     pub(super) fn receive(&self, dst: &mut [u8], reader: &Waker) -> Option<(usize, IpEndpoint)> {

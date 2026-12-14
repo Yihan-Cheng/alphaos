@@ -9,7 +9,7 @@ use spin::{RwLock, Spin};
 
 use crate::{net::{LISTEN_TABLE, PORT_END, PORT_START, SOCK_RAND_SEED}, sync::mutex::SpinNoIrqLock, syscall::{SysError, SysResult}, task::current_task, utils::{get_waker, suspend_now, yield_now}};
 
-use super::{addr::{LOCAL_IPV4, is_unspecified, to_endpoint, SockAddr, UNSPECIFIED_LISTEN_ENDPOINT}, socket::{PollState, SockResult}, udp_loopback::{self, Inbox, Reuse}, SocketSetWrapper, SOCKET_SET};
+use super::{addr::{LOCAL_IPV4, is_unspecified, to_endpoint, SockAddr, UNSPECIFIED_LISTEN_ENDPOINT}, socket::{PollState, SockResult}, udp_loopback::{self, Delivery, Inbox, Reuse}, SocketSetWrapper, SOCKET_SET};
 
 const LOOPBACK_SEND_BURST: u8 = 8;
 
@@ -149,9 +149,18 @@ impl UdpSocket {
             self.bind(UNSPECIFIED_LISTEN_ENDPOINT)?;
         }
         let local = self.local_endpoint.read().ok_or(SysError::ENOTCONN)?;
-        if udp_loopback::deliver(local, remote_endpoint, data) {
-            self.yield_after_send(true, data.len()).await;
-            return Ok(data.len());
+        match udp_loopback::deliver(local, remote_endpoint, data) {
+            Delivery::Stack => {}
+            Delivery::Yield => {
+                yield_now().await;
+                return Ok(data.len());
+            }
+            Delivery::Queued => {
+                // At most two consecutive large packets, with room in the inbox.
+                let burst = if data.len() >= 16 * 1024 { 2 } else { LOOPBACK_SEND_BURST };
+                self.yield_after_send(burst).await;
+                return Ok(data.len());
+            }
         }
         let waker = get_waker().await;
         let bytes = self.block_on(|| {
@@ -185,16 +194,16 @@ impl UdpSocket {
             let timestamp = SOCKET_SET.poll_interfaces();
             SOCKET_SET.check_poll(timestamp);
         }
-        self.yield_after_send(remote_endpoint.addr == LOCAL_IPV4, bytes).await;
+        if remote_endpoint.addr != LOCAL_IPV4 || bytes >= 16 * 1024 {
+            yield_now().await;
+        } else {
+            self.yield_after_send(LOOPBACK_SEND_BURST).await;
+        }
         Ok(bytes)
     }
 
-    async fn yield_after_send(&self, loopback: bool, bytes: usize) {
-        // Bound consecutive delivery so a runnable recipient can drain its queue.
-        if !loopback || bytes >= 16 * 1024 ||
-            self.loopback_datagrams.fetch_add(1, Ordering::Relaxed) % LOOPBACK_SEND_BURST
-                == LOOPBACK_SEND_BURST - 1
-        {
+    async fn yield_after_send(&self, burst: u8) {
+        if self.loopback_datagrams.fetch_add(1, Ordering::Relaxed) % burst == burst - 1 {
             yield_now().await;
         }
     }

@@ -1,5 +1,11 @@
 # 01 · 进度与计划
 
+## B 线收发优化
+
+12/14 · Codex / b-storage-net。以 88f6f9f 为基线，文件树与 4d375bf 一致。仅保留 single 版 udp.rs、udp_loopback.rs 的发送调度改动，新增 tests/guest/loopback_progress.c，维护 00—03 和看板。未合入主线，未送测。下一检查点为复现 RV64 监听就绪与 TCP 关闭问题。
+
+在 b-path-optimization-1214 上按相同源码哈希运行。20260510 离线容器 make test 通过宿主 3/3 和双架构构建。ctrl5、psingle 双架构通过混合报文读回、阻塞唤醒、2 MiB 慢读、监听关闭及各 16 次断流，运行器与 QEMU 退出 0。两轮五组同序回放 old1/old2 → s1/s2，basic、BusyBox、Lua 逐项持平，netperf 40/40，iperf 48/48 → 46/48。首轮 iperf UDP 按接收端报文速率相对基线两轮均值的分项涨幅中位数为 36.5%。第二轮 RV musl BASIC_UDP 建连被拒、REVERSE_TCP 收尾重置，两轮网络合计均分 76.8078 → 75.8921。原版追加复测 old3 也发生同项拒连，74.2461。尚未证明整组增分，未重跑整盘或平台。证据路径见 [02](02-build-and-test.md#b-线回环收发回归)。
+
 ## 12/14 · B 线独立送测
 
 Codex / `submit-b-20261214`，以 `b-storage-net@5d53c96` 加回环 TCP 复用补丁为准。仅涉及 os/src/net/{mod,tcp}.rs、00/01 和本机送测记录。保留希冀 A 线提交历史，送测源码只含 B 线。希冀 main 送测前为 A 线 `966b9ee`。在 20260510 离线容器内，make test 通过宿主 3/3 和双架构构建。两架构监听关闭、端口复用和各 16 次断流均通过，QEMU 和运行器均退出 0。记录在本机送测副本 tests/results/b-submit。未重跑整盘或验证全组无回退。下一检查点为核对远端树及平台回执。

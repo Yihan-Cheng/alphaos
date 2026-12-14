@@ -518,3 +518,9 @@ LA改为 `--arch loongarch64`。360秒是本轮有限采集窗口，未自然结
 源码固定在os/hal/user/utils；automation是执行工具；tests/external及.cache/official保存锁定的官方资源；tests/results只保存原始日志、JSON和必要的小型证据。历史实验的派生img/qcow2、私有副本target编译缓存已经清理，原型源码与文本证据保留。旧结果引用的派生盘需要重新生成才能复验，不能假称磁盘证据仍在。
 
 官方资源和已安装指定容器保留，重复下载分片、临时OCI导入包删除。旧本机未提交工作完整保存在stash 40f332e91288aed23fb908717e3259a379907661，包含VF2探索和已被5.4替代的适配草案；不要直接整包apply覆盖当前主线，需要时逐文件比较取回。后续避免在每份结果目录复制全套源码、vendor、target与完整测试盘，优先共享只读官方底盘和临时snapshot层，运行结束只保留日志/结构化结果。
+
+## B 线回环收发回归
+
+在 20260510 容器内用对应架构的 musl GCC 静态编译 tests/guest/loopback_progress.c，放入独立客态盘，用 local_testcode.sh 在单核 QEMU 中执行，预留 31401—31403 端口。预期 UDP burst PASS、UDP queue PASS、TCP backpressure PASS 和退出 0。混合报文共 16 轮，每轮依次发送 16383、16384 和三个 65507 字节报文再逐字节读回。另测截断、来源、非法地址、空队列唤醒、拒连和 TCP 慢读。
+
+原始证据和复现命令在本机 /home/gbg61/alphaos-b-submit-1214/tests/results/b-opt/README.md，single.build 末四行用于比对内核源码。公开盘的 basic、BusyBox、Lua、netperf、iperf 按相同次序对照，逐项核对脚本成功标记和判分器结果。
