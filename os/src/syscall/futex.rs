@@ -25,11 +25,10 @@ const FUTEX_OP_CMP_GT: u32 = 4;
 const FUTEX_OP_CMP_GE: u32 = 5;
 
 fn add_awaiter(fm: &mut FutexManager, task: &Arc<TaskControlBlock>, key: FutexHashKey, mask: u32) {
-    task.set_interruptable();
-    let wake_up_sigs = task.with_sig_manager(|s| {
-        !s.blocked_sigs
+    task.with_mut_sig_manager(|s| {
+        s.wake_sigs = !s.blocked_sigs | crate::signal::SigSet::SIGKILL | crate::signal::SigSet::SIGSTOP;
+        task.set_interruptable();
     });
-    task.set_wake_up_sigs(wake_up_sigs);
     fm.add_waiter(
         &key,
         FutexWaiter { 
@@ -205,8 +204,8 @@ pub async fn sys_futex(
             let n_req = (timeout.0 as usize) & (u32::MAX as usize);
             let mut fm = futex_manager();
             let n_woke = fm.wake(&key, val)?;
-            fm.requeue_waiters(key, new_key, n_req)?;
-            Ok(n_woke)
+            let n_requeued = fm.requeue_waiters(key, new_key, n_req)?;
+            Ok(n_woke + n_requeued)
         }
         FutexOp::CmpRequeue => {
             if uaddr2_raw == 0 || (uaddr2_raw & 0x3) != 0 {
@@ -488,24 +487,31 @@ impl BuildHasher for FutexHashKeyBuilder {
 #[allow(missing_docs, unused)]
 pub struct FutexManager {
     futexs: HashMap<FutexHashKey, VecDeque<FutexWaiter>, FutexHashKeyBuilder>,
+    // Keep at most one small, empty allocation across wait/wake pairs.
+    spare: VecDeque<FutexWaiter>,
 }
 
 #[allow(missing_docs, unused)]
 impl FutexManager {
     pub const fn new() -> Self {
         Self {
-            futexs: HashMap::with_hasher(FutexHashKeyBuilder)
+            futexs: HashMap::with_hasher(FutexHashKeyBuilder),
+            spare: VecDeque::new(),
         }
     }
 
     pub fn add_waiter(&mut self, key: &FutexHashKey, waiter: FutexWaiter) {
-        // log::info!("[futex::add_waiter] {:?} in {:?} ", waiter, key);
-        if let Some(waiters) = self.futexs.get_mut(key) {
-            waiters.push_back(waiter);
-        } else {
-            let mut waiters = VecDeque::with_capacity(1);
-            waiters.push_back(waiter);
-            self.futexs.insert(*key, waiters);
+        self.futexs.entry(*key)
+            .or_insert_with(|| core::mem::take(&mut self.spare))
+            .push_back(waiter);
+    }
+
+    fn remove_empty_queue(&mut self, key: &FutexHashKey) {
+        if let Some(queue) = self.futexs.remove(key) {
+            debug_assert!(queue.is_empty());
+            if queue.capacity() <= 4 && self.spare.capacity() == 0 {
+                self.spare = queue;
+            }
         }
     }
 
@@ -516,7 +522,7 @@ impl FutexManager {
                 if waiters[i].tid == tid {
                     let removed = waiters.remove(i);
                     if waiters.is_empty() {
-                        self.futexs.remove(key);
+                        self.remove_empty_queue(key);
                     }
                     return removed;
                 }
@@ -534,7 +540,7 @@ impl FutexManager {
                 waiter.wake();
             }
             if waiters.is_empty() {
-                self.futexs.remove(key);
+                self.remove_empty_queue(key);
             }
             Ok(n as isize)
         } else {
@@ -561,7 +567,7 @@ impl FutexManager {
                 }
             }
             if waiters.is_empty() {
-                self.futexs.remove(key);
+                self.remove_empty_queue(key);
             }
             Ok(count as isize)
         } else {
@@ -584,6 +590,10 @@ impl FutexManager {
             return Ok(0);
         };
         let n = core::cmp::min(n_req, old_waiters.len());
+        if n == old_waiters.len() && !self.futexs.contains_key(&new) {
+            self.futexs.insert(new, old_waiters);
+            return Ok(n as isize);
+        }
         if n > 0 {
             if let Some(new_waiters) = self.futexs.get_mut(&new) {
                 for _ in 0..n {

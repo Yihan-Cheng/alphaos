@@ -3,6 +3,7 @@
 //! it is responsible for receving signal and check and handle them
 
 use core::arch::global_asm;
+use alloc::sync::Arc;
 
 use alloc::{collections::{btree_map::BTreeMap, vec_deque::VecDeque}, vec::Vec};
 use hal::{addr::VirtAddr, signal::*};
@@ -24,7 +25,8 @@ pub struct SigManager {
     /// Blocked signals
     pub blocked_sigs: SigSet,
     /// Signal handler for every signal
-    pub sig_handler: [KSigAction; SIGRTMAX + 1],
+    pub sig_handler: Arc<[KSigAction; SIGRTMAX + 1]>,
+    ignored: SigSet,
     /// Wake up signals
     pub wake_sigs: SigSet,
     /// LIFO stack of active user-space UContext pointers for nested signal frames
@@ -38,12 +40,14 @@ pub struct SigManager {
 impl SigManager {
     /// create a new signal manager
     pub fn new() -> Self {
+        let sig_handler = Arc::new(core::array::from_fn(|signo| KSigAction::new(signo, false)));
         Self {
+            ignored: Self::ignored_mask(&sig_handler),
             pending_sigs: VecDeque::new(),
             pending_rt_sigs: BTreeMap::new(),
             bitmap: SigSet::empty(),
             blocked_sigs: SigSet::empty(),
-            sig_handler: core::array::from_fn(|signo| KSigAction::new(signo, false)),
+            sig_handler,
             wake_sigs: SigSet::empty(),
             ucontext_stack: Vec::new(),
             saved_sigmask: None,
@@ -57,7 +61,8 @@ impl SigManager {
             pending_rt_sigs: BTreeMap::new(),
             bitmap: SigSet::empty(),
             blocked_sigs: sig_manager.blocked_sigs,
-            sig_handler: sig_manager.sig_handler,
+            sig_handler: Arc::clone(&sig_manager.sig_handler),
+            ignored: sig_manager.ignored,
             wake_sigs: SigSet::empty(),
             ucontext_stack: Vec::new(),
             saved_sigmask: None,
@@ -150,16 +155,22 @@ impl SigManager {
 
     /// return the signal sets whose current disposition is ignore (SIG_IGN or default ignore)
     pub fn ignored_sets(&self) -> SigSet {
-        let mut ret = SigSet::empty();
-        let ign_addr = ign_sig_handler as *const () as usize;
-        for i in 1..self.sig_handler.len() {
-            // Default SIGCHLD and explicit SIG_IGN are both non-interrupting.
-            // Compare the disposition rather than relying on code addresses across codegen units.
-            if !self.sig_handler[i].is_user && (i == SIGCHLD || self.sig_handler[i].sa.sa_handler == ign_addr) {
-                ret.add_sig(i);
+        self.ignored
+    }
+
+    fn is_ignored(signo: usize, action: &KSigAction) -> bool {
+        !action.is_user && (signo == SIGCHLD
+            || action.sa.sa_handler == ign_sig_handler as *const () as usize)
+    }
+
+    fn ignored_mask(actions: &[KSigAction; SIGRTMAX + 1]) -> SigSet {
+        let mut mask = SigSet::empty();
+        for (signo, action) in actions.iter().enumerate().skip(1) {
+            if Self::is_ignored(signo, action) {
+                mask.add_sig(signo);
             }
         }
-        ret
+        mask
     }
 
     /// signal manager set signal action
@@ -172,7 +183,14 @@ impl SigManager {
             if (sigaction.sa.sa_flags as u32 & super::SigActionFlag::SA_RESTORER.bits()) != 0 {
                 self.uses_sa_restorer = true;
             }
-            self.sig_handler[signo] = sigaction;
+            if signo != 0 {
+                if Self::is_ignored(signo, &sigaction) {
+                    self.ignored.add_sig(signo);
+                } else {
+                    self.ignored.remove_sig(signo);
+                }
+            }
+            Arc::make_mut(&mut self.sig_handler)[signo] = sigaction;
         }
     }
 
@@ -258,8 +276,9 @@ impl SigManager {
         // During an execve(2), the dispositions of handled
         // signals are reset to the default; the dispositions of ignored
         // signals are left unchanged.
+        let actions = Arc::make_mut(&mut self.sig_handler);
         for signo in 1..=SIGRTMAX {
-            let old_action = self.sig_handler[signo];
+            let old_action = actions[signo];
             if old_action.sa.sa_handler == ign_sig_handler as *const() as usize {
                 // handler is ignore, 2 cases
                 // 1. default handler is IGN
@@ -268,9 +287,10 @@ impl SigManager {
                 continue;
             } else {
                 let new_action = KSigAction::new(signo, false);
-                self.sig_handler[signo] = new_action;
+                actions[signo] = new_action;
             }
         }
+        self.ignored = Self::ignored_mask(actions);
         self.ucontext_stack.clear();
         self.saved_sigmask = None;
         self.uses_sa_restorer = false;

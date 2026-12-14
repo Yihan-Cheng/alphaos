@@ -19,9 +19,8 @@ impl TimerHal for Timer {
     fn set_timer(timer: usize) {
         register::ticlr::clear_timer_interrupt();
         let cur = Timer::read();
-        // Allow sub-millisecond high-resolution timers (>= 500us) while keeping
-        // a safe floor so timer interrupts never starve ll.w/sc.w atomic loops.
-        let min_delta = (Timer::get_timer_freq() / 2000).max(5_000);
+        // Bound rapid retriggers while allowing short real-time sleeps.
+        let min_delta = (Timer::get_timer_freq() / 10_000).max(5_000);
         let delta = if timer > cur && timer - cur >= min_delta {
             timer - cur
         } else {
@@ -35,6 +34,15 @@ impl TimerHal for Timer {
     }
 
     fn get_timer_freq() -> usize {
-        loongArch64::time::get_timer_freq()
+        // CPUCFG describes a fixed counter frequency on the virt board.
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        static FREQUENCY: AtomicUsize = AtomicUsize::new(0);
+        let cached = FREQUENCY.load(Ordering::Relaxed);
+        if cached != 0 {
+            return cached;
+        }
+        let frequency = loongArch64::time::get_timer_freq();
+        FREQUENCY.store(frequency, Ordering::Relaxed);
+        frequency
     }
 }

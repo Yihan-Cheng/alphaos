@@ -228,7 +228,7 @@ impl Dentry for VfatDentry {
         let inner = FileInner {
             dentry: self,
             offset: AtomicUsize::new(0),
-            flags: SpinNoIrqLock::new(flags),
+            flags: crate::fs::vfs::file::FileFlags::new(flags),
         };
         Some(Arc::new(VfatFile {
             inner,

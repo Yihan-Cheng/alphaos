@@ -10,12 +10,14 @@ use super::{Instruction, InstructionHal};
 
 impl InstructionHal for Instruction {
     unsafe fn tlb_flush_addr(vaddr: usize) {
+        let cur_asid = register::asid::read().asid();
         core::arch::asm!(
             r"
             dbar 0
-            invtlb 0x5, $zero, {0}
-            ", 
-            in(reg) vaddr, 
+            invtlb 0x5, {asid}, {va}
+            ",
+            asid = in(reg) cur_asid,
+            va = in(reg) vaddr,
             options(nostack)
         );
     }
@@ -31,11 +33,13 @@ impl InstructionHal for Instruction {
     }
 
     unsafe fn enable_interrupt() {
-        register::crmd::set_ie(true);
+        core::arch::asm!("csrxchg {v}, {mask}, 0", v = inout(reg) 4usize => _,
+            mask = in(reg) 4usize, options(nostack));
     }
 
     unsafe fn disable_interrupt() {
-        register::crmd::set_ie(false);
+        core::arch::asm!("csrxchg {v}, {mask}, 0", v = inout(reg) 0usize => _,
+            mask = in(reg) 4usize, options(nostack));
     }
 
     unsafe fn enable_timer_interrupt() {

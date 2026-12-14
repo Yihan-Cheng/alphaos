@@ -8,7 +8,7 @@ use strum::FromRepr;
 use virtio_drivers::PAGE_SIZE;
 use crate::{config::BLOCK_SIZE, drivers::BLOCK_DEVICE, fs::{
     fs::CNXFS, get_filesystem, pipefs::make_pipe, vfs::{dentry::{self, global_find_dentry, global_update_dentry}, file::{open_file, SeekFrom}, fstype::MountFlags, inode::{DirentFileType, InodeMode}, Dentry, DentryState, File}, AtFlags, Kstat, OpenFlags, RenameFlags, RwfFlags, SpliceFlags, StatFs, Xstat, XstatMask, BLKSSZGET
-}, mm::{translate_uva_checked, vm::{PageFaultAccessType, UserVmSpaceHal}, UserPtrRaw, UserSliceRaw}, processor::context::SumGuard, task::{fs::{FdFlags, FdInfo}, signal::IntrBySignalFuture, task::TaskControlBlock}, timer::{ffi::TimeSpec, get_current_time_duration}, utils::{block_on, is_page_aligned}};
+}, mm::{translate_uva_checked, vm::{PageFaultAccessType, UserVmSpaceHal}, UserPtrRaw, UserSliceRaw}, processor::context::SumGuard, task::{fs::{FdFlags, FdInfo}, task::TaskControlBlock}, timer::{ffi::TimeSpec, get_current_time_duration}, utils::{block_on, is_page_aligned}};
 use crate::utils::{
     path::*,
     string::*,
@@ -19,7 +19,7 @@ use crate::processor::processor::{current_processor,current_task,current_user_to
 
 /// syscall: write
 pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     log::debug!("task {} trying to write fd {}", task.gettid(), fd);
     let file = task.with_fd_table(|table| table.get_writable_file(fd))?;
     if len == 0 {
@@ -30,22 +30,11 @@ pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
             .ensure_read(&mut task.get_vm_space().lock())
             .ok_or(SysError::EFAULT)?;
     let buf = user_buf.to_ref();
-    let ret = file.write(buf).await?;
+    let ret = match file.poll_io() {
+        Some(io) => poll_fn(|cx| io.poll_write(cx, buf)).await?,
+        None => file.write(buf).await?,
+    };
     if ret != 0 { fanotify::emit(&file, fanotify::MODIFY); }
-
-    // let start = buf & !(Constant::PAGE_SIZE - 1);
-    // let end = buf + len;
-    // let mut ret = 0;
-    // for aligned_va in (start..end).step_by(Constant::PAGE_SIZE) {
-    //     let va = aligned_va.max(buf);
-    //     let len = (Constant::PAGE_SIZE - (va % Constant::PAGE_SIZE)).min(end - va);
-    //     let va = VirtAddr::from(va);
-    //     let pa = task.with_mut_vm_space(|vm| {
-    //         translate_uva_checked(vm, va, PageFaultAccessType::READ).unwrap()
-    //     });
-    //     let data = pa.get_slice(len);
-    //     ret += file.write(data).await?;
-    // }
 
     return Ok(ret as isize);
 }
@@ -53,7 +42,7 @@ pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
 
 /// syscall: read
 pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     // log::info!("task {} trying to read fd {} to buf {:#x} with len {:#x}", task.gettid(), fd, buf, len);
     let file = task.with_fd_table(|table| table.get_readable_file(fd))?;
     if len == 0 {
@@ -64,28 +53,35 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
             .ensure_write(&mut task.get_vm_space().lock())
             .ok_or(SysError::EFAULT)?;
     let buf = user_buf.to_mut();
-    let mut read = core::pin::pin!(file.read(buf));
-    let mut interrupted = None;
+    let mut read = core::pin::pin!(async {
+        match file.poll_io() {
+            Some(io) => poll_fn(|cx| io.poll_read(cx, buf)).await,
+            None => file.read(buf).await,
+        }
+    });
+    let mut armed = false;
     let result = poll_fn(|cx| {
         if let Poll::Ready(result) = read.as_mut().poll(cx) {
             return Poll::Ready(result);
         }
 
-        // Arm signal wakeups only when the file has to wait. The check
-        // below also observes signals received during the first poll.
-        let signal = interrupted.get_or_insert_with(|| {
-            let mask = task.sig_manager.lock().get_sigmask();
+        // Reacquire the CPU-local slot after suspension. Arm and check
+        // under one lock so a signal cannot fall between the two.
+        let task = current_task().unwrap();
+        let mut manager = task.sig_manager.lock();
+        let deliverable = !manager.get_sigmask();
+        if !armed {
+            manager.wake_sigs = deliverable;
             task.set_interruptable();
-            task.set_wake_up_sigs(!mask);
-            IntrBySignalFuture { task: task.clone(), mask }
-        });
-        if core::pin::Pin::new(signal).poll(cx).is_ready() {
+            armed = true;
+        }
+        if manager.check_pending_flag(deliverable) {
             return Poll::Ready(Err(SysError::EINTR));
         }
         Poll::Pending
     }).await;
-    if interrupted.is_some() {
-        task.set_running();
+    if armed {
+        current_task().unwrap().set_running();
     }
     let read_size = result?;
     if read_size != 0 {
@@ -99,9 +95,8 @@ pub fn sys_close(fd: usize) -> SysResult {
     log::debug!("[sys_close]: close on fd: {}", fd);
     let task = current_task().unwrap();
     let file = task.with_mut_fd_table(|table| {
-        let file = table.get_file(fd)?;
-        table.remove(fd)?;
-        Ok::<_, SysError>(file)
+        table.fd_table.get_mut(fd).and_then(Option::take)
+            .map(|info| info.file).ok_or(SysError::EBADF)
     })?;
     if Arc::strong_count(&file) == 1 {
         let event = if file.writable() { fanotify::CLOSE_WRITE } else { fanotify::CLOSE_NOWRITE };
@@ -261,7 +256,7 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> S
     )?;
     // log::warn!("path {:?}", path);
     // log::info!("task {} trying to open {}, oflags: {:?}, atflags: {:?}, dirfd {}", task.tid(), path, open_flags, at_flags, dirfd);
-    let dentry = at_helper(task.clone(), dirfd, pathname, at_flags)?;
+    let dentry = at_helper1(task.clone(), dirfd, &path, at_flags)?;
     let mut created = false;
     if open_flags.contains(OpenFlags::O_CREAT) {
         if open_flags.contains(OpenFlags::O_EXCL) && dentry.state() != DentryState::NEGATIVE {
@@ -269,10 +264,6 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> S
         }
         if dentry.state() == DentryState::NEGATIVE {
             let path_name = abs_path_to_name(&path).ok_or(SysError::ENOENT)?;
-            let dentry_name = abs_path_to_name(&dentry.path()).ok_or(SysError::ENOENT)?;
-            if path_name != dentry_name {
-                return Err(SysError::ENOENT);
-            }
             create_entry(&task, &dentry, &path_name, mode, InodeMode::FILE)?;
             created = true;
         }
@@ -293,9 +284,11 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> S
     }
     let file = dentry.open(open_flags).ok_or(SysError::ENOENT)?;
     file.set_flags(open_flags);
-    let fd = task.with_mut_fd_table(|table| table.alloc_fd())?;
-    let fd_info = FdInfo { file: file.clone(), flags: open_flags.into() };
-    task.with_mut_fd_table(|t|t.put_file(fd, fd_info))?;
+    let fd = task.with_mut_fd_table(|table| {
+        let fd = table.alloc_fd()?;
+        table.put_file(fd, FdInfo { file: file.clone(), flags: open_flags.into() })?;
+        Ok::<_, SysError>(fd)
+    })?;
     if !open_flags.contains(OpenFlags::O_PATH) {
         fanotify::emit(&file, fanotify::OPEN);
     }
@@ -622,7 +615,7 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     }
     let _topology = MOUNT_TOPOLOGY.lock();
     log::debug!("[sys_unlinkat]: task {} unlink {}", task.tid(), path);
-    let dentry = at_helper(task.clone(), dirfd, pathname, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+    let dentry = at_helper1(task.clone(), dirfd, &path, AtFlags::AT_SYMLINK_NOFOLLOW)?;
     if dentry.is_mount_root() {
         return Err(SysError::EBUSY);
     }
@@ -2406,12 +2399,15 @@ pub fn at_helper(task: Arc<TaskControlBlock>, dirfd: isize, pathname: *const u8,
 pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: AtFlags) -> Result<Arc<dyn Dentry>, SysError> {
     let dentry = if path != "" {
         if path.starts_with("/") {
-            let fpath = rel_path_to_abs(path, &"").ok_or(SysError::ENOENT)?;
-            // println!("fpath: {}", fpath);
-            global_find_dentry(&fpath)?
+            // walk already skips empty components and ".".
+            if path.split('/').any(|part| part == "..") {
+                global_find_dentry(&rel_path_to_abs(path, "").ok_or(SysError::ENOENT)?)?
+            } else {
+                global_find_dentry(path)?
+            }
         } else {
             // getting full path (absolute path)
-            let mut rel_path = path.to_string();
+            let mut rel_path = path;
             let mut parent_dentry = if dirfd as i32 == AtFlags::AT_FDCWD.bits() {
                 // look up in the current dentry
                 task.with_cwd(|d| d.clone())
@@ -2437,8 +2433,8 @@ pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: 
                         parent_dentry = p;
                     }
                 }
-                rel_path = rel_path.trim_start_matches("..").to_string();
-                rel_path = rel_path.trim_start_matches("/").to_string();
+                rel_path = rel_path.trim_start_matches("..");
+                rel_path = rel_path.trim_start_matches("/");
                 cnt += 1;
                 if cnt >= 40 {
                     warn!("should not have so many ../, may occur some error");

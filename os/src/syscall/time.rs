@@ -715,7 +715,7 @@ pub fn sys_timerfd_create(clockid: usize, flags: usize) -> SysResult {
          file_inner: FileInner {
                 dentry: dentry,
                 offset: AtomicUsize::new(0),
-                flags: SpinNoIrqLock::new({
+                flags: crate::fs::vfs::file::FileFlags::new({
                     let mut oflags = OpenFlags::empty();
                     if nonblock {
                         oflags.insert(OpenFlags::O_NONBLOCK);

@@ -14,6 +14,10 @@ struct Binding {
     _source_fs: Arc<dyn SuperBlock>,
 }
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
+// Publish membership changes under the registry lock. A move keeps it nonempty.
+static HAS_BINDINGS: AtomicBool = AtomicBool::new(false);
 static BINDINGS: SpinNoIrqLock<BTreeMap<usize, Binding>> = SpinNoIrqLock::new(BTreeMap::new());
 
 fn key(dentry: &dyn Dentry) -> usize {
@@ -21,10 +25,12 @@ fn key(dentry: &dyn Dentry) -> usize {
 }
 
 pub fn mounted_at(cover: &dyn Dentry) -> Option<Arc<dyn Dentry>> {
+    if !HAS_BINDINGS.load(Ordering::Acquire) { return None; }
     BINDINGS.lock().get(&key(cover)).map(|m| m.root.clone())
 }
 
 pub fn cover_of(root: &dyn Dentry) -> Option<Arc<dyn Dentry>> {
+    if !HAS_BINDINGS.load(Ordering::Acquire) { return None; }
     let mounts = BINDINGS.lock();
     mounts.values().find(|m| key(m.root.as_ref()) == key(root)).map(|m| m.cover.clone())
 }
@@ -49,7 +55,9 @@ pub fn attach(source: Arc<dyn Dentry>, cover: Arc<dyn Dentry>) -> SysResult {
         .and_then(Weak::upgrade).ok_or(SysError::EOPNOTSUPP)?;
     let backing = source.bind_backing().unwrap_or(source);
     let root = Alias::new(backing, &cover.name(), cover.parent());
-    BINDINGS.lock().insert(key(cover.as_ref()), Binding { cover, root, _source_fs: source_fs });
+    let mut mounts = BINDINGS.lock();
+    mounts.insert(key(cover.as_ref()), Binding { cover, root, _source_fs: source_fs });
+    HAS_BINDINGS.store(true, Ordering::Release);
     Ok(0)
 }
 
@@ -68,7 +76,9 @@ pub fn detach(root: &Arc<dyn Dentry>, cover: &dyn Dentry) -> SysResult {
     if Arc::strong_count(root) > 2 || root.mount_tree_busy() {
         return Err(SysError::EBUSY);
     }
-    BINDINGS.lock().remove(&key(cover));
+    let mut mounts = BINDINGS.lock();
+    mounts.remove(&key(cover));
+    HAS_BINDINGS.store(!mounts.is_empty(), Ordering::Release);
     Ok(0)
 }
 

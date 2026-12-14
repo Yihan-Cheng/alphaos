@@ -59,7 +59,7 @@ impl Ext4File {
             inner: UPSafeCell::new(FileInner { 
                 offset: AtomicUsize::new(0), 
                 dentry, 
-                flags: SpinNoIrqLock::new(OpenFlags::empty()), 
+                flags: crate::fs::vfs::file::FileFlags::new(OpenFlags::empty()),
             }),
         }
     }
@@ -81,8 +81,34 @@ impl Ext4File {
     }
 }
 
+use crate::fs::vfs::file::PollIo;
+
+impl PollIo for Ext4File {
+    fn poll_read(&self, _cx: &mut core::task::Context<'_>, buf: &mut [u8]) -> core::task::Poll<Result<usize, SysError>> {
+        let inode = self.dentry().unwrap().inode().unwrap();
+
+        let offset = self.pos();
+        let size = inode.cache_read_at(offset, buf).map_err(SysError::from_i32)?;
+        self.set_pos(offset + size);
+        core::task::Poll::Ready(Ok(size))
+    }
+
+    fn poll_write(&self, _cx: &mut core::task::Context<'_>, buf: &[u8]) -> core::task::Poll<Result<usize, SysError>> {
+        if self.flags().contains(OpenFlags::O_APPEND) {
+            self.set_pos(self.size());
+        }
+        let pos = self.pos();
+        let inode = self.dentry().unwrap().inode().unwrap();
+        let size = inode.cache_write_at(pos, buf).unwrap();
+        self.set_pos(pos + size);
+        core::task::Poll::Ready(Ok(size))
+    }
+}
+
 #[async_trait]
 impl File for Ext4File {
+    fn poll_io(&self) -> Option<&dyn PollIo> { Some(self) }
+
     fn uses_default_poll(&self) -> bool {
         true
     }
@@ -102,21 +128,10 @@ impl File for Ext4File {
     }
 
     async fn read(&self, buf: &mut [u8]) -> Result<usize, SysError> {
-        let inode = self.dentry().unwrap().inode().unwrap();
-
-        let size = inode.cache_read_at(self.pos(), buf).unwrap();
-        self.seek(SeekFrom::Current(size as i64)).expect("seek failed");
-        Ok(size)
+        core::future::poll_fn(|cx| self.poll_read(cx, buf)).await
     }
     async fn write(&self, buf: &[u8]) -> Result<usize, SysError> {
-        if self.flags().contains(OpenFlags::O_APPEND) {
-            self.set_pos(self.size());
-        }
-        let pos = self.pos();
-        let inode = self.dentry().unwrap().inode().unwrap();
-        let size = inode.cache_write_at(pos, buf).unwrap();
-        self.set_pos(pos + size);
-        Ok(size)
+        core::future::poll_fn(|cx| self.poll_write(cx, buf)).await
     }
 
     async fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, SysError> {

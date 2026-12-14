@@ -169,11 +169,17 @@ async fn wait_child(
 
     let result = poll_fn(|cx| {
         // Register before scanning. An event published during the scan queues a repoll.
-        task.child_waiters.lock().insert(task.tid(), cx.waker().clone());
+        if !options.contains(WaitOptions::WNOHANG) {
+            task.child_waiters.lock().insert(task.tid(), cx.waker().clone());
+        }
         let mut children = task.children();
         let mut matched = false;
 
-        for child in children.values().filter(|child| selector.matches(child)) {
+        let candidates = match selector {
+            ChildSelector::Pid(pid) => children.range(pid..=pid),
+            _ => children.range(..),
+        };
+        for (_, child) in candidates.filter(|(_, child)| selector.matches(child)) {
             matched = true;
             let mut group = child.thread_group.lock();
             if child.is_zombie() && group.get_alive() == 0 {
@@ -223,7 +229,9 @@ async fn wait_child(
             Poll::Pending
         }
     }).await;
-    task.child_waiters.lock().remove(&task.tid());
+    if !options.contains(WaitOptions::WNOHANG) {
+        task.child_waiters.lock().remove(&task.tid());
+    }
     task.set_running();
     result
 }
@@ -675,8 +683,11 @@ fn read_exec_vector(task: &TaskControlBlock, vector: usize, bytes_left: &mut usi
     const MAX_ARG_STRLEN: usize = 32 * PAGE_SIZE;
     let mut cursor = UserPtrRaw::new(vector as *const UserPtrRaw<u8>);
     let mut strings = Vec::new();
+    if cursor.is_null() {
+        return Ok(strings);
+    }
+    let mut vm = task.get_vm_space().lock();
     while !cursor.is_null() {
-        let mut vm = task.get_vm_space().lock();
         let value = *cursor.ensure_read(&mut vm).ok_or(SysError::EFAULT)?.to_ref();
         if value.is_null() {
             break;
@@ -709,8 +720,8 @@ pub fn sys_brk(addr: VirtAddr) -> SysResult {
 
 /// syscall: get_ppid
 pub fn sys_getppid() -> SysResult {
-    let task = current_task().unwrap().clone();
-    if let Some(parent) = task.parent().and_then(|p| p.upgrade()) {
+    let task = current_task().unwrap();
+    if let Some(parent) = task.parent_task() {
         return Ok(parent.pid() as isize);
     } else {
         return Ok(INITPROC.pid() as isize);
@@ -764,7 +775,7 @@ pub fn sys_exit_group(exit_code: i32) -> SysResult {
 /// These functions are always successful and never modify errno.
 /// todo
 pub fn sys_getuid() -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     Ok(task.ruid() as isize)
 }
 
@@ -772,12 +783,12 @@ pub fn sys_getuid() -> SysResult {
 /// returns the effective user ID of the calling process.
 /// todo
 pub fn sys_geteuid() -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     Ok(task.euid() as isize)
 }
 
 pub fn sys_getgid() -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     Ok(task.rgid() as isize)
 }
 
@@ -785,7 +796,7 @@ pub fn sys_getgid() -> SysResult {
 /// getegid() returns the effective group ID of the calling process.
 /// todo
 pub fn sys_getegid() -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     Ok(task.egid() as isize)
 }
 

@@ -220,7 +220,7 @@ pub enum SyscallId {
     SYSCALL_MLOCKALL = 230,
     SYSCALL_MUNLOCKALL = 231,
     SYSCALL_MINCORE = 232,
-    SYSCALL_MADSIVE = 233,
+    SYSCALL_MADVISE = 233,
     SYSCALL_GET_MEMPOLICY = 236,
     SYSCALL_PERF_EVENT_OPEN = 241,
     SYSCALL_ACCEPT4 = 242,
@@ -305,18 +305,50 @@ use crate::{fs::RenameFlags, mm::{UserPtr, UserPtrRaw}, signal::{SigAction, SigS
 /// The result of a syscall, either Ok(return value) or Err(error code)
 pub type SysResult = Result<isize, SysError>;
 
-/// handle syscall exception with `syscall_id` and other arguments
-pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
+/// These calls use no user pointers or arguments. The trap handler can
+/// finish them before enabling supervisor access to userspace.
+#[inline]
+pub fn identity_call(id: SyscallId) -> Option<SysResult> {
     use SyscallId::*;
-    let num =  syscall_id as i32;
-    let Some(syscall_id) = SyscallId::from_repr(syscall_id) else {
-            log::warn!("Syscall number not included: {syscall_id}");
-            return -SysError::ENOSYS.code();
+    Some(match id {
+        SYSCALL_GETPID => sys_getpid(),
+        SYSCALL_GETPPID => sys_getppid(),
+        SYSCALL_GETUID => sys_getuid(),
+        SYSCALL_GETEUID => sys_geteuid(),
+        SYSCALL_GETGID => sys_getgid(),
+        SYSCALL_GETEGID => sys_getegid(),
+        SYSCALL_GETTID => sys_gettid(),
+        _ => return None,
+    })
+}
+
+/// Dispatch calls that need arguments or may suspend.
+pub async fn syscall(syscall_id: SyscallId, args: [usize; 6]) -> isize {
+    use SyscallId::*;
+    // Keep the most frequent operations out of the larger dispatch future.
+    let result = match syscall_id {
+        SYSCALL_CLOSE => sys_close(args[0]),
+        SYSCALL_FSTAT => sys_fstat(args[0], args[1]),
+        SYSCALL_CLOCK_GETTIME => sys_clock_gettime(args[0], args[1]),
+        SYSCALL_GETTIMEOFDAY => sys_gettimeofday(args[0]),
+        SYSCALL_GETPID | SYSCALL_GETPPID | SYSCALL_GETUID | SYSCALL_GETEUID
+        | SYSCALL_GETGID | SYSCALL_GETEGID | SYSCALL_GETTID => unreachable!(),
+        SYSCALL_BRK => sys_brk(VirtAddr::from(args[0])),
+        SYSCALL_READ | SYSCALL_WRITE => unreachable!(),
+        SYSCALL_RT_SIGACTION => sys_rt_sigaction(args[0] as i32, args[1], args[2], args[3]),
+        SYSCALL_RT_SIGPROCMASK => sys_rt_sigprocmask(args[0] as i32, args[1] as *const SigSet, args[2] as *mut SigSet, args[3]),
+        SYSCALL_RT_SIGRETURN => sys_rt_sigreturn(),
+        SYSCALL_FSTATAT => sys_fstatat(args[0] as isize, args[1] as *const u8, args[2], args[3] as i32),
+        SYSCALL_OPENAT => sys_openat(args[0] as isize , args[1] as *const u8, args[2] as i32, args[3] as u32),
+        SYSCALL_PSELECT6 => sys_pselect6(args[0] as i32, args[1], args[2], args[3], args[4], args[5]).await,
+        other => dispatch_remaining(other, args).await,
     };
+    result.unwrap_or_else(|err| -err.code())
+}
 
-    // log::warn!("task: {}, id: {},  syscall: {:?}, args: {:x?}", current_task().unwrap().tid() , num, syscall_id, args);
-
-    let result = match syscall_id { 
+async fn dispatch_remaining(syscall_id: SyscallId, args: [usize; 6]) -> SysResult {
+    use SyscallId::*;
+    match syscall_id {
         SYSCALL_SETXATTR | SYSCALL_LSETXATTR | SYSCALL_FSETXATTR |
         SYSCALL_GETXATTR | SYSCALL_LGETXATTR | SYSCALL_FGETXATTR |
         SYSCALL_LISTXATTR | SYSCALL_LLISTXATTR | SYSCALL_FLISTXATTR |
@@ -338,7 +370,6 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_IOPRIO_GET => sys_temp(syscall_id),
         SYSCALL_MKNODAT => sys_mknodat(args[0] as isize, args[1] as *const u8, args[2] as u32),
         SYSCALL_FLOCK => sys_temp(syscall_id),
-        SYSCALL_OPENAT => sys_openat(args[0] as isize , args[1] as *const u8, args[2] as i32, args[3] as u32),
         SYSCALL_MKDIR => sys_mkdirat(args[0] as isize, args[1] as *const u8, args[2] as usize),
         SYSCALL_UNLINKAT => sys_unlinkat(args[0] as isize, args[1] as *const u8, args[2] as i32),
         SYSCALL_SYMLINKAT => sys_symlinkat(args[0] as *const u8, args[1] as isize, args[2] as *const u8),
@@ -358,12 +389,9 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_FCHMODAT => sys_fchmodat(args[0] as isize, args[1] as *const u8, args[2] as u32, args[3] as i32),
         SYSCALL_FCHOWNAT => sys_fchownat(args[0] as isize, args[1] as *const u8, args[2] as i32, args[3] as i32, args[4] as i32),
         SYSCALL_FCHOWN => sys_fchown(args[0] as isize, args[1] as i32, args[2] as i32),
-        SYSCALL_CLOSE => sys_close(args[0]),
         SYSCALL_PIPE => sys_pipe2(args[0] as *mut i32, args[1] as u32),
         SYSCALL_GETDENTS => sys_getdents64(args[0], args[1], args[2]),
         SYSCALL_LSEEK => sys_lseek(args[0], args[1] as isize, args[2]),
-        SYSCALL_READ => sys_read(args[0], args[1] , args[2]).await,
-        SYSCALL_WRITE => sys_write(args[0], args[1] , args[2]).await,
         SYSCALL_READV => sys_readv(args[0], args[1], args[2]).await,
         SYSCALL_WRITEV => sys_writev(args[0], args[1], args[2]).await,
         SYSCALL_PREAD => sys_pread(args[0], args[1], args[2], args[3]).await,
@@ -373,13 +401,10 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_SENDFILE => sys_sendfile(args[0], args[1], args[2], args[3]).await,
         SYSCALL_PPOLL => sys_ppoll(args[0], args[1], args[2], args[3], args[4]).await,
         SYSCALL_SIGNALFD => sys_allocfd(syscall_id),
-        SYSCALL_PSELECT6 => sys_pselect6(args[0] as i32, args[1], args[2], args[3], args[4], args[5]).await,
         SYSCALL_VMSPLICE => sys_vmsplice(args[0], args[1], args[2], args[3] as u32).await,
         SYSCALL_SPLICE => sys_splice(args[0], args[1], args[2], args[3], args[4], args[5] as i32).await,
         SYSCALL_TEE => sys_temp(syscall_id),
         SYSCALL_READLINKAT => sys_readlinkat(args[0] as isize, args[1] as *const u8, args[2], args[3]),
-        SYSCALL_FSTATAT => sys_fstatat(args[0] as isize, args[1] as *const u8, args[2], args[3] as i32),
-        SYSCALL_FSTAT => sys_fstat(args[0], args[1]),
         SYSCALL_UTIMENSAT => sys_utimensat(args[0] as isize, args[1] as *const u8, args[2], args[3] as i32),
         SYSCALL_CAPGET => sys_temp(syscall_id),
         SYSCALL_CAPSET => sys_temp(syscall_id),
@@ -400,7 +425,6 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_GETITIMER => sys_getitimer(args[0], args[1]),
         SYSCALL_SETITIMER => sys_setitimer(args[0],args[1],args[2]),
         SYSCALL_CLOCK_SETTIME => sys_clock_settime(args[0], args[1]),
-        SYSCALL_CLOCK_GETTIME => sys_clock_gettime(args[0], args[1]),
         SYSCALL_CLOCK_GETRES => sys_clock_getres(args[0], args[1]),
         SYSCALL_CLOCK_NANOSLEEP => sys_clock_nanosleep(args[0], args[1], args[2], args[3]).await,
         SYSCALL_SYSLOG => sys_syslog(args[0], args[1], args[2]),
@@ -418,10 +442,7 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_TGKILL => sys_tgkill( args[0] as isize, args[1] as isize, args[2] as i32),
         SYSCALL_SIGALTSTACK => sys_signalstack(args[0], args[1]),
         SYSCALL_RT_SIGSUSPEND => sys_rt_sigsuspend(args[0], args[1]).await,
-        SYSCALL_RT_SIGACTION => sys_rt_sigaction(args[0] as i32, args[1], args[2], args[3]),
-        SYSCALL_RT_SIGPROCMASK => sys_rt_sigprocmask(args[0] as i32, args[1] as *const SigSet, args[2] as *mut SigSet, args[3]),
         SYSCALL_RT_SIGPENDING => sys_rt_sigpending(args[0] as *mut SigSet, args[1]),
-        SYSCALL_RT_SIGRETURN => sys_rt_sigreturn(),
         SYSCALL_SETPRIORITY => sys_set_priority(args[0], args[1] as usize, args[2] as i32),
         SYSCALL_GETPRIORITY => sys_get_priority(args[0], args[1] as usize),
         SYSCALL_RT_SIGTIMEDWAIT => sys_rt_sigtimedwait(args[0], args[1], args[2], args[3]).await,
@@ -435,15 +456,7 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_UMASK => sys_umask(args[0] as i32),
         SYSCALL_PRCTL => sys_temp(syscall_id),
         SYSCALL_GETCPU => sys_getcpu(args[0], args[1]),
-        SYSCALL_GETTIMEOFDAY => sys_gettimeofday(args[0]),
         SYSCALL_SETTIMEOFDAY => sys_temp(syscall_id),
-        SYSCALL_GETPID => sys_getpid(),
-        SYSCALL_GETPPID => sys_getppid(),
-        SYSCALL_GETUID => sys_getuid(),
-        SYSCALL_GETEUID => sys_geteuid(),
-        SYSCALL_GETGID => sys_getgid(),
-        SYSCALL_GETEGID => sys_getegid(),
-        SYSCALL_GETTID => sys_gettid(),
         SYSCALL_SETSID => sys_setsid(),
         SYSCALL_GETGROUPS => sys_temp(syscall_id),
         SYSCALL_SETGROUPS => sys_temp(syscall_id),
@@ -473,7 +486,6 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_PRLIMIT64 => sys_prlimit64(args[0], args[1] as i32, args[2], args[3]),
         SYSCALL_GETRUSAGE => sys_getrusage(args[0] as i32, args[1]),
         SYSCALL_EXEC => sys_execve(args[0] , args[1], args[2]).await,
-        SYSCALL_BRK => sys_brk(VirtAddr::from(args[0])),
         SYSCALL_MUNMAP => sys_munmap(VirtAddr::from(args[0]), args[1]),
         SYSCALL_MMAP => {
             let res = sys_mmap(VirtAddr::from(args[0]), args[1], args[2] as i32, args[3] as i32, args[4], args[5]);
@@ -527,7 +539,7 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_MLOCKALL => sys_temp(syscall_id),
         SYSCALL_MUNLOCKALL => sys_temp(syscall_id),
         SYSCALL_MINCORE => sys_temp(syscall_id),
-        SYSCALL_MADSIVE =>  sys_temp(syscall_id),
+        SYSCALL_MADVISE => mm::sys_madvise(VirtAddr(args[0]), args[1], args[2] as i32),
         SYSCALL_GET_MEMPOLICY => sys_temp(syscall_id),
         SYSCALL_PERF_EVENT_OPEN => sys_allocfd(syscall_id),
         SYSCALL_ACCEPT4 => sys_accept(args[0], args[1], args[2]).await,
@@ -537,7 +549,7 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_TIMERFD_CREATE => sys_timerfd_create(args[0], args[1]),
         SYSCALL_TIMERFD_SETTIME => sys_timerfd_settime(args[0], args[1], args[2], args[3]),
         SYSCALL_TIMERFD_GETTIME => sys_timerfd_gettime(args[0], args[1]),
-        SYSCALL_MSYNC => sys_temp(syscall_id),
+        SYSCALL_MSYNC => mm::sys_msync(VirtAddr(args[0]), args[1], args[2] as i32),
         SYSCALL_MLOCK => sys_temp(syscall_id),
         SYSCALL_MEMBARRIER => sys_temp(syscall_id),
         SYSCALL_MLOCK2 => sys_temp(syscall_id),
@@ -561,21 +573,7 @@ pub async fn syscall(syscall_id: usize, args: [usize; 6]) -> isize {
         SYSCALL_FSPICK => sys_allocfd(syscall_id),
         SYSCALL_MEMFD_CREATE => sys_memfd_create(args[0] as *const u8, args[1] as u32),
         SYSCALL_OPEN_TREE => sys_allocfd(syscall_id),
-        /* 
-        _ => { 
-            log::warn!("Unsupported syscall_id: {:?}", syscall_id);
-            Err(SysError::ENOSYS)
-        }
-        */
-    };
-    match result {
-        Ok(ret ) => {
-            ret
-        }
-        Err(err) => {
-            // log::info!("syscall {:?} failed with error {:?}", syscall_id, err);
-            -err.code() 
-        }
+        SYSCALL_CLOSE | SYSCALL_FSTAT | SYSCALL_CLOCK_GETTIME | SYSCALL_GETTIMEOFDAY | SYSCALL_GETPID | SYSCALL_GETPPID | SYSCALL_GETUID | SYSCALL_GETEUID | SYSCALL_GETGID | SYSCALL_GETEGID | SYSCALL_GETTID | SYSCALL_READ | SYSCALL_WRITE | SYSCALL_RT_SIGACTION | SYSCALL_RT_SIGPROCMASK | SYSCALL_RT_SIGRETURN | SYSCALL_FSTATAT | SYSCALL_OPENAT | SYSCALL_PSELECT6 | SYSCALL_BRK => unreachable!(),
     }
 }
 

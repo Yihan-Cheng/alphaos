@@ -58,6 +58,8 @@ const IGNORE_FLAGS: u32 = IGNORED_MASK | IGNORE;
 const MAX_EVENTS: usize = 16384;
 const MAX_MARKS: usize = 8192;
 
+// Updated while holding GROUPS. A stale true only costs a lock acquisition.
+static HAS_GROUPS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static GROUPS: SpinNoIrqLock<Vec<Weak<Group>>> = SpinNoIrqLock::new(Vec::new());
 
 enum Subject {
@@ -513,7 +515,7 @@ pub fn sys_fanotify_init(flags: u32, event_flags: u32) -> SysResult {
         inner: FileInner {
             dentry: TmpDentry::new("", None),
             offset: AtomicUsize::new(0),
-            flags: SpinNoIrqLock::new(open_flags),
+            flags: crate::fs::vfs::file::FileFlags::new(open_flags),
         },
         event_flags,
         flags,
@@ -523,6 +525,7 @@ pub fn sys_fanotify_init(flags: u32, event_flags: u32) -> SysResult {
     let mut groups = GROUPS.lock();
     groups.retain(|group| group.strong_count() != 0);
     groups.push(Arc::downgrade(&group));
+    HAS_GROUPS.store(true, core::sync::atomic::Ordering::Release);
     Ok(fd as isize)
 }
 
@@ -588,10 +591,9 @@ pub fn sys_fanotify_mark(fd: usize, flags: u32, mask: u64, dirfd: isize, path: *
 }
 
 pub fn emit(file: &Arc<dyn File>, event: u64) {
-    if file.downcast_ref::<EventFile>().is_some() {
-        return;
-    }
-    if GROUPS.lock().is_empty() {
+    if !HAS_GROUPS.load(core::sync::atomic::Ordering::Acquire)
+        || file.downcast_ref::<EventFile>().is_some()
+    {
         return;
     }
     let Some(dentry) = file.dentry() else { return; };
@@ -603,6 +605,7 @@ pub fn entry(dentry: &Arc<dyn Dentry>, inode: &Arc<dyn Inode>, mask: u64) {
     let mut groups = GROUPS.lock();
     groups.retain(|group| group.strong_count() != 0);
     if groups.is_empty() {
+        HAS_GROUPS.store(false, core::sync::atomic::Ordering::Release);
         return;
     }
     let Some(task) = current_task() else { return; };
@@ -623,6 +626,7 @@ pub fn moved(
     let mut groups = GROUPS.lock();
     groups.retain(|group| group.strong_count() != 0);
     if groups.is_empty() {
+        HAS_GROUPS.store(false, core::sync::atomic::Ordering::Release);
         return;
     }
     let Some(task) = current_task() else { return; };

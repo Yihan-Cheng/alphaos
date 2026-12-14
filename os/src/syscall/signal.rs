@@ -138,8 +138,7 @@ pub fn sys_rt_sigaction(
         return Err(SysError::EINVAL);
     }
 
-    let task = current_task().unwrap().clone();
-    let _sum_guard = SumGuard::new();
+    let task = current_task().unwrap();
 
     // Parse incoming action first so we also know whether caller uses SA_RESTORER ABI
     let parsed_new_action = if action != 0 {
@@ -456,6 +455,7 @@ pub async fn sys_rt_sigsuspend(mask_ptr: usize, sigsetsize: usize) -> SysResult 
         let deliverable = (!mask & !sig_manager.ignored_sets()) | SigSet::SIGKILL | SigSet::SIGSTOP;
         if sig_manager.check_pending_flag(deliverable) {
             sig_manager.saved_sigmask = Some(oldmask);
+            task.signal_work.store(true, core::sync::atomic::Ordering::Release);
             true
         } else {
             sig_manager.wake_sigs = deliverable;
@@ -471,6 +471,7 @@ pub async fn sys_rt_sigsuspend(mask_ptr: usize, sigsetsize: usize) -> SysResult 
     task.set_running();
     task.with_mut_sig_manager(|sig_manager| {
         sig_manager.saved_sigmask = Some(oldmask);
+        task.signal_work.store(true, core::sync::atomic::Ordering::Release);
     });
     Err(SysError::EINTR)
 }

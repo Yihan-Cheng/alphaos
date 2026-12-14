@@ -64,16 +64,13 @@ pub fn set_next_trigger() {
     let now = get_current_time();
     let freq = Timer::get_timer_freq();
     let max_delta = freq / TICKS_PER_SEC;
-    let min_delta = (freq / 4000).max(2_000);
+    let min_delta = (freq / 12_500).max(1);
     let delta = if let Some(next_expire) = timer::TIMER_MANAGER.next_expire() {
-        let now_dur = get_current_time_duration();
-        if next_expire > now_dur {
-            let remain_ns = (next_expire - now_dur).as_nanos();
-            let remain_ticks = ((remain_ns * freq as u128) / NSEC_PER_SEC as u128) as usize;
-            remain_ticks.clamp(min_delta, max_delta)
-        } else {
-            min_delta
-        }
+        // Derive the absolute counter value from the deadline, rounding up.
+        // A second clock read here would introduce unnecessary early IRQs.
+        let deadline = (next_expire.as_secs() as usize).saturating_mul(freq)
+            .saturating_add((next_expire.subsec_nanos() as usize * freq).div_ceil(NSEC_PER_SEC));
+        deadline.saturating_sub(now).clamp(min_delta, max_delta)
     } else {
         max_delta
     };

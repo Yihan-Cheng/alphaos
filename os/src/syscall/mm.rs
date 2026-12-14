@@ -128,11 +128,15 @@ pub fn sys_mmap(
     let flags = MmapFlags::from_bits_truncate(flags);
     let prot = MmapProt::from_bits_truncate(prot);
     let perm = MapPerm::from(prot);
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     // info!("[sys_mmap] addr: {:#x} length: {}, prot: {:?}, flags: {:?}, fd: {}, offset: {}", addr.0, length, prot, flags, fd, offset);
-    if !flags.contains(MmapFlags::MAP_ANONYMOUS) {
-        task.with_fd_table(|t| t.get_file(fd))?;
-    }
+    // Pin one file description through validation and installation, even if
+    // another thread closes and reuses this fd during MAP_FIXED replacement.
+    let backing = if flags.contains(MmapFlags::MAP_ANONYMOUS) {
+        None
+    } else {
+        Some(task.with_fd_table(|t| t.get_file(fd))?)
+    };
 
     if length == 0 {
         return Err(SysError::EINVAL);
@@ -145,10 +149,6 @@ pub fn sys_mmap(
     let end_addr = addr.0.checked_add(length).ok_or(SysError::ENOMEM)?;
     if end_addr > Constant::USER_ADDR_SPACE.end {
         return Err(SysError::ENOMEM);
-    }
-
-    if !flags.contains(MmapFlags::MAP_ANONYMOUS) {
-        task.with_fd_table(|t| t.get_file(fd))?;
     }
 
     if flags.contains(MmapFlags::MAP_FIXED) {
@@ -172,7 +172,7 @@ pub fn sys_mmap(
                 })?;
                 Ok(start_va.0 as _)
             } else {
-                let file = task.with_fd_table(|t| t.get_file(fd))?;
+                let file = backing.ok_or(SysError::EBADF)?;
                 if perm.contains(MapPerm::W) {
                     if !file.writable() {
                         return Err(SysError::EACCES);
@@ -192,7 +192,7 @@ pub fn sys_mmap(
                 // log::info!("[sys_mmap] private anonymous: {:?}", start_va);
                 Ok(start_va.0 as _)
             } else {
-                let file = task.with_fd_table(|t| t.get_file(fd))?;
+                let file = backing.ok_or(SysError::EBADF)?;
                 // TODO: private copy on write
                 let start_va = task.with_mut_vm_space(|m| {
                     m.alloc_mmap_area(addr, length, perm, flags, file, offset)
@@ -204,9 +204,53 @@ pub fn sys_mmap(
     }
 }
 
+/// File mappings alias the page cache, so there is no independent copy
+/// to invalidate. MS_SYNC must additionally wait for backing-store writes.
+pub fn sys_msync(addr: VirtAddr, len: usize, flags: i32) -> SysResult {
+    const ASYNC: i32 = 1;
+    const INVALIDATE: i32 = 2;
+    const SYNC: i32 = 4;
+    if addr.page_offset() != 0 || flags & !(ASYNC | INVALIDATE | SYNC) != 0
+        || flags & (ASYNC | SYNC) == (ASYNC | SYNC)
+    {
+        return Err(SysError::EINVAL);
+    }
+    let end = addr.0.checked_add(len).ok_or(SysError::ENOMEM)?;
+    if end > Constant::USER_ADDR_SPACE.end {
+        return Err(SysError::ENOMEM);
+    }
+    let targets = current_task().unwrap().with_mut_vm_space(|vm| {
+        vm.sync_targets(addr.floor()..VirtAddr(end).ceil(), flags & SYNC != 0)
+    })?;
+    for inode in targets {
+        inode.sync()?;
+    }
+    Ok(0)
+}
+
+/// Non-destructive access-pattern hints are advisory. DONTNEED must
+/// actually discard private pages, including COW copies after fork.
+pub fn sys_madvise(addr: VirtAddr, len: usize, advice: i32) -> SysResult {
+    const MADV_DONTNEED: i32 = 4;
+    if addr.page_offset() != 0 || !matches!(advice, 0..=4 | 8 | 14 | 15) {
+        return Err(SysError::EINVAL);
+    }
+    let end = addr.0.checked_add(len).ok_or(SysError::EINVAL)?;
+    if end > Constant::USER_ADDR_SPACE.end {
+        return Err(SysError::ENOMEM);
+    }
+    if len == 0 {
+        return Ok(0);
+    }
+    current_task().unwrap().with_mut_vm_space(|vm| {
+        vm.advise_range(addr.floor()..VirtAddr(end).ceil(), advice == MADV_DONTNEED)
+    })?;
+    Ok(0)
+}
+
 /// syscall munmap
 pub fn sys_munmap(addr: VirtAddr, mut length: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     if addr.page_offset() != 0 || length == 0 {
         return Err(SysError::EINVAL);
     }

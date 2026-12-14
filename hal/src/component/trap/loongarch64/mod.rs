@@ -165,8 +165,9 @@ impl TrapContextHal for TrapContext {
     }
 
     fn mark_fx_save(&mut self) {
-        self.user_fx.need_save |= register::euen::read().fpe() as u8;
-        self.user_fx.signal_dirty |= register::euen::read().fpe() as u8;
+        let enabled = register::euen::read().fpe() as u8;
+        self.user_fx.need_save |= enabled;
+        self.user_fx.signal_dirty |= enabled;
     }
 
     fn fx_yield_task(&mut self) {
@@ -318,6 +319,8 @@ impl KernelContext {
 }
 
 pub fn init() {
+    // Both normal vectors use VS=0. The user-copy probe saves and restores VS.
+    register::ecfg::set_vs(0);
     set_kernel_trap_entry();
 }
 
@@ -327,7 +330,6 @@ pub fn set_kernel_trap_entry() {
         fn __trap_from_kernel();
     }
     register::eentry::set_eentry(__trap_from_kernel as usize);
-    register::ecfg::set_vs(0);
 }
 
 pub fn set_user_trap_entry() {
@@ -335,7 +337,6 @@ pub fn set_user_trap_entry() {
         fn __trap_from_user();
     }
     register::eentry::set_eentry(__trap_from_user as usize);
-    register::ecfg::set_vs(0);
 }
 
 fn set_user_rw_trap_entry() {
@@ -487,7 +488,9 @@ fn handle_page_modify_fault(badv: usize) -> TrapType {
 
 fn get_trap_type() -> TrapType {
     let estat = register::estat::read();
-    let badv = register::badv::read().raw();
+    if estat.ecode() == 0xb {
+        return TrapType::Syscall;
+    }
     match estat.cause() {
         // LSX/LASX state is not enabled or saved by the kernel.
         Trap::Unknown if matches!(estat.ecode(), 0x10 | 0x11) => {
@@ -495,9 +498,9 @@ fn get_trap_type() -> TrapType {
         }
         Trap::Exception(Exception::Breakpoint) => TrapType::Breakpoint,
         Trap::Exception(Exception::Syscall) => TrapType::Syscall,
-        Trap::Exception(Exception::LoadPageFault) => TrapType::LoadPageFault(badv),
-        Trap::Exception(Exception::StorePageFault) => TrapType::StorePageFault(badv),
-        Trap::Exception(Exception::FetchPageFault) => TrapType::InstructionPageFault(badv),
+        Trap::Exception(Exception::LoadPageFault) => TrapType::LoadPageFault(register::badv::read().raw()),
+        Trap::Exception(Exception::StorePageFault) => TrapType::StorePageFault(register::badv::read().raw()),
+        Trap::Exception(Exception::FetchPageFault) => TrapType::InstructionPageFault(register::badv::read().raw()),
         Trap::Interrupt(Interrupt::Timer) => TrapType::Timer,
         Trap::Interrupt(Interrupt::HWI0) |
         Trap::Interrupt(Interrupt::HWI1) |
@@ -508,7 +511,7 @@ fn get_trap_type() -> TrapType {
         Trap::Interrupt(Interrupt::HWI6) |
         Trap::Interrupt(Interrupt::HWI7) => TrapType::ExternalInterrupt,
         Trap::Exception(Exception::PageModifyFault) => {
-            handle_page_modify_fault(badv)
+            handle_page_modify_fault(register::badv::read().raw())
         },
         Trap::Exception(Exception::FloatingPointUnavailable) => {
             let cpuid = register::cpuid::read().core_id();
@@ -519,7 +522,7 @@ fn get_trap_type() -> TrapType {
             log::error!( 
                 "TrapType::Other cause: {:?} badv: {:#x} badi: {:#x} era: {:#x}", 
                 estat.cause(), 
-                badv, 
+                register::badv::read().raw(),
                 register::badi::read().inst(),
                 register::era::read().raw()
             );

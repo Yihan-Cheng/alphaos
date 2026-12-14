@@ -48,7 +48,7 @@ hal::define_user_trap_handler!(user_trap_handler);
 /// return true if it is syscall and has been interrupted
 pub async fn user_trap_handler() -> bool {
     set_kernel_trap_entry();
-    let (trap_type, epc) = TrapType::get_debug();
+    let trap_type = TrapType::get();
     unsafe { Instruction::enable_interrupt() };
     match trap_type {
         TrapType::Breakpoint => {
@@ -62,27 +62,35 @@ pub async fn user_trap_handler() -> bool {
             task.recv_sigs(SigInfo { si_signo: SIGTRAP, si_code: SigInfo::KERNEL, si_pid: None });
         }
         TrapType::Syscall => {
-            let _sum = SumGuard::new();
             let cx = current_task().unwrap().get_trap_cx();
             let syscall_id = cx.syscall_id();
             *cx.sepc() += 4;
-            // get system call return value
-            let result = syscall(
-                cx.syscall_id(), 
-                [
-                    cx.syscall_arg_nth(0), 
-                    cx.syscall_arg_nth(1), 
-                    cx.syscall_arg_nth(2), 
-                    cx.syscall_arg_nth(3), 
-                    cx.syscall_arg_nth(4), 
-                    cx.syscall_arg_nth(5)
-                ]
-            ).await;
-            // // cx is changed during sys_exec, so we have to call it again
-            // cx.save_to(0, cx.ret_nth(0));
-            // report that the syscall is interrupt
-            cx.set_ret_nth(0, result as usize);
-            // warn!("syscall {} ret {}", cx.syscall_id(), cx.ret_nth(0));
+            let Some(id) = crate::syscall::SyscallId::from_repr(syscall_id) else {
+                log::warn!("Syscall number not included: {syscall_id}");
+                cx.set_ret_nth(0, (-SysError::ENOSYS.code()) as usize);
+                return false;
+            };
+            if let Some(result) = crate::syscall::identity_call(id) {
+                cx.set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
+                return false;
+            }
+            let _sum = SumGuard::new();
+            // Keep stream I/O out of the large general dispatch future.
+            // Both paths still use the same EINTR and signal handling below.
+            use crate::syscall::{SyscallId::*, sys_read, sys_write};
+            let result = match id {
+                SYSCALL_READ | SYSCALL_WRITE => {
+                    let [fd, buf, len] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
+                    let ret = if id == SYSCALL_READ {
+                        sys_read(fd, buf, len).await
+                    } else {
+                        sys_write(fd, buf, len).await
+                    };
+                    ret.unwrap_or_else(|err| -err.code())
+                }
+                _ => syscall(id, core::array::from_fn(|i| cx.syscall_arg_nth(i))).await,
+            };
+            current_task().unwrap().get_trap_cx().set_ret_nth(0, result as usize);
 
             // Sleep and SysV send/receive return EINTR even with SA_RESTART.
             if result == -(SysError::EINTR as isize)
@@ -115,7 +123,8 @@ pub async fn user_trap_handler() -> bool {
             match res {
                 Ok(()) => {}
                 Err(()) => {
-                    log::warn!(
+                    let epc = *task.get_trap_cx().sepc();
+                    log::debug!(
                         "[user_trap_handler] task pid {}, tid {}, cannot handle page fault, addr {stval:#x} access_type: {access_type:?} epc: {epc:#x}",
                         task.pid(), task.tid()
                     );
@@ -137,7 +146,9 @@ pub async fn user_trap_handler() -> bool {
             set_next_trigger();
             // FIFO threads run until they block, yield, or a higher-priority thread preempts them.
             // The latter is checked at the common userspace return point.
-            if !current_task().unwrap().is_fifo() {
+            // Only yield on timer tick when another runnable task is actually waiting.
+            // Avoids redundant context switch + TLB flush during single-task CPU workloads.
+            if !current_task().unwrap().is_fifo() && crate::executor::has_runnable_task() {
                 yield_now().await;
             }
         }

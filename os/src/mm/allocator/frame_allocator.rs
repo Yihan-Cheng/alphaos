@@ -63,7 +63,13 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
         if align_log2 > self.align_log2 {
             log::warn!("BitMapFrameAllocator cannot support align to {:#x}", 1 << align_log2);
         }
-        let mut start = match self.inner.alloc_contiguous(None, size, align_log2) {
+        // Use the bitmap summary tree directly for ordinary page faults.
+        let allocation = if size == 1 && align_log2 == 0 {
+            self.inner.alloc()
+        } else {
+            self.inner.alloc_contiguous(None, size, align_log2)
+        };
+        let mut start = match allocation {
             Some(v) => v,
             None => {
                 log::warn!("cannot alloc size: {size}, align_log2: {align_log2}, last: {}", self.last);
@@ -77,12 +83,16 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
     }
     
     fn dealloc_contiguous(&mut self, range_ppn: Range<PhysPageNum>) {
-        let size = range_ppn.clone().count();
+        let size = range_ppn.end.0 - range_ppn.start.0;
         if size == 0 {
             return;
         }
         let start = range_ppn.start.0 - self.range.start.0;
-        assert!(self.inner.dealloc_contiguous(start, size));
+        if size == 1 {
+            assert!(self.inner.dealloc(start));
+        } else {
+            assert!(self.inner.dealloc_contiguous(start, size));
+        }
         self.last += size;
     }
     

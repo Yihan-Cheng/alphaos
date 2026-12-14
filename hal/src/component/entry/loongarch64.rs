@@ -123,7 +123,7 @@ fn tlb_init() {
     tlbidx::set_ps(Constant::PAGE_SIZE_BITS);
     stlbps::set_ps(Constant::PAGE_SIZE_BITS);
     tlbrehi::set_ps(Constant::PAGE_SIZE_BITS);
-    asid::set_asid_width(0);
+    asid::set_asid(0);
     pwcl::set_pte_width(8);
     pwcl::set_ptbase(12);
     pwcl::set_ptwidth(9);
