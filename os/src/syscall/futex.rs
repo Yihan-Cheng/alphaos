@@ -51,14 +51,6 @@ pub async fn sys_futex(
     }
     let _sum = SumGuard::new();
     let task = current_task().unwrap().clone();
-    {
-        let mut vm = task.get_vm_space().lock();
-        UserPtrRaw::new(uaddr_raw as *const AtomicU32)
-            .ensure_read(&mut vm)
-            .ok_or(SysError::EFAULT)?;
-    }
-    let uaddr = unsafe { &*(uaddr_raw as *const AtomicU32) };
-
     let is_private = futex_op & FUTEX_PRIVATE_FLAG_BITMASK != 0;
     let is_realtime = futex_op & FUTEX_CLOCK_REALTIME_BITMASK != 0;
     futex_op &= !(FUTEX_PRIVATE_FLAG_BITMASK | FUTEX_CLOCK_REALTIME_BITMASK);
@@ -68,23 +60,29 @@ pub async fn sys_futex(
         return Err(SysError::ENOSYS);
     }
 
-    log::debug!("[sys_futex] task {}, futexop {:?}", task.tid(), futex_op);
-    let key = if is_private {
-        FutexHashKey::Private {
-            mm: task.get_raw_vm_ptr(),
-            vaddr: VirtAddr::from(uaddr_raw),
-        }
-    } else {
-        let paddr = task.with_mut_vm_space(|vm| {
-            translate_uva_checked(
-                vm,
+    let key = {
+        let mut vm = task.get_vm_space().lock();
+        if is_private {
+            UserPtrRaw::new(uaddr_raw as *const AtomicU32)
+                .ensure_read(&mut vm)
+                .ok_or(SysError::EFAULT)?;
+            FutexHashKey::Private {
+                mm: task.get_raw_vm_ptr(),
+                vaddr: VirtAddr::from(uaddr_raw),
+            }
+        } else {
+            let paddr = translate_uva_checked(
+                &mut vm,
                 VirtAddr::from(uaddr_raw),
                 PageFaultAccessType::READ,
             )
-            .ok_or(SysError::EFAULT)
-        })?;
-        FutexHashKey::Shared { paddr }
+            .ok_or(SysError::EFAULT)?;
+            FutexHashKey::Shared { paddr }
+        }
     };
+    let uaddr = unsafe { &*(uaddr_raw as *const AtomicU32) };
+
+    log::debug!("[sys_futex] task {}, futexop {:?}", task.tid(), futex_op);
     match futex_op {
         FutexOp::Wait | FutexOp::WaitBitset => {
             log::debug!("[sys_futex] task {} wait at {:?}", task.tid(), key);

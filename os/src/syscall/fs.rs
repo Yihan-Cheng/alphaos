@@ -53,37 +53,54 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
             .ensure_write(&mut task.get_vm_space().lock())
             .ok_or(SysError::EFAULT)?;
     let buf = user_buf.to_mut();
-    let mut read = core::pin::pin!(async {
-        match file.poll_io() {
-            Some(io) => poll_fn(|cx| io.poll_read(cx, buf)).await,
-            None => file.read(buf).await,
+    let read_size = if let Some(io) = file.poll_io() {
+        let mut armed = false;
+        let result = poll_fn(|cx| {
+            if let Poll::Ready(result) = io.poll_read(cx, buf) {
+                return Poll::Ready(result);
+            }
+            let task = current_task().unwrap();
+            let mut manager = task.sig_manager.lock();
+            let deliverable = !manager.get_sigmask();
+            if !armed {
+                manager.wake_sigs = deliverable;
+                task.set_interruptable();
+                armed = true;
+            }
+            if manager.check_pending_flag(deliverable) {
+                return Poll::Ready(Err(SysError::EINTR));
+            }
+            Poll::Pending
+        }).await;
+        if armed {
+            current_task().unwrap().set_running();
         }
-    });
-    let mut armed = false;
-    let result = poll_fn(|cx| {
-        if let Poll::Ready(result) = read.as_mut().poll(cx) {
-            return Poll::Ready(result);
+        result?
+    } else {
+        let mut read = core::pin::pin!(file.read(buf));
+        let mut armed = false;
+        let result = poll_fn(|cx| {
+            if let Poll::Ready(result) = read.as_mut().poll(cx) {
+                return Poll::Ready(result);
+            }
+            let task = current_task().unwrap();
+            let mut manager = task.sig_manager.lock();
+            let deliverable = !manager.get_sigmask();
+            if !armed {
+                manager.wake_sigs = deliverable;
+                task.set_interruptable();
+                armed = true;
+            }
+            if manager.check_pending_flag(deliverable) {
+                return Poll::Ready(Err(SysError::EINTR));
+            }
+            Poll::Pending
+        }).await;
+        if armed {
+            current_task().unwrap().set_running();
         }
-
-        // Reacquire the CPU-local slot after suspension. Arm and check
-        // under one lock so a signal cannot fall between the two.
-        let task = current_task().unwrap();
-        let mut manager = task.sig_manager.lock();
-        let deliverable = !manager.get_sigmask();
-        if !armed {
-            manager.wake_sigs = deliverable;
-            task.set_interruptable();
-            armed = true;
-        }
-        if manager.check_pending_flag(deliverable) {
-            return Poll::Ready(Err(SysError::EINTR));
-        }
-        Poll::Pending
-    }).await;
-    if armed {
-        current_task().unwrap().set_running();
-    }
-    let read_size = result?;
+        result?
+    };
     if read_size != 0 {
         fanotify::emit(&file, fanotify::ACCESS);
     }
@@ -271,25 +288,31 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> S
         log::debug!("cannot open {}, not exist", path_str);
         return Err(SysError::ENOENT);
     }
-    let inode = dentry.inode().ok_or(SysError::ENOENT)?;
-    if open_flags.writable() || (open_flags.contains(OpenFlags::O_TRUNC) || open_flags.contains(OpenFlags::O_TMPFILE)) {
-        inode.check_write_mount()?;
-    }
-    if open_flags.contains(OpenFlags::O_DIRECTORY) && inode.inode_type() != InodeMode::DIR {
+    if !created {
+        let inode = dentry.inode().ok_or(SysError::ENOENT)?;
+        if open_flags.writable() || (open_flags.contains(OpenFlags::O_TRUNC) || open_flags.contains(OpenFlags::O_TMPFILE)) {
+            inode.check_write_mount()?;
+        }
+        if open_flags.contains(OpenFlags::O_DIRECTORY) && inode.inode_type() != InodeMode::DIR {
+            return Err(SysError::ENOTDIR);
+        }
+        if open_flags.contains(OpenFlags::O_TRUNC) && inode.inode_type() == InodeMode::FILE {
+            inode.truncate(0)?;
+        }
+    } else if open_flags.contains(OpenFlags::O_DIRECTORY) {
         return Err(SysError::ENOTDIR);
-    }
-    if !created && open_flags.contains(OpenFlags::O_TRUNC) && inode.inode_type() == InodeMode::FILE {
-        inode.truncate(0)?;
     }
     let file = dentry.open(open_flags).ok_or(SysError::ENOENT)?;
     file.set_flags(open_flags);
+    let need_fanotify = !open_flags.contains(OpenFlags::O_PATH) && fanotify::has_groups();
+    let fanotify_file = if need_fanotify { Some(file.clone()) } else { None };
     let fd = task.with_mut_fd_table(|table| {
         let fd = table.alloc_fd()?;
-        table.put_file(fd, FdInfo { file: file.clone(), flags: open_flags.into() })?;
+        table.put_file(fd, FdInfo { file, flags: open_flags.into() })?;
         Ok::<_, SysError>(fd)
     })?;
-    if !open_flags.contains(OpenFlags::O_PATH) {
-        fanotify::emit(&file, fanotify::OPEN);
+    if let Some(f) = fanotify_file {
+        fanotify::emit(&f, fanotify::OPEN);
     }
     log::debug!("return fd {fd}");
     return Ok(fd as isize)
@@ -352,7 +375,7 @@ fn create_entry(
     inode.inode_inner().set_uid(task.euid() as u32);
     inode.inode_inner().set_gid(gid);
     dentry.set_inode(inode.clone());
-    parent.add_child(dentry.clone());
+    parent.add_child_named(name, dentry.clone());
     fanotify::entry(dentry, &inode, fanotify::CREATE);
     Ok(0)
 }

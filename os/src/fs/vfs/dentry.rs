@@ -122,6 +122,10 @@ pub trait Dentry: Send + Sync {
         let name = child.name();
         self.dentry_inner().children.lock().insert(name, child);
     }
+    /// add a child when name is already known (avoids locking child.location)
+    fn add_child_named(&self, name: &str, child: Arc<dyn Dentry>) {
+        self.dentry_inner().children.lock().insert(name.to_string(), child);
+    }
     /// remove a child
     fn remove_child(&self, name: &str) {
         self.dentry_inner().children.lock().remove(name);

@@ -590,6 +590,11 @@ pub fn sys_fanotify_mark(fd: usize, flags: u32, mask: u64, dirfd: isize, path: *
     group.mark(cmd, kind, flags, mask, Some(subject))
 }
 
+#[inline]
+pub fn has_groups() -> bool {
+    HAS_GROUPS.load(core::sync::atomic::Ordering::Acquire)
+}
+
 pub fn emit(file: &Arc<dyn File>, event: u64) {
     if !HAS_GROUPS.load(core::sync::atomic::Ordering::Acquire)
         || file.downcast_ref::<EventFile>().is_some()

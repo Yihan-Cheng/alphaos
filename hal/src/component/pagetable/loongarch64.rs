@@ -385,6 +385,38 @@ impl<A: FrameAllocatorHal + Clone> PageTableHal<PageTableEntry, A> for PageTable
         None
     }
 
+    fn first_fault_vpn(&self, mut vpn: VirtPageNum, end: VirtPageNum, write: bool) -> Option<VirtPageNum> {
+        let req_mask = (PTEFlags::V | PTEFlags::PLV_L | PTEFlags::PLV_H
+            | if write { PTEFlags::W | PTEFlags::D } else { PTEFlags::empty() }).bits();
+        let forbid_mask = if write { 0 } else { PTEFlags::NR.bits() };
+        while vpn < end {
+            let idxs = vpn.indexes();
+            let mut ppn = self.root_ppn;
+            let mut missing = false;
+            for i in 0..(Constant::PG_LEVEL - 1) {
+                let pte = &ppn.start_addr().get_ref::<[PageTableEntry; 512]>()[idxs[i]];
+                if pte.bits == 0 {
+                    missing = true;
+                    break;
+                }
+                ppn = pte.ppn();
+            }
+            if missing {
+                return Some(vpn);
+            }
+            let l0 = ppn.start_addr().get_ref::<[PageTableEntry; 512]>();
+            let chunk_end = end.0.min(((vpn.0 >> 9) + 1) << 9);
+            for v in vpn.0..chunk_end {
+                let bits = l0[v & 0x1ff].bits;
+                if (bits & req_mask) != req_mask || (bits & forbid_mask) != 0 {
+                    return Some(VirtPageNum(v));
+                }
+            }
+            vpn = VirtPageNum(chunk_end);
+        }
+        None
+    }
+
     fn map(&mut self, vpn: VirtPageNum, ppn: PhysPageNum, perm: super::MapPerm, level: PageLevel) -> Result<&mut PageTableEntry, ()>{
         if let Some(pte) = self.find_pte_create(vpn, level) {
             *pte = PageTableEntry::new(ppn, perm);

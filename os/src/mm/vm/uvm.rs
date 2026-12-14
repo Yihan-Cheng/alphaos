@@ -728,10 +728,18 @@ impl UserVmSpace {
         if len == 0 {
             return Ok(());
         }
-        // The caller already holds the VM lock. Inspect resident translations
-        // without changing trap vectors or touching the user's first byte.
+        // The caller already holds the VM lock. Walk upper page-table levels once per 2 MiB chunk.
         let write = access_type.contains(PageFaultAccessType::WRITE);
-        for vpn in va.floor()..(va + len).ceil() {
+        let mut cur = va.floor();
+        let end = (va + len).ceil();
+        if !access_type.contains(PageFaultAccessType::EXECUTE) {
+            while let Some(fault_vpn) = self.page_table.first_fault_vpn(cur, end, write) {
+                self.handle_page_fault(fault_vpn.start_addr(), access_type)?;
+                cur = VirtPageNum(fault_vpn.0 + 1);
+            }
+            return Ok(());
+        }
+        for vpn in cur..end {
             if let Some((pte, _)) = self.page_table.find_pte(vpn) {
                 let flags = pte.flags();
                 if pte.is_valid() && flags.contains(MapPerm::U) && access_type.can_access(flags)

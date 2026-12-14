@@ -105,6 +105,26 @@ pub trait PageTableHal<PTE: PageTableEntryHal, A: FrameAllocatorHal> {
     fn translate_vpn(&self, vpn: VirtPageNum) -> Option<PhysPageNum>;
     fn new_in(asid: usize, alloc: A) -> Self;
     fn find_pte(&self, vpn: VirtPageNum) -> Option<(&mut PTE, usize)>;
+    /// Batched range validation walking upper page-table levels once per 2 MiB chunk.
+    /// Returns the first VPN in `start..end` that lacks the required user access permissions.
+    fn first_fault_vpn(&self, start: VirtPageNum, end: VirtPageNum, write: bool) -> Option<VirtPageNum> {
+        let mut vpn = start;
+        while vpn < end {
+            if let Some((pte, _)) = self.find_pte(vpn) {
+                let flags = pte.flags();
+                let ok = pte.is_valid()
+                    && flags.contains(MapPerm::U)
+                    && pte.is_access()
+                    && if write { flags.contains(MapPerm::W) && pte.is_dirty() } else { flags.contains(MapPerm::R) };
+                if ok {
+                    vpn = VirtPageNum(vpn.0 + 1);
+                    continue;
+                }
+            }
+            return Some(vpn);
+        }
+        None
+    }
     fn map(&mut self, vpn: VirtPageNum, ppn: PhysPageNum, perm: MapPerm, level: PageLevel) -> Result<&mut PTE, ()>;
     fn unmap(&mut self, vpn: VirtPageNum) -> Result<PTE, ()>;
     fn clear(&mut self);
