@@ -15,3 +15,86 @@ pub use string::*;
 pub use ring_buffer::*;
 pub use macro_utils::*;
 pub use round::*;
+
+/// 8x-unrolled 64-byte word copy optimized for QEMU TCG (avoids per-8B branch overhead).
+#[inline]
+pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
+    let len = dst.len();
+    debug_assert_eq!(len, src.len());
+    let mut d = dst.as_mut_ptr();
+    let mut s = src.as_ptr();
+    if len >= 64 && (((d as usize) | (s as usize)) & 7) == 0 {
+        let mut rem = len;
+        unsafe {
+            while rem >= 64 {
+                let d64 = d as *mut u64;
+                let s64 = s as *const u64;
+                let v0 = *s64;
+                let v1 = *s64.add(1);
+                let v2 = *s64.add(2);
+                let v3 = *s64.add(3);
+                let v4 = *s64.add(4);
+                let v5 = *s64.add(5);
+                let v6 = *s64.add(6);
+                let v7 = *s64.add(7);
+                *d64 = v0;
+                *d64.add(1) = v1;
+                *d64.add(2) = v2;
+                *d64.add(3) = v3;
+                *d64.add(4) = v4;
+                *d64.add(5) = v5;
+                *d64.add(6) = v6;
+                *d64.add(7) = v7;
+                d = d.add(64);
+                s = s.add(64);
+                rem -= 64;
+            }
+            while rem >= 8 {
+                *(d as *mut u64) = *(s as *const u64);
+                d = d.add(8);
+                s = s.add(8);
+                rem -= 8;
+            }
+            if rem > 0 {
+                core::ptr::copy_nonoverlapping(s, d, rem);
+            }
+        }
+    } else {
+        dst.copy_from_slice(src);
+    }
+}
+
+/// 8x-unrolled 64-byte zeroing optimized for QEMU TCG.
+#[inline]
+pub fn fast_zero(dst: &mut [u8]) {
+    let len = dst.len();
+    let mut d = dst.as_mut_ptr();
+    if len >= 64 && ((d as usize) & 7) == 0 {
+        let mut rem = len;
+        unsafe {
+            while rem >= 64 {
+                let d64 = d as *mut u64;
+                *d64 = 0;
+                *d64.add(1) = 0;
+                *d64.add(2) = 0;
+                *d64.add(3) = 0;
+                *d64.add(4) = 0;
+                *d64.add(5) = 0;
+                *d64.add(6) = 0;
+                *d64.add(7) = 0;
+                d = d.add(64);
+                rem -= 64;
+            }
+            while rem >= 8 {
+                *(d as *mut u64) = 0;
+                d = d.add(8);
+                rem -= 8;
+            }
+            if rem > 0 {
+                core::ptr::write_bytes(d, 0, rem);
+            }
+        }
+    } else {
+        dst.fill(0);
+    }
+}

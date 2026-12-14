@@ -250,26 +250,25 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> S
     let open_flags = OpenFlags::from_bits_truncate(flags as i32);
     let at_flags = AtFlags::from_bits_truncate(flags as i32);
     let task = current_task().unwrap().clone();
-    let path = user_path_to_string(
+    let path = user_path_to_stack(
             UserPtrRaw::new(pathname), 
             &mut task.get_vm_space().lock()
     )?;
-    // log::warn!("path {:?}", path);
-    // log::info!("task {} trying to open {}, oflags: {:?}, atflags: {:?}, dirfd {}", task.tid(), path, open_flags, at_flags, dirfd);
-    let dentry = at_helper1(task.clone(), dirfd, &path, at_flags)?;
+    let path_str = path.as_str();
+    let dentry = at_helper1(task.clone(), dirfd, path_str, at_flags)?;
     let mut created = false;
     if open_flags.contains(OpenFlags::O_CREAT) {
         if open_flags.contains(OpenFlags::O_EXCL) && dentry.state() != DentryState::NEGATIVE {
             return Err(SysError::EEXIST);
         }
         if dentry.state() == DentryState::NEGATIVE {
-            let path_name = abs_path_to_name(&path).ok_or(SysError::ENOENT)?;
-            create_entry(&task, &dentry, &path_name, mode, InodeMode::FILE)?;
+            let path_name = path_basename(path_str).ok_or(SysError::ENOENT)?;
+            create_entry(&task, &dentry, path_name, mode, InodeMode::FILE)?;
             created = true;
         }
     }
     if dentry.state() == DentryState::NEGATIVE {
-        log::debug!("cannot open {}, not exist", path);
+        log::debug!("cannot open {}, not exist", path_str);
         return Err(SysError::ENOENT);
     }
     let inode = dentry.inode().ok_or(SysError::ENOENT)?;
@@ -342,7 +341,7 @@ pub fn sys_mknodat(dirfd: isize, pathname: *const u8, mode: u32) -> SysResult {
 fn create_entry(
     task: &TaskControlBlock, dentry: &Arc<dyn Dentry>, name: &str, mode: u32, kind: InodeMode,
 ) -> SysResult {
-    if dentry.name() != name {
+    if !dentry.name_eq(name) {
         return Err(SysError::ENOENT);
     }
     let parent = dentry.parent().ok_or(SysError::ENOENT)?;
@@ -606,26 +605,28 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
         return Err(SysError::EINVAL);
     }
     let task = current_task().unwrap().clone();
-    let path = user_path_to_string(
+    let path = user_path_to_stack(
             UserPtrRaw::new(pathname), 
             &mut task.get_vm_space().lock()
         )?;
-    if path == "." {
+    let path_str = path.as_str();
+    if path_str == "." {
         return Err(SysError::EINVAL)
     }
     let _topology = MOUNT_TOPOLOGY.lock();
-    log::debug!("[sys_unlinkat]: task {} unlink {}", task.tid(), path);
-    let dentry = at_helper1(task.clone(), dirfd, &path, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+    log::debug!("[sys_unlinkat]: task {} unlink {}", task.tid(), path_str);
+    let dentry = at_helper1(task.clone(), dirfd, path_str, AtFlags::AT_SYMLINK_NOFOLLOW)?;
     if dentry.is_mount_root() {
         return Err(SysError::EBUSY);
-    }
-    if dentry.parent().is_none() {
-        warn!("cannot unlink root!");
-        return Err(SysError::ENOENT);
     }
     if dentry.is_negative() {
         return Err(SysError::ENOENT);
     }
+    let (name, parent) = dentry.location();
+    let Some(parent) = parent else {
+        warn!("cannot unlink root!");
+        return Err(SysError::ENOENT);
+    };
     let inode = dentry.inode().unwrap();
     inode.check_write_mount()?;
     inode.is_unlinkable()?;
@@ -647,8 +648,6 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
         }
     }
 
-    let name = dentry.name();
-    let parent = dentry.parent().ok_or(SysError::ENOENT)?;
     let directory = parent.inode().ok_or(SysError::ENOENT)?;
     inode.clean_cached();
     directory.remove(&name, inode_mode)
@@ -657,7 +656,9 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     parent.remove_child(&name);
     fanotify::entry(&dentry, &inode, fanotify::DELETE);
     notify_unlink(&dentry, &inode);
-    dentry::global_uncache_dentry(&dentry);
+    if inode.downcast_ref::<TmpInode>().is_none() {
+        dentry::global_uncache_dentry(&dentry);
+    }
 
     Ok(0)
 }
@@ -1006,7 +1007,7 @@ pub fn sys_mount(
         let fs = crate::fs::clone_filesystem(&kind).ok_or(SysError::ENODEV)?;
         let sb = crate::fs::vfat::VfatType::attach(fs, disk, &cover, flags)?;
         crate::fs::procfs::mounts::mounted(&sb);
-        *cover.dentry_inner().mounted.lock() = Some(sb);
+        cover.dentry_inner().set_mounted(Some(sb));
         return Ok(0);
     }
     if matches!(kind.as_str(), "ext2" | "ext3" | "ext4") {
@@ -1025,7 +1026,7 @@ pub fn sys_mount(
         let fs = crate::fs::clone_filesystem(&kind).ok_or(SysError::ENODEV)?;
         let sb = crate::fs::ext4::Ext4FSType::create_mount(fs, device, &cover, flags)?;
         crate::fs::procfs::mounts::mounted(&sb);
-        *cover.dentry_inner().mounted.lock() = Some(sb);
+        cover.dentry_inner().set_mounted(Some(sb));
         return Ok(0);
     }
     if kind != "tmpfs" {
@@ -1064,7 +1065,7 @@ pub fn sys_mount(
         None,
     );
     crate::fs::procfs::mounts::mounted(&sb);
-    *mountpoint.dentry_inner().mounted.lock() = Some(sb);
+    mountpoint.dentry_inner().set_mounted(Some(sb));
     Ok(0)
 }
 
@@ -1109,8 +1110,10 @@ fn move_mount(root: &Arc<dyn Dentry>, cover: Arc<dyn Dentry>) -> SysResult {
     let old_cover = covered_mountpoint(root)?;
     let mut mounted = old_cover.dentry_inner().mounted.lock();
     let sb = mounted.take().ok_or(SysError::EINVAL)?;
+    old_cover.dentry_inner().has_mount.store(false, core::sync::atomic::Ordering::Release);
+    drop(mounted);
     root.relocate(&parent, cover.name());
-    *cover.dentry_inner().mounted.lock() = Some(sb);
+    cover.dentry_inner().set_mounted(Some(sb));
     Ok(0)
 }
 
@@ -1132,6 +1135,8 @@ pub fn sys_umount2(target: *const u8, flags: u32) -> SysResult {
     let mut mounted = covered.dentry_inner().mounted.lock();
     check_mount_idle(&root, mounted.as_ref().ok_or(SysError::EINVAL)?)?;
     let sb = mounted.take().ok_or(SysError::EINVAL)?;
+    covered.dentry_inner().has_mount.store(false, core::sync::atomic::Ordering::Release);
+    sb.root().dentry_inner().is_mount_root_flag.store(false, core::sync::atomic::Ordering::Release);
     crate::fs::procfs::mounts::unmounted(&sb);
     drop(mounted);
     drop(root);
@@ -2389,11 +2394,11 @@ pub fn at_helper(task: Arc<TaskControlBlock>, dirfd: isize, pathname: *const u8,
     if pathname.is_null() && !flags.contains(AtFlags::AT_EMPTY_PATH) {
         return Err(SysError::EFAULT);
     }
-    let path = user_path_to_string(
+    let path = user_path_to_stack(
             UserPtrRaw::new(pathname), 
             &mut task.get_vm_space().lock()
     )?;
-    at_helper1(task, dirfd, &path, flags)
+    at_helper1(task, dirfd, path.as_str(), flags)
 }
 
 pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: AtFlags) -> Result<Arc<dyn Dentry>, SysError> {
@@ -2443,9 +2448,13 @@ pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: 
                 log::debug!("finish resolve parent {}, rel_path {}", parent_dentry.path(), rel_path);
             }
 
-            let fpath = rel_path_to_abs(&parent_dentry.path(), &rel_path).ok_or(SysError::ENOENT)?;
-            log::debug!("ffpath: {}", fpath);
-            global_find_dentry(&fpath)?
+            if !rel_path.split('/').any(|part| part == "..") {
+                parent_dentry.mounted_view().walk(rel_path)?
+            } else {
+                let fpath = rel_path_to_abs(&parent_dentry.path(), &rel_path).ok_or(SysError::ENOENT)?;
+                log::debug!("ffpath: {}", fpath);
+                global_find_dentry(&fpath)?
+            }
         }
     } else {
         if !flags.contains(AtFlags::AT_EMPTY_PATH) {

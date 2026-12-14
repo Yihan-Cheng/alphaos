@@ -1,6 +1,7 @@
 //! inode in memory
 
 use core::cmp;
+use hal::addr::RangePPNHal;
 
 use alloc::{collections::BTreeMap, string::{String, ToString}, sync::{Arc, Weak}, vec::Vec};
 
@@ -284,13 +285,18 @@ impl Inode for TmpInode {
 
     fn cache_read_at(self: Arc<Self>, offset: usize, buf: &mut [u8]) -> Result<usize, i32> {
         let size = self.inner.size();
+        if offset >= size || buf.is_empty() {
+            return Ok(0);
+        }
+        let max_read = cmp::min(buf.len(), size - offset);
+        let pages = self.cache.get_pages().rlock();
         let mut read = 0;
-        while read < buf.len() && offset + read < size {
+        while read < max_read {
             let pos = offset + read;
-            let within_page = pos % PAGE_SIZE;
-            let len = cmp::min(cmp::min(PAGE_SIZE - within_page, size - pos), buf.len() - read);
+            let within_page = pos & (PAGE_SIZE - 1);
+            let len = cmp::min(PAGE_SIZE - within_page, max_read - read);
             let chunk = &mut buf[read..read + len];
-            if let Some(page) = self.cache.get_page(pos - within_page) {
+            if let Some(page) = pages.get(&(pos - within_page)) {
                 page.read_at(within_page, chunk);
             } else {
                 chunk.fill(0);
@@ -317,17 +323,51 @@ impl Inode for TmpInode {
         } else {
             buf
         };
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let sb = self.inner.super_block.as_ref().and_then(Weak::upgrade);
+        let quota = sb.as_ref().and_then(|sb| sb.inner().page_quota.as_ref());
+        let mut pages = self.cache.get_pages().wlock();
         let mut written = 0;
         while written < buf.len() {
             let pos = offset + written;
-            let within_page = pos % PAGE_SIZE;
-            let page = match self.resident_page(pos - within_page) {
-                Ok(page) => page,
-                Err(err) if written == 0 => return Err(-(err as i32)),
-                Err(_) => break,
+            let within_page = pos & (PAGE_SIZE - 1);
+            let page_offset = pos - within_page;
+            let page = if let Some(page) = pages.get(&page_offset) {
+                page
+            } else {
+                if quota.is_some_and(|q| !q.reserve(1)) {
+                    if written == 0 {
+                        return Err(-(SysError::ENOSPC as i32));
+                    }
+                    break;
+                }
+                let Some(new_page) = Page::try_new_uninit(page_offset) else {
+                    if let Some(q) = quota {
+                        q.release(1);
+                    }
+                    if written == 0 {
+                        return Err(-(SysError::ENOMEM as i32));
+                    }
+                    break;
+                };
+                // Only zero unwritten prefix/suffix of this brand-new page.
+                let write_len = cmp::min(PAGE_SIZE - within_page, buf.len() - written);
+                let page_slice = new_page.frame.range_ppn.get_slice_mut::<u8>();
+                if within_page > 0 {
+                    crate::utils::fast_zero(&mut page_slice[..within_page]);
+                }
+                if within_page + write_len < PAGE_SIZE {
+                    crate::utils::fast_zero(&mut page_slice[within_page + write_len..]);
+                }
+                pages.entry(page_offset).or_insert(new_page)
             };
             written += page.write_at(within_page, &buf[written..]);
             page.set_dirty();
+        }
+        drop(pages);
+        if written > 0 {
             self.cache.update_end(offset + written);
             self.inner.size.fetch_max(offset + written, core::sync::atomic::Ordering::AcqRel);
         }

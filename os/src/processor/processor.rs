@@ -166,7 +166,9 @@ pub fn current_trap_cx(processor: &Processor) -> &mut TrapContext {
 /// Switch to the given task ,change page_table temporarily
 pub fn switch_to_current_task(processor: &mut Processor, task: &mut Arc<TaskControlBlock>, env: &mut EnvContext) {
     unsafe{ Instruction::disable_interrupt();}
-    unsafe {env.auto_sum();}
+    if processor.env.sum_flag() != env.sum_flag() {
+        unsafe { env.auto_sum(); }
+    }
     //info!("already in switch");
     processor.set_current(Arc::clone(task));
     #[cfg(feature = "smp")]
@@ -189,7 +191,9 @@ pub fn switch_to_current_task(processor: &mut Processor, task: &mut Arc<TaskCont
 /// Switch out current task,change page_table back to kernel_space
 pub fn switch_out_current_task(processor: &mut Processor, env: &mut EnvContext){
     unsafe { Instruction::disable_interrupt()};
-    unsafe {env.auto_sum()};
+    if processor.env.sum_flag() != env.sum_flag() {
+        unsafe { env.auto_sum(); }
+    }
     // On single-core, every user page table maps the full kernel high-half.
     // Defer switching page tables until the next user task activates (or
     // UserVmSpace::drop detaches an active page table), avoiding redundant TLB flushes.

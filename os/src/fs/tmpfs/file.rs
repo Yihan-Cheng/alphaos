@@ -44,15 +44,14 @@ use crate::fs::vfs::file::PollIo;
 impl PollIo for TmpFile {
     fn poll_read(&self, _cx: &mut core::task::Context<'_>, buf: &mut [u8]) -> core::task::Poll<Result<usize, SysError>> {
         let inode = self.inode()?;
-        inode.access()?;
-        log::debug!("[Tmp file] read start from pos {}", self.pos());
-        let size = if inode.cache().is_some() {
-            inode.cache_read_at(self.pos(), buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
+        let pos = self.pos();
+        let size = if inode.downcast_ref::<crate::fs::tmpfs::inode::TmpInode>().is_some() {
+            inode.cache_read_at(pos, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         } else {
-            inode.read_at(self.pos(), buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
+            inode.access()?;
+            inode.read_at(pos, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         };
-        self.seek(SeekFrom::Current(size as i64)).expect("seek failed");
-        log::debug!("finish, return {size}");
+        self.set_pos(pos + size);
         core::task::Poll::Ready(Ok(size))
     }
 
@@ -61,15 +60,19 @@ impl PollIo for TmpFile {
             self.set_pos(self.size());
         }
         let pos = self.pos();
-        log::debug!("[Tmp file] writing {}, state: {:?}", self.dentry().unwrap().path(), self.dentry().unwrap().state());
         let inode = self.inode()?;
-        inode.modified()?;
-        let size = if inode.cache().is_some() {
-            inode.cache_write_at(pos, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
+        let size = if inode.downcast_ref::<crate::fs::tmpfs::inode::TmpInode>().is_some() {
+            let written = inode.cache_write_at(pos, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?;
+            if written > 0 {
+                if let Some(ref inner_inode) = self.inode {
+                    inner_inode.inode_inner().update_mtime();
+                }
+            }
+            written
         } else {
+            inode.modified()?;
             inode.write_at(pos, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         };
-        log::debug!("[Tmp file] set pos at {}", pos + size);
         self.set_pos(pos + size);
         core::task::Poll::Ready(Ok(size))
     }

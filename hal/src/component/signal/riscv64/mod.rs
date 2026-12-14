@@ -36,6 +36,8 @@ pub struct UContext {
     pub uc_sigmask: usize,
     /// align to the call standard: 128 bytes total for sigset_t (16 * 8)
     pub uc_sig: [usize; 15],
+    /// pad to 16-byte alignment before uc_mcontext (matching Linux/musl riscv64 mcontext_t align(16))
+    pub __uc_pad: usize,
     /// save machine state
     pub uc_mcontext: MContext, 
 }
@@ -87,6 +89,7 @@ impl UContextHal for UContext {
             uc_stack: uc_stack,
             uc_sigmask: old_blocked_sigs,
             uc_sig: [0; 15],
+            __uc_pad: 0,
             uc_mcontext: MContext { user_x: cx.x, fpstate: [0; 66]},
         };
         ucx.uc_mcontext.user_x[0] = cx.sepc;

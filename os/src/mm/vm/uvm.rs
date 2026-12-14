@@ -78,6 +78,11 @@ impl UserVmSpace {
         &self.page_table
     }
 
+    #[inline]
+    pub fn asid(&self) -> usize {
+        self.asid
+    }
+
     pub fn map_elf<T: Reader + ?Sized>(&mut self, elf: &xmas_elf::ElfFile<'_, T>, elf_file: Option<Arc<dyn File>>, offset: VirtAddr) -> 
         (MaxEndVpn, StartPoint) {
         let elf_header = elf.header;
@@ -1217,7 +1222,7 @@ impl PageFaultProcessor {
     ) -> Result<(), ()> {
         if access_type.contains(PageFaultAccessType::WRITE) {
             let frame = FrameAllocator.alloc_tracker(1).ok_or(())?;
-            frame.range_ppn.get_slice_mut::<usize>().fill(0);
+            crate::utils::fast_zero(frame.range_ppn.get_slice_mut::<u8>());
             let pte = page_table
                     .map(vpn, frame.range_ppn.start, perm, PageLevel::Small)
                     .expect("vpn is already mapped");
@@ -1231,7 +1236,6 @@ impl PageFaultProcessor {
                     .expect("vpn is already mapped");
             frames.insert(vpn, ZERO_PAGE_ARC.clone());
         }
-        unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0) };
         Ok(())
     }
 
@@ -1432,7 +1436,7 @@ impl UserLazyFaultHandler for UserStackHandler {
     }
 }
 
-const FAULT_AROUND_PAGES: usize = 8;
+const FAULT_AROUND_PAGES: usize = 16;
 
 // A first touch may be allocator metadata or a sparse reservation. Only
 // speculate after observing adjacent resident pages within this mapping.
@@ -1521,7 +1525,6 @@ impl UserLazyFaultHandler for UserMmapHandler {
                     break;
                 }
                 vma.frames.insert(next_vpn, page.frame());
-                unsafe { Instruction::tlb_flush_addr(next_vpn.start_addr().0); }
             }
             Ok(())
         } else if let UserVmFile::Shm(shm) = vma_file {

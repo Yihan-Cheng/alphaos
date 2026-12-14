@@ -303,8 +303,12 @@ impl FloatContextHal for FloatContext {
     }
 
     fn yield_task(&mut self) {
-        self.save();
-        self.need_restore = 1;
+        if self.need_save != 0 {
+            self.save();
+            self.need_restore = 1;
+        } else if self.signal_dirty != 0 {
+            self.need_restore = 1;
+        }
     }
 
     fn encounter_signal(&mut self) {

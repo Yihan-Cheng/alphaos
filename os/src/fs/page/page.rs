@@ -28,10 +28,20 @@ impl Page {
 
     pub fn try_new(index: usize) -> Option<Arc<Self>> {
         let frame = FrameAllocator.alloc_tracker(1)?;
-        // clean up the page
-        frame.range_ppn.get_slice_mut::<u8>().fill(0);
+        // clean up the page with 64B unrolled zeroing
+        crate::utils::fast_zero(frame.range_ppn.get_slice_mut::<u8>());
         Some(Arc::new(Self {
             is_dirty: AtomicBool::new(false), // need more flags
+            index,
+            frame: StrongArc::new(frame),
+        }))
+    }
+
+    /// Allocate a page without zeroing; caller MUST initialize all unwritten regions.
+    pub fn try_new_uninit(index: usize) -> Option<Arc<Self>> {
+        let frame = FrameAllocator.alloc_tracker(1)?;
+        Some(Arc::new(Self {
+            is_dirty: AtomicBool::new(false),
             index,
             frame: StrongArc::new(frame),
         }))
@@ -60,7 +70,7 @@ impl Page {
         assert!(offset < PAGE_SIZE);
         let write_size = cmp::min(PAGE_SIZE - offset, buf.len());
         let page_slice = self.frame.range_ppn.get_slice_mut::<u8>();
-        page_slice[offset..offset + write_size].copy_from_slice(&buf[..write_size]);
+        crate::utils::fast_copy(&mut page_slice[offset..offset + write_size], &buf[..write_size]);
         write_size
     }
     /// read out the page at a specific offset
@@ -68,7 +78,7 @@ impl Page {
         assert!(offset < PAGE_SIZE);
         let read_size = cmp::min(PAGE_SIZE - offset, buf.len());
         let page_slice = self.frame.range_ppn.get_slice::<u8>();
-        buf[..read_size].copy_from_slice(&page_slice[offset..offset + read_size]);
+        crate::utils::fast_copy(&mut buf[..read_size], &page_slice[offset..offset + read_size]);
         read_size
     }
     /// read from given Inode and the offset in Inode

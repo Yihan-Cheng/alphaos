@@ -48,19 +48,20 @@ impl RingBuffer {
         let n = self.arr.len();
         if self.head < self.tail {
             ret_len = cmp::min(self.tail - self.head, buf.len());
-            buf[..ret_len].copy_from_slice(&self.arr[self.head..self.head + ret_len]);
+            crate::utils::fast_copy(&mut buf[..ret_len], &self.arr[self.head..self.head + ret_len]);
         } else {
             // also handles full
             ret_len = cmp::min(n - self.head + self.tail, buf.len());
             if ret_len <= (n - self.head) {
-                buf[..ret_len].copy_from_slice(&self.arr[self.head..self.head + ret_len]);
+                crate::utils::fast_copy(&mut buf[..ret_len], &self.arr[self.head..self.head + ret_len]);
             } else {
                 let right_len = n - self.head;
-                buf[..right_len].copy_from_slice(&self.arr[self.head..]);
-                buf[right_len..ret_len].copy_from_slice(&self.arr[..(ret_len - right_len)]);
+                crate::utils::fast_copy(&mut buf[..right_len], &self.arr[self.head..]);
+                crate::utils::fast_copy(&mut buf[right_len..ret_len], &self.arr[..(ret_len - right_len)]);
             }
         }
-        self.head = (self.head + ret_len) % n;
+        let next_head = self.head + ret_len;
+        self.head = if next_head >= n { next_head - n } else { next_head };
 
         if self.head == self.tail {
             self.state = RingBufferState::EMPTY;
@@ -83,17 +84,20 @@ impl RingBuffer {
             // also handles empty
             ret_len = cmp::min(n - (self.tail - self.head), buf.len());
             if ret_len <= (n - self.tail) {
-                self.arr[self.tail..self.tail + ret_len].copy_from_slice(&buf[..ret_len]);
+                crate::utils::fast_copy(&mut self.arr[self.tail..self.tail + ret_len], &buf[..ret_len]);
             } else {
-                self.arr[self.tail..].copy_from_slice(&buf[..n - self.tail]);
-                self.arr[..(ret_len - (n - self.tail))]
-                    .copy_from_slice(&buf[n - self.tail..ret_len]);
+                crate::utils::fast_copy(&mut self.arr[self.tail..], &buf[..n - self.tail]);
+                crate::utils::fast_copy(
+                    &mut self.arr[..(ret_len - (n - self.tail))],
+                    &buf[n - self.tail..ret_len],
+                );
             }
         } else {
             ret_len = cmp::min(self.head - self.tail, buf.len());
-            self.arr[self.tail..self.tail + ret_len].copy_from_slice(&buf[..ret_len]);
+            crate::utils::fast_copy(&mut self.arr[self.tail..self.tail + ret_len], &buf[..ret_len]);
         }
-        self.tail = (self.tail + ret_len) % n;
+        let next_tail = self.tail + ret_len;
+        self.tail = if next_tail >= n { next_tail - n } else { next_tail };
 
         if self.head == self.tail {
             self.state = RingBufferState::FULL;

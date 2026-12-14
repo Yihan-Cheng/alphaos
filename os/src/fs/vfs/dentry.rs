@@ -1,6 +1,6 @@
 //! virtual file system dentry
 
-use core::{default, mem::MaybeUninit};
+use core::{default, mem::MaybeUninit, sync::atomic::{AtomicBool, AtomicU8, Ordering}};
 
 use crate::{fs::{vfs::{dentry, inode::InodeMode}, AtFlags, OpenFlags}, sync::mutex::SpinNoIrqLock, syscall::{at_helper1, SysError}, task::task::TaskControlBlock, utils::rel_path_to_abs};
 
@@ -23,8 +23,12 @@ pub struct DentryInner {
     /// we cannot get the child using inode
     /// thats why we need children field
     pub children: SpinNoIrqLock<BTreeMap<String, Arc<dyn Dentry>>>,
-    /// state
-    pub state: SpinNoIrqLock<DentryState>,
+    /// state (0 = USED, 1 = UNUSED, 2 = NEGATIVE)
+    pub state: AtomicU8,
+    /// Fast atomic flag indicating whether `mounted` is `Some`
+    pub has_mount: AtomicBool,
+    /// Fast atomic flag indicating whether this dentry is the root of a mount
+    pub is_mount_root_flag: AtomicBool,
     /// A filesystem covering this directory during pathname traversal.
     pub mounted: SpinNoIrqLock<Option<Arc<dyn SuperBlock>>>,
 }
@@ -40,9 +44,23 @@ impl DentryInner {
             location: SpinNoIrqLock::new((name.to_string(), parent.map(|p| Arc::downgrade(&p)))),
             inode,
             children: SpinNoIrqLock::new(BTreeMap::new()),
-            state: SpinNoIrqLock::new(DentryState::UNUSED),
+            state: AtomicU8::new(DentryState::UNUSED as u8),
+            has_mount: AtomicBool::new(false),
+            is_mount_root_flag: AtomicBool::new(false),
             mounted: SpinNoIrqLock::new(None),
         }
+    }
+
+    pub fn set_mounted(&self, sb: Option<Arc<dyn SuperBlock>>) {
+        let is_some = sb.is_some();
+        if let Some(ref new_sb) = sb {
+            new_sb.root().dentry_inner().is_mount_root_flag.store(true, Ordering::Release);
+        }
+        let old = core::mem::replace(&mut *self.mounted.lock(), sb);
+        if let Some(old_sb) = old {
+            old_sb.root().dentry_inner().is_mount_root_flag.store(false, Ordering::Release);
+        }
+        self.has_mount.store(is_some, Ordering::Release);
     }
 
     pub(crate) fn parent_dentry(&self) -> Option<Arc<dyn Dentry>> {
@@ -72,11 +90,14 @@ pub trait Dentry: Send + Sync {
     /// set the inode it points to
     fn set_inode(&self, inode: Arc<dyn Inode>) {
         log::debug!("dentry: {} set inode", self.path());
-        if self.dentry_inner().inode.lock().is_some() {
-            warn!("[Dentry] trying to replace inode with {:?}", self.name());
+        {
+            let mut slot = self.dentry_inner().inode.lock();
+            if slot.is_some() {
+                warn!("[Dentry] trying to replace inode with {:?}", self.name());
+            }
+            *slot = Some(inode);
         }
-        *self.dentry_inner().inode.lock() = Some(inode);
-        *self.dentry_inner().state.lock() = DentryState::USED;
+        self.dentry_inner().state.store(DentryState::USED as u8, Ordering::Release);
     }
     /// clear the inode, now it doesnt have a inode
     fn clear_inode(&self) {
@@ -98,7 +119,8 @@ pub trait Dentry: Send + Sync {
     }
     /// add a child
     fn add_child(&self, child: Arc<dyn Dentry>) {
-        self.dentry_inner().children.lock().insert(child.name().to_string(), child);
+        let name = child.name();
+        self.dentry_inner().children.lock().insert(name, child);
     }
     /// remove a child
     fn remove_child(&self, name: &str) {
@@ -108,6 +130,10 @@ pub trait Dentry: Send + Sync {
     fn name(&self) -> String {
         self.dentry_inner().location.lock().0.clone()
     }
+    /// compare name without cloning a heap String
+    fn name_eq(&self, expected: &str) -> bool {
+        self.dentry_inner().location.lock().0 == expected
+    }
     fn location(&self) -> (String, Option<Arc<dyn Dentry>>) {
         let location = self.dentry_inner().location.lock();
         (location.0.clone(), location.1.as_ref().and_then(Weak::upgrade))
@@ -116,16 +142,23 @@ pub trait Dentry: Send + Sync {
         *self.dentry_inner().location.lock() = (name, Some(Arc::downgrade(parent)));
     }
     /// get the state
+    #[inline]
     fn state(&self) -> DentryState {
-        *self.dentry_inner().state.lock()
+        match self.dentry_inner().state.load(Ordering::Acquire) {
+            0 => DentryState::USED,
+            1 => DentryState::UNUSED,
+            _ => DentryState::NEGATIVE,
+        }
     }
     /// set the state
+    #[inline]
     fn set_state(&self, state: DentryState) {
-        *self.dentry_inner().state.lock() = state;
+        self.dentry_inner().state.store(state as u8, Ordering::Release);
     }
     /// determine if negative dentry
+    #[inline]
     fn is_negative(&self) -> bool {
-        *self.dentry_inner().state.lock() == DentryState::NEGATIVE
+        self.dentry_inner().state.load(Ordering::Acquire) == DentryState::NEGATIVE as u8
     }
     /// get the absolute path of the dentry
     fn path(&self) -> String {
@@ -169,21 +202,20 @@ pub trait Dentry: Send + Sync {
 }
 
 impl dyn Dentry {
-    fn mounted_view(self: Arc<Self>) -> Arc<Self> {
+    pub(crate) fn mounted_view(self: Arc<Self>) -> Arc<Self> {
         if let Some(root) = super::bind::mounted_at(self.as_ref()) {
             return root;
+        }
+        if !self.dentry_inner().has_mount.load(Ordering::Acquire) {
+            return self;
         }
         let root = self.dentry_inner().mounted.lock().as_ref().map(|sb| sb.root());
         root.unwrap_or(self)
     }
 
     pub fn is_mount_root(&self) -> bool {
-        super::bind::cover_of(self).is_some() || self.parent()
-            .and_then(|parent| parent.get_child(&self.name()))
-            .is_some_and(|covered| {
-                covered.dentry_inner().mounted.lock().as_ref()
-                    .is_some_and(|sb| core::ptr::addr_eq(sb.root().as_ref(), self))
-            })
+        self.dentry_inner().is_mount_root_flag.load(Ordering::Acquire)
+            || super::bind::cover_of(self).is_some()
     }
 
     pub fn has_active_children(&self) -> bool {
@@ -251,8 +283,6 @@ impl dyn Dentry {
                 current = child.mounted_view();
             } else {
                 let negative = current.new_neg_dentry(name)?;
-                let path = negative.path();
-                DCACHE.lock().insert(path, negative.clone());
                 return Ok(negative);
             }
         }
@@ -304,16 +334,17 @@ impl dyn Dentry {
 
 
 
+#[repr(u8)]
 #[derive(Default, Debug, PartialEq, Eq, Clone, Copy)]
 /// dentry state
 pub enum DentryState {
     #[default]
     /// USED: the path is valid
-    USED,
+    USED = 0,
     /// UNUSED: maybe init state
-    UNUSED,
+    UNUSED = 1,
     /// NEGATIVE: the path is invalid
-    NEGATIVE,
+    NEGATIVE = 2,
 }
 
 #[allow(unused)]

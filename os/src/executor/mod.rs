@@ -140,9 +140,14 @@ pub fn higher_priority_ready(task: &TaskControlBlock) -> bool {
     highest > 0 && highest > task.rt_priority()
 }
 
+static HAS_RT_TASKS: AtomicBool = AtomicBool::new(false);
+
 // A target may already be queued when another thread changes its policy.
 // Read its latest priority under the same lock used by enqueue.
 pub fn reprioritize(task: &TaskControlBlock) {
+    if task.rt_priority() > 0 {
+        HAS_RT_TASKS.store(true, Ordering::Release);
+    }
     for queue in &RUN_QUEUES {
         let mut ready = queue.ready.lock();
         if let Some(mut entry) = ready.remove_thread(task.tid()) {
@@ -158,10 +163,17 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
+    let tid = future.task.tid();
     let task_for_sched = Arc::downgrade(&future.task);
     #[cfg(feature = "smp")]
     let last_cpu = AtomicUsize::new(usize::MAX);
     let schedule = move |runnable: Runnable, info: ScheduleInfo| {
+        #[cfg(not(feature = "smp"))]
+        if !HAS_RT_TASKS.load(Ordering::Relaxed) {
+            let mut ready = local_queue().ready.lock();
+            ready.insert(ReadyTask { runnable, tid: Some(tid), priority: 0 }, false, !info.woken_while_running);
+            return;
+        }
         let task = task_for_sched.upgrade();
         #[cfg(feature = "smp")]
         let queue = {
