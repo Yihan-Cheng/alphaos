@@ -252,6 +252,104 @@ impl TmpInode {
             }
         }
     }
+
+    pub fn read_cached(&self, offset: usize, buf: &mut [u8]) -> usize {
+        let size = self.inner.size();
+        if offset >= size || buf.is_empty() {
+            return 0;
+        }
+        let max_read = cmp::min(buf.len(), size - offset);
+        let end_pos = offset + max_read;
+        let start_page = offset & !(PAGE_SIZE - 1);
+        let pages = self.cache.get_pages().rlock();
+        let mut cur_pos = offset;
+        for (&page_off, page) in pages.range(start_page..end_pos) {
+            if page_off > cur_pos {
+                let gap = cmp::min(page_off - cur_pos, end_pos - cur_pos);
+                crate::utils::fast_zero(&mut buf[cur_pos - offset..cur_pos - offset + gap]);
+                cur_pos += gap;
+                if cur_pos >= end_pos {
+                    break;
+                }
+            }
+            let within = cur_pos - page_off;
+            let len = cmp::min(PAGE_SIZE - within, end_pos - cur_pos);
+            page.read_at(within, &mut buf[cur_pos - offset..cur_pos - offset + len]);
+            cur_pos += len;
+        }
+        if cur_pos < end_pos {
+            crate::utils::fast_zero(&mut buf[cur_pos - offset..max_read]);
+        }
+        max_read
+    }
+
+    pub fn write_cached(&self, offset: usize, buf: &[u8]) -> Result<usize, SysError> {
+        self.check_write_mount()?;
+        offset.checked_add(buf.len()).ok_or(SysError::EFBIG)?;
+        let state = self.memfd.as_ref().map(|memfd| memfd.lock());
+        let seals = state.as_ref().map_or(0, |state| state.seals);
+        if seals & (SEAL_WRITE | SEAL_FUTURE_WRITE) != 0 {
+            return Err(SysError::EPERM);
+        }
+        let buf = if seals & SEAL_GROW != 0 && !buf.is_empty() {
+            let max = self.inner.size().saturating_sub(offset);
+            if max == 0 {
+                return Err(SysError::EPERM);
+            }
+            &buf[..buf.len().min(max)]
+        } else {
+            buf
+        };
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let sb = self.inner.super_block.as_ref().and_then(Weak::upgrade);
+        let quota = sb.as_ref().and_then(|sb| sb.inner().page_quota.as_ref());
+        let mut pages = self.cache.get_pages().wlock();
+        let mut written = 0;
+        while written < buf.len() {
+            let pos = offset + written;
+            let within_page = pos & (PAGE_SIZE - 1);
+            let page_offset = pos - within_page;
+            let page = if let Some(page) = pages.get(&page_offset) {
+                page
+            } else {
+                if quota.is_some_and(|q| !q.reserve(1)) {
+                    if written == 0 {
+                        return Err(SysError::ENOSPC);
+                    }
+                    break;
+                }
+                let Some(new_page) = Page::try_new_uninit(page_offset) else {
+                    if let Some(q) = quota {
+                        q.release(1);
+                    }
+                    if written == 0 {
+                        return Err(SysError::ENOMEM);
+                    }
+                    break;
+                };
+                // Only zero unwritten prefix/suffix of this brand-new page.
+                let write_len = cmp::min(PAGE_SIZE - within_page, buf.len() - written);
+                let page_slice = new_page.frame.range_ppn.get_slice_mut::<u8>();
+                if within_page > 0 {
+                    crate::utils::fast_zero(&mut page_slice[..within_page]);
+                }
+                if within_page + write_len < PAGE_SIZE {
+                    crate::utils::fast_zero(&mut page_slice[within_page + write_len..]);
+                }
+                pages.entry(page_offset).or_insert(new_page)
+            };
+            written += page.write_at(within_page, &buf[written..]);
+            page.set_dirty();
+        }
+        drop(pages);
+        if written > 0 {
+            self.cache.update_end(offset + written);
+            self.inner.size.fetch_max(offset + written, core::sync::atomic::Ordering::AcqRel);
+        }
+        Ok(written)
+    }
 }
 
 impl Drop for TmpInode {
@@ -284,101 +382,11 @@ impl Inode for TmpInode {
     }
 
     fn cache_read_at(self: Arc<Self>, offset: usize, buf: &mut [u8]) -> Result<usize, i32> {
-        let size = self.inner.size();
-        if offset >= size || buf.is_empty() {
-            return Ok(0);
-        }
-        let max_read = cmp::min(buf.len(), size - offset);
-        let end_pos = offset + max_read;
-        let start_page = offset & !(PAGE_SIZE - 1);
-        let pages = self.cache.get_pages().rlock();
-        let mut cur_pos = offset;
-        for (&page_off, page) in pages.range(start_page..end_pos) {
-            if page_off > cur_pos {
-                let gap = cmp::min(page_off - cur_pos, end_pos - cur_pos);
-                crate::utils::fast_zero(&mut buf[cur_pos - offset..cur_pos - offset + gap]);
-                cur_pos += gap;
-                if cur_pos >= end_pos {
-                    break;
-                }
-            }
-            let within = cur_pos - page_off;
-            let len = cmp::min(PAGE_SIZE - within, end_pos - cur_pos);
-            page.read_at(within, &mut buf[cur_pos - offset..cur_pos - offset + len]);
-            cur_pos += len;
-        }
-        if cur_pos < end_pos {
-            crate::utils::fast_zero(&mut buf[cur_pos - offset..max_read]);
-        }
-        Ok(max_read)
+        Ok(self.read_cached(offset, buf))
     }
 
     fn cache_write_at(self: Arc<Self>, offset: usize, buf: &[u8]) -> Result<usize, i32> {
-        self.check_write_mount().map_err(|err| -(err as i32))?;
-        offset.checked_add(buf.len()).ok_or(-(SysError::EFBIG as i32))?;
-        let state = self.memfd.as_ref().map(|memfd| memfd.lock());
-        let seals = state.as_ref().map_or(0, |state| state.seals);
-        if seals & (SEAL_WRITE | SEAL_FUTURE_WRITE) != 0 {
-            return Err(-(SysError::EPERM as i32));
-        }
-        let buf = if seals & SEAL_GROW != 0 && !buf.is_empty() {
-            let max = self.inner.size().saturating_sub(offset);
-            if max == 0 {
-                return Err(-(SysError::EPERM as i32));
-            }
-            &buf[..buf.len().min(max)]
-        } else {
-            buf
-        };
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        let sb = self.inner.super_block.as_ref().and_then(Weak::upgrade);
-        let quota = sb.as_ref().and_then(|sb| sb.inner().page_quota.as_ref());
-        let mut pages = self.cache.get_pages().wlock();
-        let mut written = 0;
-        while written < buf.len() {
-            let pos = offset + written;
-            let within_page = pos & (PAGE_SIZE - 1);
-            let page_offset = pos - within_page;
-            let page = if let Some(page) = pages.get(&page_offset) {
-                page
-            } else {
-                if quota.is_some_and(|q| !q.reserve(1)) {
-                    if written == 0 {
-                        return Err(-(SysError::ENOSPC as i32));
-                    }
-                    break;
-                }
-                let Some(new_page) = Page::try_new_uninit(page_offset) else {
-                    if let Some(q) = quota {
-                        q.release(1);
-                    }
-                    if written == 0 {
-                        return Err(-(SysError::ENOMEM as i32));
-                    }
-                    break;
-                };
-                // Only zero unwritten prefix/suffix of this brand-new page.
-                let write_len = cmp::min(PAGE_SIZE - within_page, buf.len() - written);
-                let page_slice = new_page.frame.range_ppn.get_slice_mut::<u8>();
-                if within_page > 0 {
-                    crate::utils::fast_zero(&mut page_slice[..within_page]);
-                }
-                if within_page + write_len < PAGE_SIZE {
-                    crate::utils::fast_zero(&mut page_slice[within_page + write_len..]);
-                }
-                pages.entry(page_offset).or_insert(new_page)
-            };
-            written += page.write_at(within_page, &buf[written..]);
-            page.set_dirty();
-        }
-        drop(pages);
-        if written > 0 {
-            self.cache.update_end(offset + written);
-            self.inner.size.fetch_max(offset + written, core::sync::atomic::Ordering::AcqRel);
-        }
-        Ok(written)
+        self.write_cached(offset, buf).map_err(|err| -(err as i32))
     }
 
     fn create(&self, _name: &str, mode: InodeMode) -> Result<Arc<dyn Inode>, SysError> {

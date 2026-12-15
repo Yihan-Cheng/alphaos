@@ -60,15 +60,17 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
                 return Poll::Ready(result);
             }
             let task = current_task().unwrap();
-            let mut manager = task.sig_manager.lock();
-            let deliverable = !manager.get_sigmask();
             if !armed {
-                manager.wake_sigs = deliverable;
                 task.set_interruptable();
                 armed = true;
             }
-            if manager.check_pending_flag(deliverable) {
-                return Poll::Ready(Err(SysError::EINTR));
+            if task.signal_work.load(core::sync::atomic::Ordering::Acquire) {
+                let mut manager = task.sig_manager.lock();
+                let deliverable = !manager.get_sigmask();
+                manager.wake_sigs = deliverable;
+                if manager.check_pending_flag(deliverable) {
+                    return Poll::Ready(Err(SysError::EINTR));
+                }
             }
             Poll::Pending
         }).await;

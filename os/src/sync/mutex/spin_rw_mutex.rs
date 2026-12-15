@@ -65,6 +65,18 @@ impl<T: ?Sized, S: MutexSupport> SpinRwMutex<T, S> {
     /// i.e. cannot be sent between thread.
     #[inline(always)]
     pub fn rlock(&self) -> ReadMutexGuard<T, S> {
+        #[cfg(not(feature = "smp"))]
+        {
+            let support_guard = S::before_lock();
+            let oldval = self.status.load(Ordering::Relaxed);
+            if oldval & WRITER_MASK != 0 {
+                panic!("RwMutex: recursive read while writer holds lock");
+            }
+            self.status.store(oldval + 1, Ordering::Relaxed);
+            core::sync::atomic::compiler_fence(Ordering::Acquire);
+            return ReadMutexGuard { mutex: self, support_guard };
+        }
+        #[cfg(feature = "smp")]
         loop {
             self.wait_unlock_read();
             let oldval = self.status.load(Ordering::Acquire);
@@ -92,6 +104,17 @@ impl<T: ?Sized, S: MutexSupport> SpinRwMutex<T, S> {
     /// i.e. cannot be sent between thread.
     #[inline(always)]
     pub fn wlock(&self) -> WriteMutexGuard<T, S> {
+        #[cfg(not(feature = "smp"))]
+        {
+            let support_guard = S::before_lock();
+            if self.status.load(Ordering::Relaxed) != 0 {
+                panic!("RwMutex: recursive write while lock held");
+            }
+            self.status.store(WRITER_MASK, Ordering::Relaxed);
+            core::sync::atomic::compiler_fence(Ordering::Acquire);
+            return WriteMutexGuard { mutex: self, support_guard };
+        }
+        #[cfg(feature = "smp")]
         loop {
             self.wait_unlock_write();
             let support_guard = S::before_lock();
@@ -167,6 +190,13 @@ impl<'a, T: ?Sized, S: MutexSupport> DerefMut for WriteMutexGuard<'a, T, S> {
 impl<'a, T: ?Sized, S: MutexSupport> Drop for ReadMutexGuard<'a, T, S> {
     #[inline(always)]
     fn drop(&mut self) {
+        #[cfg(not(feature = "smp"))]
+        {
+            core::sync::atomic::compiler_fence(Ordering::Release);
+            let cur = self.mutex.status.load(Ordering::Relaxed);
+            self.mutex.status.store(cur - 1, Ordering::Relaxed);
+        }
+        #[cfg(feature = "smp")]
         self.mutex.status.fetch_sub(1, Ordering::Release);
         S::after_unlock(&mut self.support_guard);
     }
@@ -175,6 +205,13 @@ impl<'a, T: ?Sized, S: MutexSupport> Drop for ReadMutexGuard<'a, T, S> {
 impl<'a, T: ?Sized, S: MutexSupport> Drop for WriteMutexGuard<'a, T, S> {
     #[inline(always)]
     fn drop(&mut self) {
+        #[cfg(not(feature = "smp"))]
+        {
+            core::sync::atomic::compiler_fence(Ordering::Release);
+            let cur = self.mutex.status.load(Ordering::Relaxed);
+            self.mutex.status.store(cur & !WRITER_MASK, Ordering::Relaxed);
+        }
+        #[cfg(feature = "smp")]
         self.mutex.status.fetch_and(!WRITER_MASK, Ordering::Release);
         S::after_unlock(&mut self.support_guard);
     }

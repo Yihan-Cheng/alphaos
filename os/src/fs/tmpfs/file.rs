@@ -43,11 +43,11 @@ use crate::fs::vfs::file::PollIo;
 
 impl PollIo for TmpFile {
     fn poll_read(&self, _cx: &mut core::task::Context<'_>, buf: &mut [u8]) -> core::task::Poll<Result<usize, SysError>> {
-        let inode = self.inode()?;
         let pos = self.pos();
-        let size = if inode.downcast_ref::<crate::fs::tmpfs::inode::TmpInode>().is_some() {
-            inode.cache_read_at(pos, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
+        let size = if let Some(tmp) = self.inode.as_ref().and_then(|i| i.downcast_ref::<crate::fs::tmpfs::inode::TmpInode>()) {
+            tmp.read_cached(pos, buf)
         } else {
+            let inode = self.inode()?;
             inode.access()?;
             inode.read_at(pos, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         };
@@ -60,17 +60,14 @@ impl PollIo for TmpFile {
             self.set_pos(self.size());
         }
         let pos = self.pos();
-        let inode = self.inode()?;
-        let size = if inode.downcast_ref::<crate::fs::tmpfs::inode::TmpInode>().is_some() {
-            inode.check_write_mount()?;
-            let written = inode.cache_write_at(pos, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?;
+        let size = if let Some(tmp) = self.inode.as_ref().and_then(|i| i.downcast_ref::<crate::fs::tmpfs::inode::TmpInode>()) {
+            let written = tmp.write_cached(pos, buf)?;
             if written > 0 {
-                if let Some(ref inner_inode) = self.inode {
-                    inner_inode.inode_inner().update_mtime();
-                }
+                tmp.inode_inner().update_mtime();
             }
             written
         } else {
+            let inode = self.inode()?;
             inode.modified()?;
             inode.write_at(pos, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         };
