@@ -663,7 +663,7 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
 
     // further error check
     if is_dir {
-        if dentry.path() == task.cwd().path() {
+        if Arc::ptr_eq(&dentry, &task.cwd()) {
             return Err(SysError::EINVAL)
         }
         if dentry.has_active_children() {
@@ -671,15 +671,18 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
         }
     }
 
-    let directory = parent.inode().ok_or(SysError::ENOENT)?;
-    inode.clean_cached();
-    directory.remove(&name, inode_mode)
-        .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
+    let is_tmpfs = inode.downcast_ref::<TmpInode>().is_some();
+    if !is_tmpfs {
+        let directory = parent.inode().ok_or(SysError::ENOENT)?;
+        inode.clean_cached();
+        directory.remove(&name, inode_mode)
+            .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
+    }
     dentry.clear_inode();
     parent.remove_child(&name);
     fanotify::entry(&dentry, &inode, fanotify::DELETE);
     notify_unlink(&dentry, &inode);
-    if inode.downcast_ref::<TmpInode>().is_none() {
+    if !is_tmpfs {
         dentry::global_uncache_dentry(&dentry);
     }
 

@@ -1538,8 +1538,6 @@ impl UserLazyFaultHandler for UserMmapHandler {
                     break;
                 }
                 vma.frames.insert(next_vpn, page.frame());
-                #[cfg(target_arch = "loongarch64")]
-                unsafe { Instruction::tlb_flush_addr(next_vpn.start_addr().0); }
             }
             Ok(())
         } else if let UserVmFile::Shm(shm) = vma_file {

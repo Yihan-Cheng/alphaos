@@ -122,7 +122,7 @@ pub async fn run_tasks(task: Arc<TaskControlBlock>) {
         // return to user space and return back from user space
         trap_return(&task, is_interrupted);
 
-        // task status might be change by other task
+        #[cfg(feature = "smp")]
         match task.get_status() {
             TaskStatus::Zombie => break,
             TaskStatus::Stopped => suspend_now().await,

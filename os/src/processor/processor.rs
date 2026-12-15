@@ -164,52 +164,36 @@ pub fn current_trap_cx(processor: &Processor) -> &mut TrapContext {
 }
 
 /// Switch to the given task ,change page_table temporarily
-pub fn switch_to_current_task(processor: &mut Processor, task: &mut Arc<TaskControlBlock>, env: &mut EnvContext) {
-    unsafe{ Instruction::disable_interrupt();}
-    if processor.env.sum_flag() != env.sum_flag() {
-        unsafe { env.auto_sum(); }
-    }
-    //info!("already in switch");
+#[inline]
+pub fn switch_to_current_task(processor: &mut Processor, task: &mut Arc<TaskControlBlock>, _env: &mut EnvContext) {
+    unsafe { Instruction::disable_interrupt(); }
     processor.set_current(Arc::clone(task));
     #[cfg(feature = "smp")]
     task.set_processor_id(processor.id());
-    //info!("[in switch to current task] processor id: {}, task id: {}", processor.id(),task.tid.0);
     task.time_recorder().record_switch_in();
-    //info!("[in switch to current task] task id: {}kernel_time:{:?}",task.tid(),task.time_recorder().kernel_time());
-    if processor.current().is_none() {
-        info!("fail to set current! processor id: {}, task id: {}", processor.id(),task.tid.0);
-    }
-    core::mem::swap(&mut processor.env, env); 
-    //info!("switch page table");
     unsafe {
         task.switch_page_table();
+        Instruction::enable_interrupt();
     }
-    //info!("switch page table done");
-    unsafe{ Instruction::enable_interrupt();}
 }
 
 /// Switch out current task,change page_table back to kernel_space
-pub fn switch_out_current_task(processor: &mut Processor, env: &mut EnvContext){
-    unsafe { Instruction::disable_interrupt()};
-    if processor.env.sum_flag() != env.sum_flag() {
-        unsafe { env.auto_sum(); }
-    }
+#[inline]
+pub fn switch_out_current_task(processor: &mut Processor, _env: &mut EnvContext) {
+    unsafe { Instruction::disable_interrupt(); }
     // On single-core, every user page table maps the full kernel high-half.
     // Defer switching page tables until the next user task activates (or
     // UserVmSpace::drop detaches an active page table), avoiding redundant TLB flushes.
     #[cfg(feature = "smp")]
     KVMSPACE.lock().enable();
-    core::mem::swap(processor.env_mut(), env);
     let current = processor.current().unwrap();
     current.time_recorder().record_switch_out();
     #[cfg(feature = "smp")]
     processor.add_current_timeline(current.time_recorder().processor_time().as_micros() as u64);
-    //info!("task id: {}kernel_time:{:?}",current.tid(),current.time_recorder().kernel_time());
     // float_pointer saved, marked restore is needed
     current.get_trap_cx().fx_yield_task();
     processor.current = None;
-    unsafe { Instruction::enable_interrupt()};
-    //info!("switch_out_current_task done");
+    unsafe { Instruction::enable_interrupt(); }
 }
 /// Switch to the kernel task,change sum bit temporarily
 pub fn switch_to_current_kernel(processor: &mut Processor, env: &mut EnvContext) {

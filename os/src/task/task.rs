@@ -140,8 +140,8 @@ pub struct TaskControlBlock {
     /// the signal stack
     pub sig_stack: Shared<Option<SigStack>>,
     /// current working dentry
-    pub cwd: Shared<Arc<dyn Dentry>>,
-    pub umask: Shared<u32>,
+    pub cwd: Arc<crate::sync::mutex::SpinLock<Arc<dyn Dentry>>>,
+    pub umask: Arc<crate::sync::mutex::SpinLock<u32>>,
     /// Interval timers for the task.
     pub itimers: Shared<[ITimer; 3]>,
     /// posix timers
@@ -491,8 +491,8 @@ impl TaskControlBlock {
             sig_manager: new_shared(SigManager::new()),
             sig_ucontext_ptr: AtomicUsize::new(0),
             sig_stack: new_shared(None),
-            cwd: new_shared(root_dentry),
-            umask: new_shared(0o022),
+            cwd: Arc::new(crate::sync::mutex::SpinLock::new(root_dentry)),
+            umask: Arc::new(crate::sync::mutex::SpinLock::new(0o022)),
             elf: new_shared(elf_file),
             itimers: new_shared([ITimer::ZERO; 3]),
             posix_timers: new_shared(BTreeMap::new()),
@@ -634,7 +634,10 @@ impl TaskControlBlock {
         let (cwd, umask) = if flag.contains(CloneFlags::FS) {
             (self.cwd.clone(), self.umask.clone())
         } else {
-            (new_shared(self.cwd()), new_shared(*self.umask.lock()))
+            (
+                Arc::new(crate::sync::mutex::SpinLock::new(self.cwd())),
+                Arc::new(crate::sync::mutex::SpinLock::new(*self.umask.lock())),
+            )
         };
         let (vm_space, pt_token, pt_asid) = if flag.contains(CloneFlags::VM) {
             (
