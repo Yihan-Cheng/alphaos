@@ -1,5 +1,13 @@
 # 01 · 进度与计划
 
+## 12/15 · A 线 LA64 中断复现与双架构回归
+
+Codex 在 round4-a-process-vm-scheduler 的 18007b4 上修改 os/src/fs/devfs/rtc.rs 和 automation/eval_official.py。本轮冻结候选并同步 GitHub A 线和希冀 main，平台作业回执待核对。
+
+- 本地 contest/main 3734b38 的 LA64 在 musl LTP rtc02 写 0x12003cfd8 时缺页，EPC 0x900000008023fe94 对应 rtc.rs 写用户指针，陷阱处理再次锁 VM，spin_mutex.rs:76 panic。QEMU 退出码仍为 0。缺少平台串口，无法确认线上根因完全相同。
+- 在隔离分支 fix/dec15-la 只恢复 18007b4 的两处地址转换缓存失效，再跑 LA64 两套 LTP 均越过 rtc02。18007b4 原版也通过两套。两组诊断随后主动停止，不计总分。未拆分验证两处刷新各自贡献。此次另将 RTC 用户指针检查和写回分成两条语句，写回前释放 VM 锁。
+- make test 退出 0，3 项宿主测试及双架构构建通过。官方容器 85dec949df7c，QEMU 10.0.2 单核 1 GiB，pre-20250615 原盘加辅助盘，快照模式。实际脚本见 tests/results/dec15-rtc/eval_aux.py。仓库入口新增 --auxiliary-disk，已检查帮助，整盘用前述脚本。RV64 030447、LA64 030503（tests/results/20261215T 前缀）匹配构建 fd64894d30fd、aae73566a7f3。各 24 脚本结束，等待状态 0，正常关机，22 组判分均有结束标记，四列 LTP 各 616 项，双盘哈希不变。
+- 从本工作树运行 python3 tests/results/dec15-rtc/check.py 可复算 aggregate.json。按 libc 合并双架构 LTP 再折算，排除 libctest-glibc。本地 2712.7293，相对 20389f1 历史本地 2659.1127 增 53.6166，相对 2a4d424 的 2702.1295 增 10.5998。按历史平台 2596.0781 平移估计 2649.6947。单轮、非同期基线，含 Wave6/7，无法归因给单个补丁。原失败日志和补丁保存在 tests/results/dec15-rtc/，仅本地。
 ## 12/14 · A9 集中优化
 
 Codex / `round4-a-process-vm-scheduler`，负责陷入、锁、文件描述符、页缓存和进程切换。下一检查点为双架构原盘 lmbench、libcbench、cyclictest。

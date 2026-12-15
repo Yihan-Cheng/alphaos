@@ -27,6 +27,8 @@ def main():
     parser.add_argument('--arch', required=True, choices=['riscv64', 'loongarch64'])
     parser.add_argument('--timeout', type=int, default=3600)
     parser.add_argument('--container-digest', required=True)
+    parser.add_argument('--auxiliary-disk', action='store_true',
+                        help='Attach disk.img (RV64) or disk-la.img (LA64) under -snapshot')
     args = parser.parse_args()
     lock = json.loads((ROOT / 'tests/resources.lock.json').read_text())
     image = lock['official_release_images'][args.arch]
@@ -65,6 +67,14 @@ def main():
     else:
         command += ['-device', 'virtio-blk-pci,drive=x0', '-device',
                     'virtio-net-pci,netdev=net0', '-netdev', 'user,id=net0']
+    aux = None
+    if args.auxiliary_disk:
+        aux = ROOT / ('disk.img' if args.arch == 'riscv64' else 'disk-la.img')
+        if not aux.is_file():
+            parser.error(f'Missing auxiliary disk {aux}')
+        device = ('virtio-blk-device,drive=x1,bus=virtio-mmio-bus.1'
+                  if args.arch == 'riscv64' else 'virtio-blk-pci,drive=x1')
+        command += ['-drive', f'file={aux},if=none,format=raw,id=x1', '-device', device]
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
     out = ROOT / 'tests/results' / (stamp + '-official-release-' + args.arch)
     out.mkdir(parents=True)
@@ -78,12 +88,15 @@ def main():
         'aggregate_scope': 'THIS_ARCHITECTURE_ONLY_REFERENCE_FORMULA_NOT_PLATFORM_TOTAL',
         'scope': 'OFFICIAL_RELEASE_DISK_AND_REFERENCE_JUDGES_LOCAL_EXECUTION',
     }
+    if aux:
+        result['auxiliary_disk_sha256'] = sha(aux)
+        result['scope'] = 'OFFICIAL_RELEASE_WITH_OPTIONAL_DATA_VOLUME_AND_REFERENCE_JUDGES_LOCAL_EXECUTION'
     (out / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
     (out / 'README.md').write_text(
         '# Official release test execution\n\n'
         'Run inside the pinned official container from the repository root:\n\n'
         f'```bash\npython3 automation/eval_official.py --arch {args.arch} '
-        f'--timeout {args.timeout} --container-digest {args.container_digest}\n```\n\n'
+        f'{"--auxiliary-disk " if aux else ""}--timeout {args.timeout} --container-digest {args.container_digest}\n```\n\n'
         'The release disk is immutable under QEMU -snapshot. serial.log is unedited. '
         'Timeout, missing groups and parser errors are retained; local raw scores are not platform grades.\n')
     timed_out = False
@@ -138,7 +151,9 @@ def main():
     result['status'] = 'FAILED' if result['kernel_panic'] or (process.returncode != 0 and not timed_out) else (
         'PARTIAL_TIMEOUT' if timed_out else 'EXECUTED')
     result['official_disk_unchanged'] = sha(disk) == image['uncompressed_sha256']
-    if not result['official_disk_unchanged']:
+    if aux:
+        result['auxiliary_disk_unchanged'] = sha(aux) == result['auxiliary_disk_sha256']
+    if not result['official_disk_unchanged'] or not result.get('auxiliary_disk_unchanged', True):
         result['status'] = 'FAILED'
     (out / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
     print(out.relative_to(ROOT), result['status'], 'reference aggregate:', result['reference_aggregate'])

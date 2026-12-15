@@ -49,10 +49,12 @@ impl File for RtcFile {
 
     fn ioctl(&self, _cmd: usize, rtc_ptr: usize) -> SysResult {
         let task = current_task().unwrap().clone();
-        UserPtrRaw::new(rtc_ptr as *mut RtcTime)
+        // A fault during copyout takes the VM lock again. Drop the validation
+        // guard at the statement boundary before touching user memory.
+        let output = UserPtrRaw::new(rtc_ptr as *mut RtcTime)
             .ensure_write(&mut task.vm_space.lock())
-            .ok_or(SysError::EFAULT)?
-            .write(RtcTime::default());
+            .ok_or(SysError::EFAULT)?;
+        output.write(RtcTime::default());
         Ok(0)
     }
 }
