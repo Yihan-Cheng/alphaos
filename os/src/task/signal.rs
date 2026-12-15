@@ -52,12 +52,7 @@ impl TaskControlBlock {
         self.with_mut_sig_manager(|manager| {
             manager.receive(sig);
             self.signal_work.store(true, Ordering::Release);
-            let wake = if manager.wake_sigs.is_empty() {
-                !manager.blocked_sigs | SigSet::SIGKILL | SigSet::SIGSTOP
-            } else {
-                manager.wake_sigs
-            };
-            if wake.contain_sig(sig.si_signo)
+            if manager.wake_sigs.contain_sig(sig.si_signo)
                 && (self.is_interruptable() || self.is_stopped())
             {
                 //info!("[TCB]: tid {} has been wake up", self.gettid());
