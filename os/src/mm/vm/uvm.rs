@@ -977,7 +977,7 @@ impl UserVmArea {
 
     fn unmap(&self, page_table: &mut PageTable) {
         // Keep frames pinned until all stale translations have been removed.
-        let batch = !cfg!(feature = "smp") && self.frames.len() >= 32;
+        let batch = !cfg!(feature = "smp") && self.frames.len() >= 8;
         for &vpn in self.frames.keys() {
             page_table.unmap(vpn);
             if !batch {
@@ -1244,6 +1244,9 @@ impl PageFaultProcessor {
                     .expect("vpn is already mapped");
             frames.insert(vpn, ZERO_PAGE_ARC.clone());
         }
+        // LoongArch64 tlbrefill caches invalid (V=0) PTEs in TLB, so invtlb is mandatory.
+        // RISC-V Sv39 hardware never caches V=0 PTEs, so skipping sfence.vma avoids TB exits.
+        #[cfg(target_arch = "loongarch64")]
         unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
         Ok(())
     }
