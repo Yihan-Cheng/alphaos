@@ -1487,7 +1487,8 @@ impl UserLazyFaultHandler for UserMmapHandler {
         access_type: PageFaultAccessType,
     ) -> Result<(), ()> {
         let vma_file = vma.file.clone();
-        let end_vpn = vma.range_va.end.ceil().0.min(vpn.0 + FAULT_AROUND_PAGES);
+        const FILE_FAULT_AROUND_PAGES: usize = 64;
+        let end_vpn = vma.range_va.end.ceil().0.min(vpn.0 + FILE_FAULT_AROUND_PAGES);
         if let UserVmFile::File(file) = vma_file {
             // file mapping
             let base_vpn = vma.range_va.start.floor().0;
@@ -1534,6 +1535,7 @@ impl UserLazyFaultHandler for UserMmapHandler {
                     break;
                 }
                 vma.frames.insert(next_vpn, page.frame());
+                #[cfg(target_arch = "loongarch64")]
                 unsafe { Instruction::tlb_flush_addr(next_vpn.start_addr().0); }
             }
             Ok(())

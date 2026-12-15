@@ -81,9 +81,9 @@ impl InstructionHal for Instruction {
         tp
     }
     
+    #[inline(always)]
     fn set_float_status_clean() {
-        unsafe {
-            register::sstatus::set_fs(register::sstatus::FS::Clean);
-        }
+        // trap_return immediately restores trap_cx.sstatus via csrw sstatus, t0,
+        // so writing sstatus.FS here was a redundant QEMU-TB-breaking CSR write.
     }
 }

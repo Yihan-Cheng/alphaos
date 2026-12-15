@@ -6,7 +6,7 @@ use alloc::{string::String, sync::{Arc, Weak}, vec::Vec};
 use downcast_rs::{impl_downcast, Downcast, DowncastSync};
 
 use super::SuperBlock;
-use crate::{fs::{page::{cache::PageCache, page::Page}, Xstat, XstatMask}, generate_atomic_accessors, generate_lock_accessors, generate_with_methods, sync::mutex::SpinLock, syscall::{SysError, SysResult}, timer::{clock::{CLOCK_DEVIATION, CLOCK_MONOTONIC, CLOCK_REALTIME}, ffi::TimeSpec, get_current_time, get_current_time_duration}};
+use crate::{fs::{page::{cache::PageCache, page::Page}, Xstat, XstatMask}, generate_atomic_accessors, generate_lock_accessors, generate_with_methods, sync::mutex::SpinLock, syscall::{SysError, SysResult}, timer::{clock::{CLOCK_DEVIATION, CLOCK_MONOTONIC, CLOCK_REALTIME}, ffi::TimeSpec, get_coarse_time_duration, get_current_time, get_current_time_duration}};
 use crate::fs::Kstat;
 
 /// the base Inode of all file system
@@ -37,7 +37,7 @@ pub struct InodeInner {
 impl InodeInner {
     /// create a inner using super block
     pub fn new(super_block: Option<Weak<dyn SuperBlock>>, mode: InodeMode, size: usize) -> Self {
-        let current = get_current_time_duration();
+        let current = get_coarse_time_duration();
         let ts: TimeSpec = unsafe {
             (CLOCK_DEVIATION[CLOCK_REALTIME] + current).into()
         };
@@ -66,7 +66,7 @@ impl InodeInner {
     }
     /// update access time
     pub fn update_atime(&self) {
-        let current = get_current_time_duration();
+        let current = get_coarse_time_duration();
         let ts: TimeSpec = unsafe {
             (CLOCK_DEVIATION[CLOCK_REALTIME] + current).into()
         };
@@ -74,7 +74,7 @@ impl InodeInner {
     }
     /// update modified time
     pub fn update_mtime(&self) {
-        let current = get_current_time_duration();
+        let current = get_coarse_time_duration();
         let ts: TimeSpec = unsafe {
             (CLOCK_DEVIATION[CLOCK_REALTIME] + current).into()
         };

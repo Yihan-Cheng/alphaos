@@ -91,15 +91,19 @@ impl InstructionHal for Instruction {
         tp
     }
     
+    #[inline]
     fn set_float_status_clean() {
         let cpuid = register::cpuid::read().core_id();
         #[allow(static_mut_refs)]
         unsafe {
-            if FP_REG_DIRTY[cpuid] {
+            let desired = if FP_REG_DIRTY[cpuid] {
                 FP_REG_DIRTY[cpuid] = false;
-                register::euen::set_fpe(true);
+                true
             } else {
-                register::euen::set_fpe(false);
+                false
+            };
+            if register::euen::read().fpe() != desired {
+                register::euen::set_fpe(desired);
             }
         }
     }

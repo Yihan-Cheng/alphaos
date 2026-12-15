@@ -50,9 +50,39 @@ pub fn get_current_time_ns() -> usize {
     scale_ticks(Timer::read(), NSEC_PER_SEC, Timer::get_timer_freq())
 }
 
+static CACHED_TICKS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[inline(always)]
+pub fn update_coarse_ticks(ticks: usize) {
+    CACHED_TICKS.store(ticks, core::sync::atomic::Ordering::Relaxed);
+}
+
+#[inline(always)]
+pub fn get_coarse_time_ticks() -> usize {
+    let t = CACHED_TICKS.load(core::sync::atomic::Ordering::Relaxed);
+    if t != 0 {
+        t
+    } else {
+        let now = Timer::read();
+        CACHED_TICKS.store(now, core::sync::atomic::Ordering::Relaxed);
+        now
+    }
+}
+
+/// Coarse time duration without triggering a hardware rdtime / host clock_gettime.
+#[inline]
+pub fn get_coarse_time_duration() -> Duration {
+    let cycles = get_coarse_time_ticks();
+    let freq = Timer::get_timer_freq();
+    let secs = cycles / freq;
+    let nanos = scale_ticks(cycles % freq, NSEC_PER_SEC, freq);
+    Duration::new(secs as u64, nanos as u32)
+}
+
 /// get current time in duration
 pub fn get_current_time_duration() -> Duration {
     let cycles = Timer::read();
+    update_coarse_ticks(cycles);
     let freq = Timer::get_timer_freq();
     let secs = cycles / freq;
     let nanos = scale_ticks(cycles % freq, NSEC_PER_SEC, freq);
@@ -62,6 +92,7 @@ pub fn get_current_time_duration() -> Duration {
 /// set the next timer interrupt dynamically aligned to the earliest pending timer
 pub fn set_next_trigger() {
     let now = get_current_time();
+    update_coarse_ticks(now);
     let freq = Timer::get_timer_freq();
     let max_delta = freq / TICKS_PER_SEC;
     let min_delta = (freq / 12_500).max(1);

@@ -56,7 +56,14 @@ impl TimeRecorder {
     #[inline]
     /// kernel time method
     pub fn kernel_time(&self) -> Duration {
-        duration(self.kernel_time)
+        let now = Timer::read();
+        super::update_coarse_ticks(now);
+        let extra = if self.kernel_start != 0 && now > self.kernel_start {
+            now - self.kernel_start
+        } else {
+            0
+        };
+        duration(self.kernel_time + extra)
     } 
     /// time for cacluating cpu usage
     pub fn processor_time(&self) -> Duration {
@@ -68,27 +75,29 @@ impl TimeRecorder {
         self.child_kernel_time += child_kernel_time;
     }
     /// for switch_to_current_task recording 
+    #[inline(always)]
     pub fn record_switch_in(&mut self) {
-        let current_time = Timer::read();
-        self.kernel_start = current_time;
+        self.kernel_start = super::get_coarse_time_ticks();
     }
     /// for switch_out_current_task recording
+    #[inline(always)]
     pub fn record_switch_out(&mut self) {
-        let current_time = Timer::read();
-        let kernel_time_slice = current_time - self.kernel_start;
-        self.kernel_time += kernel_time_slice;
+        let current_time = super::get_coarse_time_ticks();
+        self.kernel_time += current_time.saturating_sub(self.kernel_start);
     }
     /// for trap recording: from user to kernel
+    #[inline(always)]
     pub fn record_trap(&mut self){
-        let current_time = Timer::read();
+        let current_time = super::get_coarse_time_ticks();
         self.kernel_start = current_time;
-        self.user_time += current_time - self.user_start;
+        self.user_time += current_time.saturating_sub(self.user_start);
     }
     /// for trap_return recording: form kernel to user
+    #[inline(always)]
     pub fn record_trap_return(&mut self){
-        let current_time = Timer::read();
+        let current_time = super::get_coarse_time_ticks();
         // Only charge time since trap entry or the latest resumption.
-        self.kernel_time += current_time - self.kernel_start;
+        self.kernel_time += current_time.saturating_sub(self.kernel_start);
         self.user_start = current_time;
     }
 }
