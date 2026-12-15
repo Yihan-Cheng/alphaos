@@ -59,17 +59,16 @@ pub struct SumGuard {}
 
 impl SumGuard{
     #[allow(dead_code)]
-    /// Create a new [`SumGuard`]
+    #[inline(always)]
+    /// Create a new [`SumGuard`] (no-op: SUM is persistently enabled on RV64 and unused on LA64)
     pub fn new() -> Self{
-        current_processor().env_mut().sum_inc();
         Self{}
     }
 }
 
 impl Drop for SumGuard {
-    fn drop(&mut self) {
-        current_processor().env_mut().sum_dec();
-    }
+    #[inline(always)]
+    fn drop(&mut self) {}
 }
 
 impl Clone for SumGuard {
