@@ -409,6 +409,23 @@ pub async fn sys_recvfrom(
         table.get_file(sockfd)})?
         .downcast_arc::<socket::Socket>()
         .map_err(|_| SysError::ENOTSOCK)?;
+    // Already queued TCP bytes need no intermediate allocation. Validate
+    // just the readable prefix and release the mapping before any await.
+    // Keep the buffered path for address writes, waits and fault handling.
+    if addr == 0 && _flags == 0 && len != 0 {
+        if let Sock::TCP(tcp) = &socket_file.sk {
+            let ready = len.min(tcp.queued_bytes());
+            if ready != 0 {
+                let out = UserSliceRaw::new(buf as *mut u8, ready)
+                    .ensure_write(&mut task.get_vm_space().lock());
+                if let Some(out) = out {
+                    if let Some(n) = tcp.recv_queued(out.to_mut()) {
+                        return Ok(n as isize);
+                    }
+                }
+            }
+        }
+    }
     // Buffer the message until all socket waits and address writes finish.
     // User-address validation and the copy use the current mapping after the wait.
     let mut data = vec![0; len.min(256 * 1024)];

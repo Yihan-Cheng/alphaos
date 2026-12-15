@@ -13,6 +13,12 @@ use smoltcp::{
 };
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+static TCP_OBSERVERS: AtomicUsize = AtomicUsize::new(0);
+
+pub(super) fn observes_tcp() -> bool {
+    TCP_OBSERVERS.load(Ordering::Acquire) != 0
+}
+
 static UDP_OBSERVERS: AtomicUsize = AtomicUsize::new(0);
 
 pub(super) fn observes_udp() -> bool {
@@ -28,6 +34,9 @@ impl RawSocket {
     pub fn new(protocol: IpProtocol) -> Self {
         let socket = SocketSetWrapper::new_raw_socket(protocol);
         let handle = SOCKET_SET.add_socket(socket);
+        if protocol == IpProtocol::Tcp {
+            TCP_OBSERVERS.fetch_add(1, Ordering::AcqRel);
+        }
         if protocol == IpProtocol::Udp {
             UDP_OBSERVERS.fetch_add(1, Ordering::AcqRel);
         }
@@ -152,6 +161,9 @@ impl RawSocket {
     fn remove(&self) {
         if let Some(handle) = self.handle.exclusive_access().take() {
             SOCKET_SET.remove(handle);
+            if self.protocol == IpProtocol::Tcp {
+                TCP_OBSERVERS.fetch_sub(1, Ordering::AcqRel);
+            }
             if self.protocol == IpProtocol::Udp {
                 UDP_OBSERVERS.fetch_sub(1, Ordering::AcqRel);
             }

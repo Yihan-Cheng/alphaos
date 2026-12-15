@@ -1,5 +1,21 @@
 # 01 · 进度与计划
 
+## B 线本地 TCP 数据路径
+
+12/15 · Codex / b-storage-net，基线 4377c41。范围 os/src/net/{mod,raw,tcp,tcp_loopback}.rs、os/src/syscall/net.rs、tests/guest/tcp_local_stream.c、tests/results/b-local-stream、00—04 和看板。仅提交 GitHub B 分支。[执行与证据](02-build-and-test.md#b-线回环-tcp-回归) · [方案取舍](04-technical-decisions.md#d06-04--回环-tcp-数据传递)
+
+定版 direct 在 20260510 离线容器中通过 make test，宿主 3/3、双架构内核构建成功。每架构均通过 35 对并发连接、队满回绕、提前读、半关闭、超大请求切回协议栈、跨页接收和信号中断。原队列版连续写 900000 字节分别短写 2 / 4 次，仅修复配对后的写入仍在延迟接受时各短写 1 次，定版两种时序均为 0 次且逐字节相同。信号用例增加管道确认后，late 两架构均超时，定版能在读者腾出空间前返回实际写入的 144 字节。
+
+正常入口下每架构延迟建连 60/60，断流 16/16、慢读关闭 4/4、等待排空上限与超时重置均通过，权限 88 项和复制 15749 组无失败。文件读写、通知、混合等待与 UDP 专项通过，以上运行器和 QEMU 均退出 0。见 direct.build、direct.log、direct.extras、verify.txt 和 guest-hash.txt。
+
+固定量计时 pbase → pdirect，五轮中位数相加，RV64 / LA64 的 1000 字节 TCP 收发耗时分别下降 75.78% / 70.72%，16 KiB 下降 74.37% / 69.00%。其中 plate → pdirect 减少了已排队数据的临时缓冲和等待登记，16 KiB 进一步下降 42.52% / 33.83%。UDP 各尺寸耗时变化 −0.15% 至 +2.98%，文件四项合计变化在 1% 内。见 directfixed.txt。
+
+公开盘五组 direct1、direct2 网络合计 80.9792、81.1919。iperf 48/48、netperf 40/40，TCP_STREAM 八次均运行 1.00 秒。basic、BusyBox、Lua 逐项持平，BusyBox 既有 kill 10 仍未得分。原定对照 a3、a4 网络均分 77.5235，其中 a4 的 RV64 musl 并行 TCP 控制连接重置，iperf 仅 47/48，相关条目为 0 分。两轮差值 +3.5621 包含原版失败，不用作稳定增益。见 confirm.log。
+
+补跑原版 a5 的 RV64 glibc 反向 UDP 也出现控制连接重置，完整性检查退出 1，见 extra_control.log。两轮失败均保留，不计入完整轮对照。以同一时段脚本均成功的原版 a2、a3 对照，iperf 42.5520 → 44.5463，netperf 36.1938 → 36.5392，网络均分 78.7458 → 81.0856（+2.3397）。四列网络合计各增加 0.44—0.78 分。iperf TCP 吞吐 12/12 提高，分项涨幅中位数 72.13%。两组 UDP 得分合计下降约 0.10，netperf TCP_CRR 也有回退。原版 TCP_STREAM 均只运行约 0.01 秒，不能把这项的吞吐比值解释为等时增速。见 early-pair.txt 和 alt.txt。
+
+下一检查点为 UDP、TCP 短连接和控制连接重置。未重跑 IOzone、LTP、整盘或平台，未验证 SMP 和原始 TCP 观察，不据此放行主线或送测。
+
 ## B 线回环流量对照
 
 12/14—15 · Codex / b-storage-net，基线 3889b49。范围为内核复制路径 os/build.rs、os/src/lang_items.rs、os/src/copy-*.S、tests/guest、tests/results/b-tcp-stream、00—03 和看板。仅提交 GitHub B 分支。下一检查点是并行收发的调度和控制连接重置。[执行区域](02-build-and-test.md#b-线整块复制回归)

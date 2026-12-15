@@ -2,6 +2,22 @@
 
 需要按阶段执行验收而非查完整手册时，直接进入 [阶段时间线与复现记录](stage-records/README.md)。
 
+## B 线回环 TCP 回归
+
+沿用下文的 20260510 离线镜像与只读公开盘。本机执行目录为 `/home/gbg61/alphaos-b-storage-net/tests/results/b-local-stream`。该目录 README.md 记录基线、各版补丁、命令、退出码和证据文件。先在独立仓库根目录运行 `make test`。备好两个架构的 musl 工具链后编译新探针。
+
+```bash
+set -e
+for arch in riscv64 loongarch64; do
+    "$arch-linux-musl-gcc" -static -fno-pie -no-pie -Wall -Werror -O2 \
+        tests/guest/tcp_local_stream.c -o "/tmp/tcp_local_stream-$arch"
+done
+```
+
+分别将对应的静态程序装入带 musl BusyBox 的独立可写测试盘根目录，命名为 `/tcp_local_stream`，在盘内 `/musl/local_testcode.sh` 写入一行 `/tcp_local_stream`。用正常入口单核启动，预期两种接受时机都显示 `bytes=900000 short=0`，还有 `LOCAL interrupt PASS`、`LOCAL receive range PASS`、`LOCAL_STREAM PASS`，运行器和 QEMU 都退出 0。信号用例按本版 256 KiB 窗口验证，若改窗口需同步检查填充量。
+
+另跑下文的慢读、文件和连接用例。固定指令计时用 `-icount shift=3,sleep=off,align=off`，统计 path_cost 第 1—5 轮的各操作耗时中位数再求和。公开盘关闭该选项，限制入口为 basic、BusyBox、Lua、netperf、iperf，保持原脚本和判分器。除核对脚本结果，还要从 TCP_STREAM 输出的 Elapsed Time 列核对实际时长，检查 iperf 的接收端记录及 UDP 丢包。
+
 ## B 线整块复制回归
 
 沿用下节环境和私有盘。执行目录为 `/home/gbg61/alphaos-b-storage-net/tests/results/b-tcp-stream`。构建、公开盘顺序、判分、指令计时及证据入口见该目录 README.md。在已安装两架构 musl 工具链的容器仓库根目录，可用以下命令额外生成两份独立探针。

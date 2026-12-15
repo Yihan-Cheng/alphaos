@@ -18,6 +18,7 @@ pub mod crypto;
 pub mod socket;
 /// TCP Module
 pub mod tcp;
+mod tcp_loopback;
 /// udp Module
 pub mod udp;
 mod udp_loopback;
