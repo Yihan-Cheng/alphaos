@@ -62,6 +62,7 @@ impl PollIo for TmpFile {
         let pos = self.pos();
         let inode = self.inode()?;
         let size = if inode.downcast_ref::<crate::fs::tmpfs::inode::TmpInode>().is_some() {
+            inode.check_write_mount()?;
             let written = inode.cache_write_at(pos, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?;
             if written > 0 {
                 if let Some(ref inner_inode) = self.inode {

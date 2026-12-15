@@ -1244,6 +1244,7 @@ impl PageFaultProcessor {
                     .expect("vpn is already mapped");
             frames.insert(vpn, ZERO_PAGE_ARC.clone());
         }
+        unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
         Ok(())
     }
 
@@ -1533,6 +1534,7 @@ impl UserLazyFaultHandler for UserMmapHandler {
                     break;
                 }
                 vma.frames.insert(next_vpn, page.frame());
+                unsafe { Instruction::tlb_flush_addr(next_vpn.start_addr().0); }
             }
             Ok(())
         } else if let UserVmFile::Shm(shm) = vma_file {
