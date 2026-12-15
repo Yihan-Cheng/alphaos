@@ -52,26 +52,15 @@ pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
             .ensure_read(&mut task.get_vm_space().lock())
             .ok_or(SysError::EFAULT)?;
     let buf = user_buf.to_ref();
-    let ret = write_file(&*file, None, buf).await?;
-    if ret != 0 { fanotify::emit(&file, fanotify::MODIFY); }
-
-    // let start = buf & !(Constant::PAGE_SIZE - 1);
-    // let end = buf + len;
-    // let mut ret = 0;
-    // for aligned_va in (start..end).step_by(Constant::PAGE_SIZE) {
-    //     let va = aligned_va.max(buf);
-    //     let len = (Constant::PAGE_SIZE - (va % Constant::PAGE_SIZE)).min(end - va);
-    //     let va = VirtAddr::from(va);
-    //     let pa = task.with_mut_vm_space(|vm| {
-    //         translate_uva_checked(vm, va, PageFaultAccessType::READ).unwrap()
-    //     });
-    //     let data = pa.get_slice(len);
-    //     ret += file.write(data).await?;
-    // }
-
-    return Ok(ret as isize);
+    let written = match file.downcast_ref::<Ext4File>() {
+        Some(ext4) => ext4.write_cached(None, buf)?,
+        None => file.write(buf).await?,
+    };
+    if written != 0 {
+        fanotify::emit(&file, fanotify::MODIFY);
+    }
+    Ok(written as isize)
 }
-
 
 /// syscall: read
 pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
@@ -86,7 +75,23 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
             .ensure_write(&mut task.get_vm_space().lock())
             .ok_or(SysError::EFAULT)?;
     let buf = user_buf.to_mut();
-    let mut read = core::pin::pin!(read_file(&*file, None, buf));
+    let read_size = match file.downcast_ref::<Ext4File>() {
+        Some(ext4) => ext4.read_cached(None, buf)?,
+        None => read_interruptible(&task, &*file, buf).await?,
+    };
+    if read_size != 0 {
+        fanotify::emit(&file, fanotify::ACCESS);
+    }
+    Ok(read_size as isize)
+}
+
+// Construct the poll and signal state only for files that may suspend.
+async fn read_interruptible(
+    task: &Arc<TaskControlBlock>,
+    file: &dyn File,
+    buf: &mut [u8],
+) -> Result<usize, SysError> {
+    let mut read = file.read(buf);
     let mut interrupted = None;
     let result = poll_fn(|cx| {
         if let Poll::Ready(result) = read.as_mut().poll(cx) {
@@ -109,11 +114,7 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
     if interrupted.is_some() {
         task.set_running();
     }
-    let read_size = result?;
-    if read_size != 0 {
-        fanotify::emit(&file, fanotify::ACCESS);
-    }
-    Ok(read_size as isize)
+    result
 }
 
 /// syscall: close

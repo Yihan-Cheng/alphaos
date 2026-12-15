@@ -63,7 +63,15 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
         if align_log2 > self.align_log2 {
             log::warn!("BitMapFrameAllocator cannot support align to {:#x}", 1 << align_log2);
         }
-        let mut start = match self.inner.alloc_contiguous(None, size, align_log2) {
+        // A page-cache miss and most virtio request descriptors need one
+        // page. Descend the free bitmap once instead of searching for a
+        // contiguous range and walking it again to mark the page used.
+        let free = if size == 1 && align_log2 == 0 {
+            self.inner.alloc()
+        } else {
+            self.inner.alloc_contiguous(None, size, align_log2)
+        };
+        let mut start = match free {
             Some(v) => v,
             None => {
                 log::warn!("cannot alloc size: {size}, align_log2: {align_log2}, last: {}", self.last);
@@ -82,7 +90,11 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
             return;
         }
         let start = range_ppn.start.0 - self.range.start.0;
-        assert!(self.inner.dealloc_contiguous(start, size));
+        if size == 1 {
+            assert!(self.inner.dealloc(start));
+        } else {
+            assert!(self.inner.dealloc_contiguous(start, size));
+        }
         self.last += size;
     }
     

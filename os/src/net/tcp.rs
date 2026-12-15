@@ -219,12 +219,25 @@ impl TcpSocket {
         yield_now().await;
         // A local service may be starting or rebinding. Give runnable peers
         // a bounded chance before the SYN, never retry a refused handshake.
-        if addr.addr == LOCAL_IPV4 && !self.nonblock() {
-            for _ in 0..3 {
-                if !LISTEN_TABLE.can_listen(addr.port) {
+        if addr.addr == LOCAL_IPV4 && !self.nonblock() && LISTEN_TABLE.can_listen(addr.port) {
+            // A yield can reschedule the connector itself. On a single
+            // CPU prefer a short time budget while another task is ready
+            // over assuming a fixed number of yields ran the listener.
+            let start = crate::timer::get_current_time_us();
+            let mut turns = 0;
+            loop {
+                if cfg!(feature = "smp") {
+                    if turns == 3 { break; }
+                } else if !crate::executor::has_ready_peer()
+                    || crate::timer::get_current_time_us().wrapping_sub(start) >= 1_000
+                {
                     break;
                 }
                 yield_now().await;
+                turns += 1;
+                if !LISTEN_TABLE.can_listen(addr.port) {
+                    break;
+                }
             }
         }
         // now change the state to connecting , wait for poll connect event

@@ -428,11 +428,24 @@ pub async fn sys_recvfrom(
     }
     // Buffer the message until all socket waits and address writes finish.
     // User-address validation and the copy use the current mapping after the wait.
-    let mut data = vec![0; len.min(256 * 1024)];
-    task.set_interruptable();
-    let received = socket_file.sk.recv(&mut data).await;
-    task.set_running();
-    let (bytes, remote_endpoint) = received?;
+    // An already queued local packet owns its bytes. Move that allocation
+    // out of the inbox before accessing either user address, keeping the
+    // same truncation, address writeback and fault semantics as other UDP.
+    let queued = match &socket_file.sk {
+        Sock::UDP(udp) if _flags == 0 => udp.take_queued(),
+        _ => None,
+    };
+    let (data, bytes, remote_endpoint) = if let Some((packet, peer)) = queued {
+        let n = len.min(packet.len());
+        (packet.into_vec(), n, peer)
+    } else {
+        let mut data = vec![0; len.min(256 * 1024)];
+        task.set_interruptable();
+        let received = socket_file.sk.recv(&mut data).await;
+        task.set_running();
+        let (n, peer) = received?;
+        (data, n, peer)
+    };
     if addr != 0 {
         sockaddr_writer(&task, addr, addrlen, SockAddr::from_endpoint(remote_endpoint))?;
     }

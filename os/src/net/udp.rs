@@ -1,6 +1,6 @@
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use fatfs::{info, warn};
 use lwext4_rust::bindings::EEXIST;
 use rand::{rngs::SmallRng, Rng, SeedableRng};
@@ -208,15 +208,27 @@ impl UdpSocket {
         }
     }
 
+    pub(crate) fn take_queued(&self) -> Option<(Box<[u8]>, IpEndpoint)> {
+        self.loopback.pop(None)
+    }
+
     pub async fn recv(&self, data: &mut [u8]) -> SockResult<(usize, IpEndpoint)> {
         if self.local_endpoint.read().is_none() {
             log::debug!("socket send failed: not bound");
             return Err(SysError::ENOTCONN);
         }
+        let copy = |dst: &mut [u8], (packet, source): (Box<[u8]>, IpEndpoint)| {
+            let n = dst.len().min(packet.len());
+            dst[..n].copy_from_slice(&packet[..n]);
+            (n, source)
+        };
+        if let Some(packet) = self.take_queued() {
+            return Ok(copy(data, packet));
+        }
         let waker = get_waker().await;
         let result = self.block_on(||{
-            if let Some(datagram) = self.loopback.receive(data, &waker) {
-                return Ok(datagram);
+            if let Some(datagram) = self.loopback.pop(Some(&waker)) {
+                return Ok(copy(data, datagram));
             }
             SOCKET_SET.with_socket_mut::<smoltcp::socket::udp::Socket,_,_>(self.handle, |socket|{
                 if socket.can_recv() {

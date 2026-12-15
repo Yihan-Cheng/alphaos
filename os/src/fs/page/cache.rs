@@ -128,6 +128,15 @@ impl PageCache {
             for page_idx in remove_page_idxs {
                 pages.remove(&page_idx);
             }
+            // Bytes past the new EOF must not reappear when a later
+            // partial write extends this same resident page.
+            let tail = tsize % PAGE_SIZE;
+            if tail != 0 {
+                if let Some(page) = pages.get(&(tsize - tail)) {
+                    static ZEROES: [u8; PAGE_SIZE] = [0; PAGE_SIZE];
+                    page.write_at(tail, &ZEROES[..PAGE_SIZE - tail]);
+                }
+            }
             self.end.store(tsize, Ordering::Release);
             return removed;
         }

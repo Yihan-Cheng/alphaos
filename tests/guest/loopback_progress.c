@@ -95,6 +95,54 @@ static void udp(void) {
     puts("UDP queue PASS");
 }
 
+// Keep five queues active, with a bounded number of packets outstanding
+// on each. Check the source and the full payload in both directions.
+static void udp_parallel(void) {
+    enum { STREAMS = 5, ROUNDS = 24, BURST = 3, LEN = 32768 };
+    static unsigned char payload[LEN], expected[LEN];
+    int rx[STREAMS], tx[STREAMS];
+    for (int i = 0; i < STREAMS; ++i) {
+        struct sockaddr_in src = local(31500 + i), dst = local(31600 + i);
+        tx[i] = socket(AF_INET, SOCK_DGRAM, 0);
+        rx[i] = socket(AF_INET, SOCK_DGRAM, 0);
+        CHECK(tx[i] >= 0 && rx[i] >= 0);
+        CHECK(!bind(tx[i], (void *)&src, sizeof src));
+        CHECK(!bind(rx[i], (void *)&dst, sizeof dst));
+        CHECK(!connect(tx[i], (void *)&dst, sizeof dst));
+        CHECK(!connect(rx[i], (void *)&src, sizeof src));
+    }
+    pid_t child = fork();
+    CHECK(child >= 0);
+    for (int round = 0; round < ROUNDS; ++round) {
+        int sending = (child == 0) == (round % 2 == 0);
+        for (int seq = 0; seq < BURST; ++seq) {
+            for (int i = 0; i < STREAMS; ++i) {
+                int fd = child ? rx[i] : tx[i];
+                unsigned id = (round * BURST + seq) * STREAMS + i;
+                memset(expected, id, LEN);
+                memcpy(expected, &id, sizeof id);
+                if (sending) {
+                    CHECK(send(fd, expected, LEN, 0) == LEN);
+                } else {
+                    struct sockaddr_in from = {0};
+                    socklen_t size = sizeof from;
+                    CHECK(recvfrom(fd, payload, LEN, 0, (void *)&from, &size) == LEN);
+                    CHECK(size == sizeof from && from.sin_port == htons((child ? 31500 : 31600) + i));
+                    CHECK(from.sin_addr.s_addr == htonl(INADDR_LOOPBACK));
+                    CHECK(!memcmp(payload, expected, LEN));
+                }
+            }
+        }
+    }
+    if (!child) _exit(0);
+    join(child);
+    for (int i = 0; i < STREAMS; ++i) {
+        close(rx[i]);
+        close(tx[i]);
+    }
+    puts("UDP parallel PASS");
+}
+
 static unsigned char pattern(size_t i) {
     return (unsigned char)(i * 37 + i / 4096);
 }
@@ -153,6 +201,7 @@ int main(void) {
     setbuf(stdout, NULL);
     alarm(60);
     udp();
+    udp_parallel();
     tcp();
     return 0;
 }

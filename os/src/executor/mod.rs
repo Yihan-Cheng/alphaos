@@ -114,6 +114,12 @@ fn local_queue() -> &'static RunQueue {
     &RUN_QUEUES[crate::processor::processor::current_processor_id()]
 }
 
+/// Scheduling hint only. Never use a negative result to skip a wakeup.
+pub(crate) fn has_ready_peer() -> bool {
+    let ready = local_queue().ready.lock();
+    ready.wakeup.is_some() || !ready.normal.is_empty() || !ready.realtime.is_empty()
+}
+
 pub fn begin_user_poll() {
     local_queue().deferred_tick.store(false, Ordering::Relaxed);
 }

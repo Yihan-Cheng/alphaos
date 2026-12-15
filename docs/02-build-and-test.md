@@ -2,6 +2,24 @@
 
 需要按阶段执行验收而非查完整手册时，直接进入 [阶段时间线与复现记录](stage-records/README.md)。
 
+## B 线存储与网络联合回归
+
+本机原始日志、内核指纹、分段计时插件、运行脚本及完整复现命令在 `/home/gbg61/alphaos-b-storage-net/tests/results/b-path-1215/README.md`。该目录不入库。在独立副本中用 20260510 离线镜像执行 `make test`，按下文分别编译两架构的私有盘程序。
+
+```bash
+set -eu
+for arch in riscv64 loongarch64; do
+    for test in storage_writeback loopback_progress; do
+        "$arch-linux-musl-gcc" -static -fno-pie -no-pie -Wall -Wextra -Werror -O2 \
+            "tests/guest/$test.c" -o "/tmp/$test-$arch"
+    done
+done
+```
+
+每个测试使用单独的可写 ext4 副本，根目录装对应架构的程序，命名为 /probe，提供 /musl/busybox 和仅含 /probe 的 /musl/local_testcode.sh。存储盘还要预置 /scatter，内容为 24 × 4096 个 0xa5。按生产入口启动且保留写入，要求运行器和 QEMU 退出 0。存储应有 WRITEBACK PASS，关机后用 debugfs 导出 /merged、/scatter、/gap-data，按本机 storage 脚本逐字节比较，长度依次为 73982、98304、49157。网络应有 UDP parallel PASS 及原队列和背压成功标记。固定量计时与公开盘的参数区别见下节。
+
+公开盘只读并加 -snapshot，六组回放仅在隔离构建中把入口循环限定为 basic、busybox、lua、iozone、netperf、iperf。整盘使用 make test 产出的原入口内核。逐架构核对内核哈希、组起止、脚本状态和原判分器 JSON，另看接收端时长、报文计数及 IOzone 的 Parent、Max 和 Min xfer。
+
 ## B 线回环 TCP 回归
 
 沿用下文的 20260510 离线镜像与只读公开盘。本机执行目录为 `/home/gbg61/alphaos-b-storage-net/tests/results/b-local-stream`。该目录 README.md 记录基线、各版补丁、命令、退出码和证据文件。先在独立仓库根目录运行 `make test`。备好两个架构的 musl 工具链后编译新探针。

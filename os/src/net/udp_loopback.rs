@@ -168,19 +168,18 @@ impl Inbox {
         if busy { Delivery::Yield } else { Delivery::Queued }
     }
 
-    pub(super) fn receive(&self, dst: &mut [u8], reader: &Waker) -> Option<(usize, IpEndpoint)> {
-        let datagram = {
-            let mut state = self.state.lock();
-            let Some(datagram) = state.datagrams.pop_front() else {
+    // Transfer ownership of exactly one datagram. A zero-length datagram
+    // is a successful dequeue. Only a caller about to wait needs a waker.
+    pub(super) fn pop(&self, reader: Option<&Waker>) -> Option<(Box<[u8]>, IpEndpoint)> {
+        let mut state = self.state.lock();
+        let Some(datagram) = state.datagrams.pop_front() else {
+            if let Some(reader) = reader {
                 state.reader = Some(reader.clone());
-                return None;
-            };
-            state.bytes -= datagram.data.len();
-            datagram
+            }
+            return None;
         };
-        let size = datagram.data.len().min(dst.len());
-        dst[..size].copy_from_slice(&datagram.data[..size]);
-        Some((size, datagram.source))
+        state.bytes -= datagram.data.len();
+        Some((datagram.data, datagram.source))
     }
 
     pub(super) fn readable(&self, reader: &Waker) -> bool {

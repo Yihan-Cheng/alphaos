@@ -46,7 +46,7 @@ use core::any::Any;
 use core::arch::global_asm;
 use core::ops::Deref;
 use core::ptr::{null, null_mut};
-use core::sync::atomic::{AtomicBool, AtomicU32};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32};
 use core::time::Duration;
 use core::{
     ptr::slice_from_raw_parts_mut,
@@ -113,7 +113,7 @@ pub struct TaskControlBlock {
     /// base address of the user stack, can be used in thread create
     pub base_size: AtomicUsize,
     /// status of the task
-    pub task_status: SpinNoIrqLock<TaskStatus>,
+    task_status: AtomicU8,
     // ! mutable in self and other tasks
     /// virtual memory space of the task
     pub vm_space: UPSafeCell<Shared<UserVmSpace>>,
@@ -248,7 +248,6 @@ impl TaskControlBlock {
         fd_table: FdTable,
         children: BTreeMap<Pid, Arc<TaskControlBlock>>,
         thread_group: ThreadGroup,
-        task_status: TaskStatus,
         sig_manager: SigManager,
         cwd: Arc<dyn Dentry>,
         vm_space: UserVmSpace,
@@ -313,9 +312,19 @@ impl TaskControlBlock {
     pub fn get_user_token(&self) -> usize {
         self.vm_space.as_ref().lock().get_page_table().get_token()
     }
-    /// get task_status of the task
+    // Status is a single value. No other field or read-modify-write
+    // operation was protected by the old status lock. Publish changes to
+    // interrupt handlers and other CPUs without masking interrupts on
+    // each check around the userspace boundary.
+    #[inline]
     pub fn get_status(&self) -> TaskStatus {
-        *self.task_status.lock()
+        TaskStatus::from_repr(self.task_status.load(Ordering::Acquire))
+            .expect("invalid task status")
+    }
+
+    #[inline]
+    fn set_status(&self, status: TaskStatus) {
+        self.task_status.store(status as u8, Ordering::Release);
     }
     /// switch to the task's page table
     pub unsafe fn switch_page_table(&self) {
@@ -459,7 +468,7 @@ impl TaskControlBlock {
             exit_code: AtomicUsize::new(0),
             wait_job_event: AtomicUsize::new(0),
             base_size: AtomicUsize::new(user_sp),
-            task_status: SpinNoIrqLock::new(TaskStatus::Ready),
+            task_status: AtomicU8::new(TaskStatus::Ready as u8),
             vm_space: UPSafeCell::new(new_shared(vm_space)),
             parent: new_shared(None),
             children:new_shared(BTreeMap::new()),
@@ -572,7 +581,7 @@ impl TaskControlBlock {
         // alloc a pid and a kernel stack in kernel space
         let tid_handle = tid_alloc();
         // ---- hold parent PCB lock
-        let status = SpinNoIrqLock::new(self.get_status());
+        let status = AtomicU8::new(self.get_status() as u8);
         let leader;
         let is_leader;
         let parent;
@@ -997,8 +1006,8 @@ impl TaskControlBlock {
 
 
 
-#[derive(Copy, Clone, PartialEq)]
-/// 
+#[repr(u8)]
+#[derive(Copy, Clone, PartialEq, strum::FromRepr)]
 pub enum TaskStatus {
     /// task is ready to run
     Ready,

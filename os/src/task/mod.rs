@@ -221,11 +221,11 @@ macro_rules! generate_state_methods {
             paste::paste! {
                 #[allow(unused)]
                 pub fn [<is_ $state:lower>](&self) -> bool {
-                    *self.task_status.lock() == TaskStatus::$state
+                    self.get_status() == TaskStatus::$state
                 }
                 #[allow(unused)]
                 pub fn [<set_ $state:lower>](&self) {
-                    *self.task_status.lock() = TaskStatus::$state
+                    self.set_status(TaskStatus::$state)
                 }
             }
         )+

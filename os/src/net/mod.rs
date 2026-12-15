@@ -462,8 +462,14 @@ impl SocketSetWrapper<'static> {
             socket
         };
         if let smoltcp::socket::Socket::Tcp(mut tcp) = removed {
-            if tcp.remote_endpoint().is_some_and(|peer| peer.addr == LOCAL_IPV4)
-                && tcp.recv_capacity() == 2 * TCP_RX_BUF_LEN
+            // The final ACK in LastAck clears smoltcp's tuple. Only
+            // new_tcp_socket's loopback branch builds this buffer pair.
+            // A detached closed endpoint is reusable even without a peer.
+            let local = match tcp.remote_endpoint() {
+                Some(peer) => peer.addr == LOCAL_IPV4,
+                None => tcp.state() == smoltcp::socket::tcp::State::Closed,
+            };
+            if local && tcp.recv_capacity() == 2 * TCP_RX_BUF_LEN
                 && tcp.send_capacity() == 2 * TCP_TX_BUF_LEN
             {
                 // Detach first: abort must never emit a new RST on the wire.
