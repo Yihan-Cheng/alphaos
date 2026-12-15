@@ -118,7 +118,7 @@ pub struct TaskControlBlock {
     pub(crate) signal_work: AtomicBool,
     // ! mutable in self and other tasks
     /// virtual memory space of the task
-    pub vm_space: UPSafeCell<Shared<UserVmSpace>>,
+    pub vm_space: UPSafeCell<Arc<crate::sync::mutex::SpinLock<UserVmSpace>>>,
     /// Lock-free cached page table root token and ASID for fast context switches
     pub pt_token: AtomicUsize,
     pub pt_asid: AtomicUsize,
@@ -128,7 +128,7 @@ pub struct TaskControlBlock {
     pub children: Shared<BTreeMap<Pid, Arc<TaskControlBlock>>>,
     pub child_waiters: Shared<BTreeMap<Tid, Waker>>,
     /// file descriptor table
-    pub fd_table: Shared<FdTable>,
+    pub fd_table: Arc<crate::sync::mutex::SpinLock<FdTable>>,
     /// thread group which contains this task
     pub thread_group: Shared<ThreadGroup>,
     /// process group id
@@ -333,7 +333,7 @@ impl TaskControlBlock {
         }
     }
     /// get memory space
-    pub fn get_vm_space(&self) -> &Shared<UserVmSpace> {
+    pub fn get_vm_space(&self) -> &Arc<crate::sync::mutex::SpinLock<UserVmSpace>> {
         &self.vm_space
     }
     /// get parent task
@@ -479,13 +479,13 @@ impl TaskControlBlock {
             base_size: AtomicUsize::new(user_sp),
             task_status: AtomicUsize::new(TaskStatus::Ready as usize),
             signal_work: AtomicBool::new(false),
-            vm_space: UPSafeCell::new(new_shared(vm_space)),
+            vm_space: UPSafeCell::new(Arc::new(crate::sync::mutex::SpinLock::new(vm_space))),
             pt_token: AtomicUsize::new(pt_token),
             pt_asid: AtomicUsize::new(pt_asid),
             parent: new_shared(None),
             children:new_shared(BTreeMap::new()),
             child_waiters: new_shared(BTreeMap::new()),
-            fd_table: new_shared(FdTable::new()),
+            fd_table: Arc::new(crate::sync::mutex::SpinLock::new(FdTable::new())),
             thread_group: new_shared(ThreadGroup::new()),
             pgid: new_shared(pgid),
             sig_manager: new_shared(SigManager::new()),
@@ -569,7 +569,7 @@ impl TaskControlBlock {
         // self.with_mut_vm_space(|m| *m = vm_space);
         self.pt_token.store(vm_space.get_page_table().get_token(), Ordering::Relaxed);
         self.pt_asid.store(vm_space.asid(), Ordering::Relaxed);
-        *self.vm_space.exclusive_access() = new_shared(vm_space);
+        *self.vm_space.exclusive_access() = Arc::new(crate::sync::mutex::SpinLock::new(vm_space));
         // close fd on exec
         self.with_mut_fd_table(|fd_table|fd_table.do_close_on_exec());
 
@@ -646,13 +646,13 @@ impl TaskControlBlock {
             let new_vm = self.with_mut_vm_space(|vm| UserVmSpace::from_existed(vm));
             let token = new_vm.get_page_table().get_token();
             let asid = new_vm.asid();
-            (UPSafeCell::new(new_shared(new_vm)), token, asid)
+            (UPSafeCell::new(Arc::new(crate::sync::mutex::SpinLock::new(new_vm))), token, asid)
         };
         let fd_table = if flag.contains(CloneFlags::FILES) {
             //info!("cloning a file descriptor table");
             self.fd_table.clone()
         } else {
-            new_shared(self.fd_table.lock().clone())
+            Arc::new(crate::sync::mutex::SpinLock::new(self.fd_table.lock().clone()))
         };
         let vfork_waker;
         if flag.contains(CloneFlags::VFORK) {

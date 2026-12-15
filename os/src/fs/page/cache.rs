@@ -32,6 +32,18 @@ pub fn reclaim_disk_cache_if_low() {
     });
 }
 
+/// Aggressively evict clean unmapped disk-backed page cache entries under OOM pressure.
+pub fn reclaim_all_disk_cache() -> usize {
+    let mut reclaimed = 0usize;
+    let mut caches = DISK_CACHES.lock();
+    caches.retain(|entry| {
+        let Some(cache) = entry.upgrade() else { return false; };
+        reclaimed += cache.evict_clean_unmapped(usize::MAX);
+        true
+    });
+    reclaimed
+}
+
 pub struct PageCache {
     /// from file offset(should be page aligned)
     /// to the cached page

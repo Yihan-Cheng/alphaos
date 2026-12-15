@@ -935,8 +935,8 @@ pub fn sys_utimensat(dirfd: isize, pathname: *const u8, times: usize, flags: i32
 }
 
 /// Serialize mount topology changes with removal and replacement of mount points.
-static MOUNT_TOPOLOGY: crate::sync::mutex::SpinNoIrqLock<()> =
-    crate::sync::mutex::SpinNoIrqLock::new(());
+static MOUNT_TOPOLOGY: crate::sync::mutex::SpinLock<()> =
+    crate::sync::mutex::SpinLock::new(());
 
 pub fn sys_mount(
     source: *const u8,

@@ -67,17 +67,29 @@ impl<T, S: MutexSupport> SpinMutex<T, S> {
     #[inline(always)]
     pub fn lock(&self) -> MutexGuard<T, S> {
         let support_guard = S::before_lock();
-        let hart = Instruction::get_tp();
-        assert!(hart < Constant::MAX_PROCESSORS);
-        while let Err(owner) = self.owner.compare_exchange(
-            usize::MAX, hart, Ordering::Acquire, Ordering::Relaxed,
-        ) {
-            if owner == hart {
-                panic!("[dead lock] recursive lock on hart {}", hart);
+        #[cfg(not(feature = "smp"))]
+        {
+            if self.owner.load(Ordering::Relaxed) != usize::MAX {
+                panic!("[dead lock] recursive lock on hart 0");
             }
-            self.wait_unlock();
+            self.owner.store(0, Ordering::Relaxed);
+            core::sync::atomic::compiler_fence(Ordering::Acquire);
+            return MutexGuard { mutex: self, support_guard };
         }
-        MutexGuard { mutex: self, support_guard }
+        #[cfg(feature = "smp")]
+        {
+            let hart = Instruction::get_tp();
+            assert!(hart < Constant::MAX_PROCESSORS);
+            while let Err(owner) = self.owner.compare_exchange(
+                usize::MAX, hart, Ordering::Acquire, Ordering::Relaxed,
+            ) {
+                if owner == hart {
+                    panic!("[dead lock] recursive lock on hart {}", hart);
+                }
+                self.wait_unlock();
+            }
+            MutexGuard { mutex: self, support_guard }
+        }
     }
 
     /// # Safety
@@ -117,6 +129,12 @@ impl<'a, T: ?Sized, S: MutexSupport> Drop for MutexGuard<'a, T, S> {
     /// from.
     #[inline(always)]
     fn drop(&mut self) {
+        #[cfg(not(feature = "smp"))]
+        {
+            core::sync::atomic::compiler_fence(Ordering::Release);
+            self.mutex.owner.store(usize::MAX, Ordering::Relaxed);
+        }
+        #[cfg(feature = "smp")]
         self.mutex.owner.store(usize::MAX, Ordering::Release);
         S::after_unlock(&mut self.support_guard);
     }

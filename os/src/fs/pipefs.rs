@@ -7,7 +7,7 @@ use alloc::{vec::Vec, string::ToString, sync::Arc};
 use alloc::boxed::Box;
 use async_trait::async_trait;
 
-use crate::{fs::StatxTimestamp, sync::mutex::SpinNoIrqLock, syscall::{io::EPollEvents, SysError}, utils::{get_waker, RingBuffer}};
+use crate::{fs::StatxTimestamp, sync::mutex::SpinLock, syscall::{io::EPollEvents, SysError}, utils::{get_waker, RingBuffer}};
 
 use super::{vfs::{file::PollEvents, inode::InodeMode, Dentry, DentryInner, File, FileInner, Inode, InodeInner}, Kstat, OpenFlags, Xstat, XstatMask};
 
@@ -15,7 +15,7 @@ use super::{vfs::{file::PollEvents, inode::InodeMode, Dentry, DentryInner, File,
 
 pub struct PipeInode {
     inner: InodeInner,
-    pipe_meta: SpinNoIrqLock<PipeMeta>
+    pipe_meta: SpinLock<PipeMeta>
 }
 
 // One reader and one writer is the common case. Poll/select and blocking
@@ -60,7 +60,7 @@ pub struct PipeMeta {
 impl PipeInode {
     pub fn new(len: usize) -> Arc<Self> {
         let inner = InodeInner::new(None, InodeMode::FIFO, len);
-        let pipe_meta = SpinNoIrqLock::new(PipeMeta {
+        let pipe_meta = SpinLock::new(PipeMeta {
             is_write_closed: false,
             is_read_closed: false,
             ring_buffer: RingBuffer::new(len),

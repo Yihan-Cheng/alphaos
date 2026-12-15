@@ -2,7 +2,7 @@
 
 use core::{default, mem::MaybeUninit, sync::atomic::{AtomicBool, AtomicU8, Ordering}};
 
-use crate::{fs::{vfs::{dentry, inode::InodeMode}, AtFlags, OpenFlags}, sync::mutex::SpinNoIrqLock, syscall::{at_helper1, SysError}, task::task::TaskControlBlock, utils::rel_path_to_abs};
+use crate::{fs::{vfs::{dentry, inode::InodeMode}, AtFlags, OpenFlags}, sync::mutex::SpinLock, syscall::{at_helper1, SysError}, task::task::TaskControlBlock, utils::rel_path_to_abs};
 
 use super::{superblock, File, Inode, SuperBlock};
 
@@ -15,14 +15,14 @@ use log::{info, warn};
 /// basic dentry object
 pub struct DentryInner {
     /// Name and parent change together when a tmpfs entry is renamed.
-    location: SpinNoIrqLock<(String, Option<Weak<dyn Dentry>>)>,
+    location: SpinLock<(String, Option<Weak<dyn Dentry>>)>,
     /// inode it points to
-    pub inode: SpinNoIrqLock<Option<Arc<dyn Inode>>>,
+    pub inode: SpinLock<Option<Arc<dyn Inode>>>,
     /// children
     /// in the case of mount a fs under another fs
     /// we cannot get the child using inode
     /// thats why we need children field
-    pub children: SpinNoIrqLock<BTreeMap<String, Arc<dyn Dentry>>>,
+    pub children: SpinLock<BTreeMap<String, Arc<dyn Dentry>>>,
     /// state (0 = USED, 1 = UNUSED, 2 = NEGATIVE)
     pub state: AtomicU8,
     /// Fast atomic flag indicating whether `mounted` is `Some`
@@ -30,7 +30,7 @@ pub struct DentryInner {
     /// Fast atomic flag indicating whether this dentry is the root of a mount
     pub is_mount_root_flag: AtomicBool,
     /// A filesystem covering this directory during pathname traversal.
-    pub mounted: SpinNoIrqLock<Option<Arc<dyn SuperBlock>>>,
+    pub mounted: SpinLock<Option<Arc<dyn SuperBlock>>>,
 }
 
 impl DentryInner {
@@ -39,15 +39,15 @@ impl DentryInner {
         name: &str,
         parent: Option<Arc<dyn Dentry>>,
     ) -> Self {
-        let inode = SpinNoIrqLock::new(None);
+        let inode = SpinLock::new(None);
         Self {
-            location: SpinNoIrqLock::new((name.to_string(), parent.map(|p| Arc::downgrade(&p)))),
+            location: SpinLock::new((name.to_string(), parent.map(|p| Arc::downgrade(&p)))),
             inode,
-            children: SpinNoIrqLock::new(BTreeMap::new()),
+            children: SpinLock::new(BTreeMap::new()),
             state: AtomicU8::new(DentryState::UNUSED as u8),
             has_mount: AtomicBool::new(false),
             is_mount_root_flag: AtomicBool::new(false),
-            mounted: SpinNoIrqLock::new(None),
+            mounted: SpinLock::new(None),
         }
     }
 
@@ -358,8 +358,8 @@ pub enum DentryState {
 /// every used or negative dentry should be in cache
 /// the key is the absolute path of the dentry
 /// the value is the dentry
-pub static DCACHE: SpinNoIrqLock<BTreeMap<String, Arc<dyn Dentry>>> = 
-    SpinNoIrqLock::new(BTreeMap::new());
+pub static DCACHE: SpinLock<BTreeMap<String, Arc<dyn Dentry>>> = 
+    SpinLock::new(BTreeMap::new());
 
 
 /// helper function: Search from root using absolute path,

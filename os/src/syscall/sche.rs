@@ -12,7 +12,7 @@ use crate::{mm::UserPtrRaw, syscall::process, task::{current_task, manager::{PRO
 /// Normally this argument would be specified as sizeof(cpu_set_t).
 /// A running thread observes an affinity change before its next return to userspace.
 pub fn sys_sched_setaffinity(pid: usize, cpusetsize: usize, mask_ptr: usize) -> SysResult {
-    log::info!("sys_sched_setaffinity: pid {pid} cpusetsize {cpusetsize} mask {:#x}", mask_ptr);
+    log::debug!("sys_sched_setaffinity: pid {pid} cpusetsize {cpusetsize} mask {:#x}", mask_ptr);
     let cur_task = current_task().unwrap().clone();
     if cpusetsize < size_of::<CpuMask>() {
         return Err(SysError::EINVAL);
@@ -48,7 +48,7 @@ pub fn sys_sched_setaffinity(pid: usize, cpusetsize: usize, mask_ptr: usize) -> 
 /// the size (in bytes) of the cpumask_t data type 
 /// that is used internally by the kernel to represent the CPU set bit mask.
 pub fn sys_sched_getaffinity(pid: usize, cpusetusize: usize, mask_ptr: usize) -> SysResult {
-    log::info!("sys_sched_getaffinity pid {pid} cpusetsize {cpusetusize} mask {:#x}", mask_ptr);
+    log::debug!("sys_sched_getaffinity pid {pid} cpusetsize {cpusetusize} mask {:#x}", mask_ptr);
     let cur_task = current_task().unwrap().clone();
     let mask_ptr = UserPtrRaw::new(mask_ptr as *const CpuMask)
         .ensure_write(&mut cur_task.get_vm_space().lock())

@@ -33,12 +33,15 @@ impl InstructionHal for Instruction {
     unsafe fn enable_external_interrupt() {
         register::sie::set_sext();
     } 
+    #[inline(always)]
     unsafe fn clear_sum() {
-        register::sstatus::clear_sum();
+        // SUM stays persistently enabled in S-mode (set at boot in trap::init);
+        // U-mode ignores SUM, avoiding 2-4 sstatus CSR writes per syscall/switch.
     }
 
+    #[inline(always)]
     unsafe fn set_sum() {
-        register::sstatus::set_sum();
+        // Persistent SUM=1 set at boot.
     }
 
     unsafe fn shutdown(failure: bool) -> !{

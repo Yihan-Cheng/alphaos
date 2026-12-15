@@ -6,7 +6,7 @@ use alloc::{string::String, sync::{Arc, Weak}, vec::Vec};
 use downcast_rs::{impl_downcast, Downcast, DowncastSync};
 
 use super::SuperBlock;
-use crate::{fs::{page::{cache::PageCache, page::Page}, Xstat, XstatMask}, generate_atomic_accessors, generate_lock_accessors, generate_with_methods, sync::mutex::SpinNoIrqLock, syscall::{SysError, SysResult}, timer::{clock::{CLOCK_DEVIATION, CLOCK_MONOTONIC, CLOCK_REALTIME}, ffi::TimeSpec, get_current_time, get_current_time_duration}};
+use crate::{fs::{page::{cache::PageCache, page::Page}, Xstat, XstatMask}, generate_atomic_accessors, generate_lock_accessors, generate_with_methods, sync::mutex::SpinLock, syscall::{SysError, SysResult}, timer::{clock::{CLOCK_DEVIATION, CLOCK_MONOTONIC, CLOCK_REALTIME}, ffi::TimeSpec, get_current_time, get_current_time_duration}};
 use crate::fs::Kstat;
 
 /// the base Inode of all file system
@@ -26,12 +26,12 @@ pub struct InodeInner {
     /// mode of inode
     pub mode: AtomicU32,
     /// last access time
-    pub atime: SpinNoIrqLock<TimeSpec>,
+    pub atime: SpinLock<TimeSpec>,
     /// last modification time
-    pub mtime: SpinNoIrqLock<TimeSpec>,
+    pub mtime: SpinLock<TimeSpec>,
     #[allow(unused)]
     /// last state change time(todo: support state change)
-    pub ctime: SpinNoIrqLock<TimeSpec>,
+    pub ctime: SpinLock<TimeSpec>,
 }
 
 impl InodeInner {
@@ -49,9 +49,9 @@ impl InodeInner {
             uid: AtomicU32::new(0),
             gid: AtomicU32::new(0),
             mode: AtomicU32::new(mode.bits()),
-            atime: SpinNoIrqLock::new(ts),
-            mtime: SpinNoIrqLock::new(ts),
-            ctime: SpinNoIrqLock::new(ts),
+            atime: SpinLock::new(ts),
+            mtime: SpinLock::new(ts),
+            ctime: SpinLock::new(ts),
         }
     }
     /// lock-free mode getter

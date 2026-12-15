@@ -99,7 +99,6 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
         let mut start = match allocation {
             Some(v) => v,
             None => {
-                log::warn!("cannot alloc size: {size}, align_log2: {align_log2}, last: {}", self.last);
                 return None
             },
         };
@@ -147,8 +146,16 @@ impl FrameAllocatorHal for FrameAllocator {
         if cnt == 0 {
             return None
         }
-        let mut alloc_guard = FRAME_ALLOCATOR.lock();
-        alloc_guard.alloc_contiguous(cnt, align_log2)
+        if let Some(range) = FRAME_ALLOCATOR.lock().alloc_contiguous(cnt, align_log2) {
+            return Some(range);
+        }
+        if crate::fs::page::cache::reclaim_all_disk_cache() > 0 {
+            if let Some(range) = FRAME_ALLOCATOR.lock().alloc_contiguous(cnt, align_log2) {
+                return Some(range);
+            }
+        }
+        log::warn!("cannot alloc size: {cnt}, align_log2: {align_log2}");
+        None
     }
 
     fn dealloc(&self, range_ppn: Range<PhysPageNum>) {

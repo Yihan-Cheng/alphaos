@@ -430,8 +430,8 @@ pub enum FutexHashKey {
 }
 
 ///
-pub static FUTEX_MANAGER: SpinNoIrqLock<FutexManager> =
-    SpinNoIrqLock::new(FutexManager::new());
+pub static FUTEX_MANAGER: crate::sync::mutex::SpinLock<FutexManager> =
+    crate::sync::mutex::SpinLock::new(FutexManager::new());
 
 ///
 pub fn futex_manager() -> impl DerefMut<Target = FutexManager> {

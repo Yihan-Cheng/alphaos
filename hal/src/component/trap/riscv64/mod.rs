@@ -310,6 +310,9 @@ impl FloatContextHal for FloatContext {
 }
 
 pub fn init() {
+    unsafe {
+        sstatus::set_sum();
+    }
     set_kernel_trap_entry();
 }
 
