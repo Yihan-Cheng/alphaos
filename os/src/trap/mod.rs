@@ -66,23 +66,11 @@ pub async fn user_trap_handler() -> bool {
             let cx = current_task().unwrap().get_trap_cx();
             let syscall_id = cx.syscall_id();
             *cx.sepc() += 4;
-            // get system call return value
-            let result = syscall(
-                cx.syscall_id(), 
-                [
-                    cx.syscall_arg_nth(0), 
-                    cx.syscall_arg_nth(1), 
-                    cx.syscall_arg_nth(2), 
-                    cx.syscall_arg_nth(3), 
-                    cx.syscall_arg_nth(4), 
-                    cx.syscall_arg_nth(5)
-                ]
-            ).await;
-            // // cx is changed during sys_exec, so we have to call it again
-            // cx.save_to(0, cx.ret_nth(0));
-            // report that the syscall is interrupt
-            cx.set_ret_nth(0, result as usize);
-            // warn!("syscall {} ret {}", cx.syscall_id(), cx.ret_nth(0));
+            // Snapshot the ABI registers together. exec can replace the trap
+            // context, so do not keep a mutable borrow across a suspension.
+            let args = core::array::from_fn(|i| cx.syscall_arg_nth(i));
+            let result = syscall(syscall_id, args).await;
+            current_task().unwrap().get_trap_cx().set_ret_nth(0, result as usize);
 
             // Sleep and SysV send/receive return EINTR even with SA_RESTART.
             if result == -(SysError::EINTR as isize)

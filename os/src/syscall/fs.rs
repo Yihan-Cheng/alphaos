@@ -41,7 +41,7 @@ async fn write_file(file: &dyn File, offset: Option<usize>, buf: &[u8]) -> Resul
 
 /// syscall: write
 pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     log::debug!("task {} trying to write fd {}", task.gettid(), fd);
     let file = task.with_fd_table(|table| table.get_writable_file(fd))?;
     if len == 0 {
@@ -64,7 +64,7 @@ pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
 
 /// syscall: read
 pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     // log::info!("task {} trying to read fd {} to buf {:#x} with len {:#x}", task.gettid(), fd, buf, len);
     let file = task.with_fd_table(|table| table.get_readable_file(fd))?;
     if len == 0 {
@@ -77,7 +77,11 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
     let buf = user_buf.to_mut();
     let read_size = match file.downcast_ref::<Ext4File>() {
         Some(ext4) => ext4.read_cached(None, buf)?,
-        None => read_interruptible(&task, file.read(buf)).await?,
+        None => {
+            // Only a read that can sleep needs to carry an owned reference.
+            let task = task.clone();
+            read_interruptible(&task, file.read(buf)).await?
+        }
     };
     if read_size != 0 {
         fanotify::emit(&file, fanotify::ACCESS);
@@ -145,7 +149,7 @@ pub fn sys_lseek(fd: usize, offset: isize, whence: usize) -> SysResult {
         SeekData = 3,
         SeekHole = 4,
     }
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     let file = task.with_fd_table(|t| t.get_file(fd))?;
     let whence = Whence::from_repr(whence).ok_or(SysError::EINVAL)?;
     let ret = match whence {
@@ -1403,7 +1407,7 @@ pub async fn sys_writev(fd: usize, iov: usize, iovcnt: usize) -> SysResult {
 /// TODOS: now mostly copy from sys_read; need to deal with file offset under multi-thread
 /// UGLY: now reset file offset, try to add a read_at method for file?
 pub async fn sys_pread(fd: usize, buf: usize, count: usize, offset: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     log::debug!("[sys_pread] task {} try to read fd {} to buf {:#x} at offset {}, len {}", task.tid(), fd, buf, offset, count);
     let file = task.with_fd_table(|t| t.get_readable_file(fd))?;
     if (offset as isize) < 0 {
@@ -1425,7 +1429,7 @@ pub async fn sys_pread(fd: usize, buf: usize, count: usize, offset: usize) -> Sy
 /// The file offset is not changed.
 /// NOTICE: see pread
 pub async fn sys_pwrite(fd: usize, buf: usize, count: usize, offset: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     log::debug!("[sys_pwrite] task {} try to read fd {} to buf {:#x} at offset {}, len {}", task.tid(), fd, buf, offset, count);
     let file = task.with_fd_table(|t| t.get_writable_file(fd))?;
     let user_buf = 

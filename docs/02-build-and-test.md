@@ -2,6 +2,10 @@
 
 需要按阶段执行验收而非查完整手册时，直接进入 [阶段时间线与复现记录](stage-records/README.md)。
 
+## B 线系统调用与信号回归
+
+本机执行区为 `/home/gbg61/alphaos-b-storage-net/tests/results/b-syscall-1215/README.md`，环境及原版盘依赖见下节。以 13994ba 为 map，entry 为本批候选。先在独立副本核查 map.sources，再做原入口 make test，检查两架构内核与 entry.sources，六组回放另核对 entry.six。关键验证为同一组参数的文件定位、六参数系统调用和信号中断，包含实时信号排队、临时屏蔽恢复、被打断的绝对与相对睡眠。LTP 专项使用私有盘的原程序和原脚本，在各自 libc 的 PATH 中放入公开盘的六个 exec 辅助程序，确认实际进入子程序后才对照逐项输出。该抽样没有覆盖整盘。双架构信号专项另用下节的私有盘步骤编译 tests/guest/signal_suspend.c，要求在 30 秒内看到 MASK PASS、运行器退出 0 与正常关机，核查实时信号队列与临时掩码。
+
 ## B 线存储与网络联合回归
 
 本机 b-path-1215 的第二批按 honor.sources 和 map.sources 逐文件验证构建源，生产入口指纹见对应 .build，限制为六组的测试入口另见 .six。fixed 为暴露 select 回归的中间版。原入口使用只读公开盘、独立辅助盘和 -snapshot。按完整的组起止标记分段调用 d1bb3a3c 判分器，另查 QEMU、runner 和每个网络脚本的退出状态。固定量的 rr.c、rxsig.c、rxign.c 用独立私有盘。IOzone 校准由 clockdisk 提取原脚本、程序和依赖，脚本与程序逐字节比较，使用 -icount 改变客体计时。不同计时条件的分数分别记录。

@@ -124,6 +124,13 @@ impl TaskControlBlock {
     pub fn check_and_handle(self: &Arc<Self>, mut is_intr: bool, old_a0: usize) {
         loop {
             let mut sig_manager = self.sig_manager.lock();
+            // An empty queue needs no traversal, but a saved sigsuspend
+            // mask must still be restored by the normal return path.
+            if sig_manager.pending_sigs.is_empty() && sig_manager.pending_rt_sigs.is_empty()
+                && sig_manager.saved_sigmask.is_none()
+            {
+                return;
+            }
             if let Some(sig) = sig_manager.dequeue_one() {
                 let sig_action = sig_manager.sig_handler[sig.si_signo];
                 if sig_action.is_ignored(sig.si_signo) {
