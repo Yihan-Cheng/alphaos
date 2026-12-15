@@ -440,10 +440,7 @@ pub async fn sys_recvfrom(
         (packet.into_vec(), n, peer)
     } else {
         let mut data = vec![0; len.min(256 * 1024)];
-        task.set_interruptable();
-        let received = socket_file.sk.recv(&mut data).await;
-        task.set_running();
-        let (n, peer) = received?;
+        let (n, peer) = super::fs::read_interruptible(&task, socket_file.sk.recv(&mut data)).await?;
         (data, n, peer)
     };
     if addr != 0 {

@@ -439,9 +439,9 @@ impl Inode for Ext4Inode {
                     }
                 } else {
                     let expected_pages = (last - first) / PAGE_SIZE + 1;
-                    if pages.range(first..=last).count() == expected_pages {
+                    if pages.range(first..end).count() == expected_pages {
                         let mut copied = 0;
-                        for (&page_offset, page) in pages.range(first..=last) {
+                        for (&page_offset, page) in pages.range(first..end) {
                             let in_page_offset = (offset + copied) - page_offset;
                             copied += page.read_at(in_page_offset, &mut buf[copied..]);
                         }
@@ -465,7 +465,7 @@ impl Inode for Ext4Inode {
         };
 
         while buf_offset < buf.len() {
-            let cache = self.cache.clone();
+            let cache = &self.cache;
             let max_end = cmp::max(cache.end(), file_size);
             // info!("current offset: {:#x}, file end: {:#x}", current_offset, max_end);
             if current_offset >= max_end {
@@ -478,7 +478,7 @@ impl Inode for Ext4Inode {
             
             let page = if let Some(page) = cache.get_page(page_offset) {
                 // info!("[PAGE CACHE]: read hit at offset: {:#x}", page_offset);
-                page.clone()
+                page
             } else {
                 // info!("[PAGE CACHE]: read miss at offset: {:#x}", page_offset);
                 // direct read at the offset of page size
@@ -526,9 +526,9 @@ impl Inode for Ext4Inode {
                         self.cache.update_end(requested_end);
                         return Ok(written);
                     }
-                } else if pages.range(first..=last).count() == (last - first) / PAGE_SIZE + 1 {
+                } else if pages.range(first..requested_end).count() == (last - first) / PAGE_SIZE + 1 {
                     let mut written = 0;
-                    for (&page_offset, page) in pages.range(first..=last) {
+                    for (&page_offset, page) in pages.range(first..requested_end) {
                         written += page.write_at(offset + written - page_offset, &buf[written..]);
                         page.set_dirty();
                     }
@@ -549,7 +549,7 @@ impl Inode for Ext4Inode {
         let mut current_offset = offset;
         let mut buf_offset = 0usize;
 
-        let cache = self.cache.clone();
+        let cache = &self.cache;
 
         while buf_offset < buf.len() {
             let page_offset = current_offset / PAGE_SIZE * PAGE_SIZE;
@@ -558,7 +558,7 @@ impl Inode for Ext4Inode {
             // get the cached page or read page using IO and store in cache
             let page = if let Some(page) = cache.get_page(page_offset) {
                 // info!("[PAGE CACHE]: read hit at offset: {:#x}", page_offset);
-                page.clone()
+                page
             } else {
                 // info!("[PAGE CACHE]: read miss at offset: {:#x}", page_offset);
                 let mut page = Page::new(page_offset);

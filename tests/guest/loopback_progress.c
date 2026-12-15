@@ -2,6 +2,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -143,6 +144,87 @@ static void udp_parallel(void) {
     puts("UDP parallel PASS");
 }
 
+static volatile sig_atomic_t caught;
+
+static void note_signal(int signum) {
+    caught = signum;
+}
+
+// A fresh child has never armed a read wait. Require notification of
+// EINTR before releasing any socket data, then retry with SIGUSR1 masked.
+static void interrupted_recv(int type, unsigned short port) {
+    int listener = socket(AF_INET, type, 0);
+    int tx = socket(AF_INET, type, 0);
+    struct sockaddr_in addr = local(port);
+    CHECK(listener >= 0 && tx >= 0);
+    CHECK(bind(listener, (void *)&addr, sizeof addr) == 0);
+    if (type == SOCK_STREAM) CHECK(listen(listener, 1) == 0);
+    CHECK(connect(tx, (void *)&addr, sizeof addr) == 0);
+    int rx = type == SOCK_STREAM ? accept(listener, NULL, NULL) : listener;
+    CHECK(rx >= 0);
+
+    int done[2];
+    CHECK(pipe(done) == 0);
+    pid_t child = fork();
+    CHECK(child >= 0);
+    char ch;
+    if (!child) {
+        struct sigaction action = {.sa_handler = note_signal};
+        sigemptyset(&action.sa_mask);
+        CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+        CHECK(write(done[1], "r", 1) == 1);
+        CHECK(recv(rx, &ch, 1, 0) == -1 && errno == EINTR && caught == SIGUSR1);
+        sigset_t mask;
+        sigemptyset(&mask);
+        sigaddset(&mask, SIGUSR1);
+        CHECK(sigprocmask(SIG_BLOCK, &mask, NULL) == 0);
+        caught = 0;
+        CHECK(write(done[1], "i", 1) == 1);
+        CHECK(recv(rx, &ch, 1, 0) == 1 && ch == 'x' && !caught);
+        CHECK(sigprocmask(SIG_UNBLOCK, &mask, NULL) == 0 && caught == SIGUSR1);
+        _exit(0);
+    }
+    CHECK(read(done[0], &ch, 1) == 1 && ch == 'r');
+    usleep(30000);
+    CHECK(kill(child, SIGUSR1) == 0);
+    struct pollfd p = {.fd = done[0], .events = POLLIN};
+    int woke = poll(&p, 1, 500);
+    if (woke == 1) {
+        CHECK(read(done[0], &ch, 1) == 1 && ch == 'i');
+        CHECK(kill(child, SIGUSR1) == 0);
+    }
+    CHECK(send(tx, "x", 1, 0) == 1);
+    join(child);
+    CHECK(woke == 1);
+
+    // Explicitly ignored signals and the default SIGCHLD from a peer
+    // exiting right after send must not turn the receive into EINTR.
+    struct sigaction ignore = {.sa_handler = SIG_IGN}, old;
+    sigemptyset(&ignore.sa_mask);
+    CHECK(sigaction(SIGUSR2, &ignore, &old) == 0);
+    struct sigaction current;
+    CHECK(sigaction(SIGUSR2, NULL, &current) == 0 && current.sa_handler == SIG_IGN);
+    CHECK(sigaction(SIGCHLD, NULL, &current) == 0 && current.sa_handler == SIG_DFL);
+    pid_t parent = getpid();
+    child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        usleep(30000);
+        CHECK(kill(parent, SIGUSR2) == 0);
+        usleep(30000);
+        CHECK(send(tx, "y", 1, 0) == 1);
+        _exit(0);
+    }
+    CHECK(recv(rx, &ch, 1, 0) == 1 && ch == 'y');
+    join(child);
+    CHECK(sigaction(SIGUSR2, &old, NULL) == 0);
+    close(done[0]);
+    close(done[1]);
+    close(tx);
+    close(rx);
+    if (type == SOCK_STREAM) close(listener);
+}
+
 static unsigned char pattern(size_t i) {
     return (unsigned char)(i * 37 + i / 4096);
 }
@@ -202,6 +284,9 @@ int main(void) {
     alarm(60);
     udp();
     udp_parallel();
+    interrupted_recv(SOCK_DGRAM, 31700);
+    interrupted_recv(SOCK_STREAM, 31701);
+    puts("recv signal PASS");
     tcp();
     return 0;
 }

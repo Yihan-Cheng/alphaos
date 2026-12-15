@@ -6,7 +6,7 @@ use alloc::sync::Arc;
 use fatfs::info;
 use hal::{addr::VirtAddr, println, signal::{sigreturn_trampoline_addr, SigStack, UContext, UContextHal}, trap::TrapContextHal};
 
-use crate::{mm::{vm::UserVmSpaceHal, UserPtrRaw}, signal::{core_sig_handler, KSigAction, LinuxSigInfo, SigAction, SigActionFlag, SigHandler, SigInfo, SigSet, SIGCHLD, SIGKILL, SIGSEGV, SIGSTOP}, task::INITPROC_PID, trap::trap_return};
+use crate::{mm::{vm::UserVmSpaceHal, UserPtrRaw}, signal::{core_sig_handler, get_default_handler, KSigAction, LinuxSigInfo, SigAction, SigActionFlag, SigInfo, SigSet, SIGCHLD, SIGKILL, SIGSEGV, SIGSTOP}, task::INITPROC_PID, trap::trap_return};
 
 use super::task::TaskControlBlock;
 
@@ -126,6 +126,9 @@ impl TaskControlBlock {
             let mut sig_manager = self.sig_manager.lock();
             if let Some(sig) = sig_manager.dequeue_one() {
                 let sig_action = sig_manager.sig_handler[sig.si_signo];
+                if sig_action.is_ignored(sig.si_signo) {
+                    continue;
+                }
                 let sa_flags = SigActionFlag::from_bits_truncate(sig_action.sa.sa_flags as u32);
                 let from_sigsuspend = sig_manager.saved_sigmask.is_some();
                 let trap_cx = self.trap_context.exclusive_access();
@@ -136,12 +139,12 @@ impl TaskControlBlock {
                     is_intr = false;
                 }
 
-                if sig_action.is_user {
+                if sig_action.is_user() {
                     if sa_flags.contains(SigActionFlag::SA_RESETHAND)
                         && sig.si_signo != SIGKILL
                         && sig.si_signo != SIGSTOP
                     {
-                        let dfl = KSigAction::new(sig.si_signo, false);
+                        let dfl = KSigAction::default();
                         sig_manager.sig_handler[sig.si_signo] = dfl;
                         self.reset_sigaction_other_threads(sig.si_signo, dfl);
                     }
@@ -235,12 +238,9 @@ impl TaskControlBlock {
                     break;
                 } else {
                     drop(sig_manager);
-                    let handler = unsafe {
-                        core::mem::transmute::<*const (), SigHandler>(
-                            sig_action.sa.sa_handler as *const (),
-                        )
-                    };
-                    handler(sig.si_signo as i32);
+                    if let Some(handler) = get_default_handler(sig.si_signo) {
+                        handler(sig.si_signo as i32);
+                    }
                     if self.is_zombie() || self.is_stopped() {
                         break;
                     }
@@ -275,7 +275,7 @@ impl Future for IntrBySignalFuture {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let has_signal = self.task.sig_manager.lock().check_pending_flag(!self.mask);
+        let has_signal = self.task.sig_manager.lock().interrupts_wait(!self.mask);
         if has_signal {
             log::debug!("[IntrBySignalFuture] received interrupt signal");
             Poll::Ready(())

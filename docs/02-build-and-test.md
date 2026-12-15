@@ -4,19 +4,21 @@
 
 ## B 线存储与网络联合回归
 
+本机 b-path-1215 的第二批按 honor.sources 和 map.sources 逐文件验证构建源，生产入口指纹见对应 .build，限制为六组的测试入口另见 .six。fixed 为暴露 select 回归的中间版。原入口使用只读公开盘、独立辅助盘和 -snapshot。按完整的组起止标记分段调用 d1bb3a3c 判分器，另查 QEMU、runner 和每个网络脚本的退出状态。固定量的 rr.c、rxsig.c、rxign.c 用独立私有盘。IOzone 校准由 clockdisk 提取原脚本、程序和依赖，脚本与程序逐字节比较，使用 -icount 改变客体计时。不同计时条件的分数分别记录。
+
 本机原始日志、内核指纹、分段计时插件、运行脚本及完整复现命令在 `/home/gbg61/alphaos-b-storage-net/tests/results/b-path-1215/README.md`。该目录不入库。在独立副本中用 20260510 离线镜像执行 `make test`，按下文分别编译两架构的私有盘程序。
 
 ```bash
 set -eu
 for arch in riscv64 loongarch64; do
-    for test in storage_writeback loopback_progress; do
+    for test in storage_writeback page_index loopback_progress socket_poll; do
         "$arch-linux-musl-gcc" -static -fno-pie -no-pie -Wall -Wextra -Werror -O2 \
             "tests/guest/$test.c" -o "/tmp/$test-$arch"
     done
 done
 ```
 
-每个测试使用单独的可写 ext4 副本，根目录装对应架构的程序，命名为 /probe，提供 /musl/busybox 和仅含 /probe 的 /musl/local_testcode.sh。存储盘还要预置 /scatter，内容为 24 × 4096 个 0xa5。按生产入口启动且保留写入，要求运行器和 QEMU 退出 0。存储应有 WRITEBACK PASS，关机后用 debugfs 导出 /merged、/scatter、/gap-data，按本机 storage 脚本逐字节比较，长度依次为 73982、98304、49157。网络应有 UDP parallel PASS 及原队列和背压成功标记。固定量计时与公开盘的参数区别见下节。
+每个测试使用单独的可写 ext4 副本，根目录装对应架构的程序，命名为 /probe，提供 /musl/busybox 和仅含 /probe 的 /musl/local_testcode.sh。存储盘还要预置 /scatter，内容为 24 × 4096 个 0xa5。按生产入口启动且保留写入，要求运行器和 QEMU 退出 0。存储应有 WRITEBACK PASS，关机后用 debugfs 导出 /merged、/scatter、/gap-data，按本机 storage 脚本逐字节比较，长度依次为 73982、98304、49157。页索引应有 INDEX PASS，关机后导出 /cross，按本机 pagetest 对照 393216 字节。网络应有 UDP parallel PASS、recv signal PASS、listener signals PASS、SOCKET_POLL PASS 及原队列和背压成功标记。要求新接收者在没有报文时能被未屏蔽信号唤醒，屏蔽、忽略和默认 SIGCHLD 时仍收到预期字节，监听者还应能接受下一个连接。固定量计时与公开盘的参数区别见下节。
 
 公开盘只读并加 -snapshot，六组回放仅在隔离构建中把入口循环限定为 basic、busybox、lua、iozone、netperf、iperf。整盘使用 make test 产出的原入口内核。逐架构核对内核哈希、组起止、脚本状态和原判分器 JSON，另看接收端时长、报文计数及 IOzone 的 Parent、Max 和 Min xfer。
 

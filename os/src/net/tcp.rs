@@ -444,7 +444,7 @@ impl TcpSocket {
                         let wake = task.with_sig_manager(|sig| !sig.blocked_sigs);
                         task.set_interruptable();
                         task.set_wake_up_sigs(wake);
-                        let result = if task.with_sig_manager(|sig| sig.check_pending_flag(wake)) {
+                        let result = if task.with_sig_manager(|sig| sig.io_interrupted()) {
                             Err(SysError::EINTR)
                         } else {
                             self.block_on(send).await
@@ -504,29 +504,32 @@ impl TcpSocket {
             let handle = self.handle().unwrap();
             let waker = get_waker().await;
             let local = self.loopback.get();
-            let receive = self.block_on(|| {
+            let nonblocking = self.nonblock();
+            let receive = super::wait_for_io(nonblocking, || {
                 if self.get_shutdown() & RCV_SHUTDOWN != 0 {
                     return Ok((0, peer_addr));
                 }
                 if let Some(n) = local.and_then(|end| end.recv(data, Some(&waker))) {
                     return Ok((n, peer_addr));
                 }
-                SOCKET_SET.with_socket_mut::<tcp::Socket,_,_>(handle, |socket|{
-                    match socket.recv_slice(data) {
-                        Ok(0) if !data.is_empty() => {
-                            socket.register_recv_waker(&waker);
-                            Err(SysError::EAGAIN)
-                        }
-                        Ok(bytes) => Ok((bytes, peer_addr)),
-                        Err(tcp::RecvError::Finished) => Ok((0, peer_addr)),
-                        Err(tcp::RecvError::InvalidState) => {
-                            if self.reset_reported.swap(true, Ordering::Relaxed) {
-                                Ok((0, peer_addr))
-                            } else {
-                                Err(SysError::ECONNRESET)
+                super::with_stack_poll(nonblocking, || {
+                    SOCKET_SET.with_socket_mut::<tcp::Socket,_,_>(handle, |socket|{
+                        match socket.recv_slice(data) {
+                            Ok(0) if !data.is_empty() => {
+                                socket.register_recv_waker(&waker);
+                                Err(SysError::EAGAIN)
+                            }
+                            Ok(bytes) => Ok((bytes, peer_addr)),
+                            Err(tcp::RecvError::Finished) => Ok((0, peer_addr)),
+                            Err(tcp::RecvError::InvalidState) => {
+                                if self.reset_reported.swap(true, Ordering::Relaxed) {
+                                    Ok((0, peer_addr))
+                                } else {
+                                    Err(SysError::ECONNRESET)
+                                }
                             }
                         }
-                    }
+                    })
                 })
             });
             let result = if let Some(timeout) = self.get_timeout().filter(|_| !self.nonblock()) {
@@ -665,8 +668,7 @@ impl TcpSocket {
                             suspend_now().await;
                             let task = current_task().unwrap();
                             let has_signal_flag = task.with_sig_manager(|sig_manager| {
-                                let block_sig = sig_manager.blocked_sigs;
-                                sig_manager.check_pending_flag(!block_sig)
+                                sig_manager.io_interrupted()
                             });
                             if has_signal_flag {
                                 log::debug!("[block_on] has signal flag, return EINTR");
@@ -680,39 +682,9 @@ impl TcpSocket {
             }
         }
     }
-    async fn block_on<F, T>(&self, mut f: F) -> SockResult<T>
-    where 
-        F: FnMut() -> SockResult<T>,
-    {
-        if self.nonblock() {
-            f()
-        }else {
-            loop {
-                let time_instance = SOCKET_SET.poll_interfaces();
-                let ret = f();
-                SOCKET_SET.check_poll(time_instance);
-                match ret {
-                    Ok(res) => {
-                        return Ok(res);
-                    }
-                    Err(SysError::EAGAIN) => {
-                        suspend_now().await;
-                        let task = current_task().unwrap();
-                        let has_signal_flag = task.with_sig_manager(|sig_manager| {
-                            let block_sig = sig_manager.blocked_sigs;
-                            sig_manager.check_pending_flag(!block_sig)
-                        });
-                        if has_signal_flag {
-                            log::debug!("[block_on] has signal flag, return EINTR");
-                            return Err(SysError::EINTR);
-                        }
-                    }
-                    Err(e) => {
-                        return Err(e);
-                    }
-                }
-            }
-        }
+    async fn block_on<T>(&self, mut f: impl FnMut() -> SockResult<T>) -> SockResult<T> {
+        let nonblocking = self.nonblock();
+        super::wait_for_io(nonblocking, || super::with_stack_poll(nonblocking, &mut f)).await
     }
     /// poll the tcp connect event and return true if the socket is connected
     async fn poll_connect(&self) -> bool {

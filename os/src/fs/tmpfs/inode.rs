@@ -183,7 +183,7 @@ impl TmpInode {
             return Err(SysError::ENOSPC);
         }
         for pos in (start..end).step_by(PAGE_SIZE) {
-            if pages.contains_key(&pos) {
+            if pages.get(&pos).is_some() {
                 continue;
             }
             let Some(page) = Page::try_new(pos) else {
@@ -194,7 +194,9 @@ impl TmpInode {
             };
             staged.push((pos, page));
         }
-        pages.extend(staged);
+        for (pos, page) in staged {
+            pages.insert(pos, page);
+        }
         Ok(())
     }
 

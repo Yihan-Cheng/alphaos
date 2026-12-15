@@ -398,6 +398,35 @@ impl <'a> SocketSetWrapper<'a> {
 
 }
 
+// Run the protocol stack only around operations that actually need it.
+// A reader woken by a local queue can consume its data without scanning
+// every socket. An empty queue still arms both wakeups before sleeping.
+fn with_stack_poll<T>(nonblocking: bool, operation: impl FnOnce() -> SockResult<T>) -> SockResult<T> {
+    if nonblocking {
+        return operation();
+    }
+    let timestamp = SOCKET_SET.poll_interfaces();
+    let result = operation();
+    SOCKET_SET.check_poll(timestamp);
+    result
+}
+
+async fn wait_for_io<T>(
+    nonblocking: bool,
+    mut attempt: impl FnMut() -> SockResult<T>,
+) -> SockResult<T> {
+    loop {
+        match attempt() {
+            Err(SysError::EAGAIN) if !nonblocking => crate::utils::suspend_now().await,
+            result => return result,
+        }
+        let task = crate::task::current_task().unwrap();
+        if task.with_sig_manager(|signals| signals.io_interrupted()) {
+            return Err(SysError::EINTR);
+        }
+    }
+}
+
 // A successful write may still be waiting for the peer to reopen its
 // receive window. Keep the socket in smoltcp until the FIN is acknowledged.
 // Each loopback socket owns 512 KiB of queues. Bound detached storage to 8 MiB.

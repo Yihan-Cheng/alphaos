@@ -66,22 +66,30 @@ bitflags! {
     }
 }
 
+/// Keep the ABI disposition intact, including the distinction between
+/// SIG_IGN and a default action that ignores the signal. Kernel function
+/// addresses are not stable identifiers across codegen units.
 #[derive(Debug, Clone, Copy)]
-/// signal action wrapper for kernel
 pub struct KSigAction {
-    /// inner sigaction
     pub sa: SigAction,
-    /// is user defined?
-    pub is_user: bool,
 }
 
 impl KSigAction {
-    pub fn new(signo: usize, is_user_defined: bool) -> Self {
-        let sa_handler = get_default_handler(signo);
+    pub fn is_user(&self) -> bool {
+        !matches!(self.sa.sa_handler, SIG_DFL | SIG_IGN)
+    }
+
+    pub fn is_ignored(&self, signo: usize) -> bool {
+        self.sa.sa_handler == SIG_IGN
+            || (self.sa.sa_handler == SIG_DFL && get_default_handler(signo).is_none())
+    }
+}
+
+impl Default for KSigAction {
+    fn default() -> Self {
         Self {
-            is_user: is_user_defined,
             sa: SigAction {
-                sa_handler,
+                sa_handler: SIG_DFL,
                 sa_mask: [SigSet::empty(); 1],
                 sa_flags: 0,
                 sa_restorer: 0,
@@ -89,4 +97,3 @@ impl KSigAction {
         }
     }
 }
-

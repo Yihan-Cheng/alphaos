@@ -7,7 +7,7 @@ use rand::{rngs::SmallRng, Rng, SeedableRng};
 use smoltcp::{iface::SocketHandle, socket::{dns::GetQueryResultError, udp::{self, BindError, SendError}}, wire::{IpEndpoint, IpListenEndpoint}};
 use spin::{RwLock, Spin};
 
-use crate::{net::{LISTEN_TABLE, PORT_END, PORT_START, SOCK_RAND_SEED}, sync::mutex::SpinNoIrqLock, syscall::{SysError, SysResult}, task::current_task, utils::{get_waker, suspend_now, yield_now}};
+use crate::{net::{LISTEN_TABLE, PORT_END, PORT_START, SOCK_RAND_SEED}, sync::mutex::SpinNoIrqLock, syscall::{SysError, SysResult}, utils::{get_waker, yield_now}};
 
 use super::{addr::{LOCAL_IPV4, is_unspecified, to_endpoint, SockAddr, UNSPECIFIED_LISTEN_ENDPOINT}, socket::{PollState, SockResult}, udp_loopback::{self, Delivery, Inbox, Reuse}, SocketSetWrapper, SOCKET_SET};
 
@@ -226,29 +226,24 @@ impl UdpSocket {
             return Ok(copy(data, packet));
         }
         let waker = get_waker().await;
-        let result = self.block_on(||{
+        let nonblocking = self.is_nonblocking();
+        let result = super::wait_for_io(nonblocking, || {
             if let Some(datagram) = self.loopback.pop(Some(&waker)) {
                 return Ok(copy(data, datagram));
             }
-            SOCKET_SET.with_socket_mut::<smoltcp::socket::udp::Socket,_,_>(self.handle, |socket|{
-                if socket.can_recv() {
-                    match socket.recv_slice(data) {
-                        Ok((len,meta)) => {
-                            Ok((len, meta.endpoint))
-                        },
-                        Err(e) => {
-                            log::debug!("[UdpSocket::recv] socket {} recv_slice error: {}",self.handle, e);
-                            return Err(SysError::EAGAIN);
-                        }
+            super::with_stack_poll(nonblocking, || {
+                SOCKET_SET.with_socket_mut::<udp::Socket, _, _>(self.handle, |socket| {
+                    if socket.can_recv() {
+                        socket.recv_slice(data)
+                            .map(|(n, meta)| (n, meta.endpoint))
+                            .map_err(|_| SysError::EAGAIN)
+                    } else if !socket.is_open() {
+                        Err(SysError::ENOTCONN)
+                    } else {
+                        socket.register_recv_waker(&waker);
+                        Err(SysError::EAGAIN)
                     }
-                }else if !socket.is_open() {
-                    log::debug!("UdpSocket {}: recv() failed, not connected", self.handle);
-                    return Err(SysError::ENOTCONN);
-                }else {
-                    log::debug!("[recv_impl] {} no more data, register waker and suspend now", self.handle);
-                    socket.register_recv_waker(&waker);
-                    return Err(SysError::EAGAIN);
-                } 
+                })
             })
         }).await;
         if matches!(result, Ok((_, endpoint)) if endpoint.addr != LOCAL_IPV4) {
@@ -323,36 +318,9 @@ impl UdpSocket {
         Err(SysError::EADDRINUSE)
     }
 
-    async fn block_on<F, R>(&self, mut f: F) -> SockResult<R>
-    where
-        F: FnMut() -> SockResult<R>,
-    {
-        if self.is_nonblocking() {
-            f()
-        }else {
-            loop {
-                let timestamp = SOCKET_SET.poll_interfaces();
-                let ret = f();
-                SOCKET_SET.check_poll(timestamp);
-                match ret {
-                    Ok(r) => return Ok(r),
-                    Err(SysError::EAGAIN) => {
-                        log::debug!("[UdpSocket::block_on] handle, EAGAIN, suspend now");
-                        suspend_now().await;
-                        let task = current_task().unwrap();
-                        let has_signal_flag = task.with_sig_manager(|sig_manager| {
-                            let block_sig = sig_manager.blocked_sigs;
-                            sig_manager.check_pending_flag(!block_sig)
-                        });
-                        if has_signal_flag {
-                            log::debug!("[block_on] has signal flag, return EINTR");
-                            return Err(SysError::EINTR);
-                        }
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-        }
+    async fn block_on<T>(&self, mut f: impl FnMut() -> SockResult<T>) -> SockResult<T> {
+        let nonblocking = self.is_nonblocking();
+        super::wait_for_io(nonblocking, || super::with_stack_poll(nonblocking, &mut f)).await
     }
 }
 

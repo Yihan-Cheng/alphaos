@@ -1773,15 +1773,15 @@
       "name": "官方测例高分冲刺与首轮提交",
       "status": "IN_PROGRESS",
       "taskId": "S6-05",
-      "currentTask": "B 线本地六组交替回放，三项均分 234.7325 → 238.2595。12/14 希冀报告三项 181.0288，未送测本批",
+      "currentTask": "B 线四版交替回放，三项均分从 e929584 的 220.9226 到页索引版的 228.7095。12/14 希冀报告三项 181.0288，本批未送测",
       "observedAt": "2026-12-15",
       "source": "docs/01-progress-and-plan.md"
     },
     "nextActions": [
       {
         "id": "s6-b-performance",
-        "action": "核对降速 IOzone、回环请求响应、RV64 并行 TCP 和整盘回归",
-        "reason": "IOzone 按单进程峰值判分，平台与本地倍率不稳定。保留失败样本并分开核算平台成绩和本地对照",
+        "action": "分析随机读和跨步读的定位及系统调用成本，复核 LA64 musl 长流和 RV64 并行 TCP",
+        "reason": "12/14 报告两组 IOzone 共差 14.0625 分。降速对照仍有偏差，网络各项受宿主负载影响，平台收益需与拉取版本核对",
         "requiresDecision": false,
         "source": "docs/01-progress-and-plan.md"
       }

@@ -10,7 +10,7 @@ use crate::mm::vm::{KernVmSpaceHal, UserVmSpaceHal};
 use log::*;
 use crate::processor::processor::{current_task,current_trap_cx};
 
-use super::{action::KSigAction, get_default_handler, ign_sig_handler, SigInfo, SigSet, SIGCHLD, SIGKILL, SIGRTMAX, SIGRTMIN, SIGSTOP};
+use super::{action::KSigAction, SigInfo, SigSet, SIGKILL, SIGRTMAX, SIGRTMIN, SIGSTOP};
 
 pub struct SigManager {
     /// Pending standard signals
@@ -43,7 +43,7 @@ impl SigManager {
             pending_rt_sigs: BTreeMap::new(),
             bitmap: SigSet::empty(),
             blocked_sigs: SigSet::empty(),
-            sig_handler: core::array::from_fn(|signo| KSigAction::new(signo, false)),
+            sig_handler: [KSigAction::default(); SIGRTMAX + 1],
             wake_sigs: SigSet::empty(),
             ucontext_stack: Vec::new(),
             saved_sigmask: None,
@@ -137,11 +137,23 @@ impl SigManager {
         true
     }
 
+    /// An ignored signal can wake an I/O waiter, but must not turn a
+    /// successful delivery into EINTR. Avoid scanning the disposition
+    /// table on the common path with no unblocked signal pending.
+    pub(crate) fn io_interrupted(&self) -> bool {
+        self.interrupts_wait(!self.blocked_sigs)
+    }
+
+    pub(crate) fn interrupts_wait(&self, enabled: SigSet) -> bool {
+        self.check_pending_flag(enabled)
+            && self.check_pending_flag(enabled & !self.ignored_sets())
+    }
+
     /// return the signal sets that actions are defined by user
     pub fn user_define_sets(&self) -> SigSet {
         let mut ret = SigSet::empty();
         for i in 1..self.sig_handler.len() {
-            if self.sig_handler[i].is_user {
+            if self.sig_handler[i].is_user() {
                 ret.add_sig(i);
             }
         }
@@ -151,11 +163,8 @@ impl SigManager {
     /// return the signal sets whose current disposition is ignore (SIG_IGN or default ignore)
     pub fn ignored_sets(&self) -> SigSet {
         let mut ret = SigSet::empty();
-        let ign_addr = ign_sig_handler as *const () as usize;
         for i in 1..self.sig_handler.len() {
-            // Default SIGCHLD and explicit SIG_IGN are both non-interrupting.
-            // Compare the disposition rather than relying on code addresses across codegen units.
-            if !self.sig_handler[i].is_user && (i == SIGCHLD || self.sig_handler[i].sa.sa_handler == ign_addr) {
+            if self.sig_handler[i].is_ignored(i) {
                 ret.add_sig(i);
             }
         }
@@ -258,17 +267,9 @@ impl SigManager {
         // During an execve(2), the dispositions of handled
         // signals are reset to the default; the dispositions of ignored
         // signals are left unchanged.
-        for signo in 1..=SIGRTMAX {
-            let old_action = self.sig_handler[signo];
-            if old_action.sa.sa_handler == ign_sig_handler as *const() as usize {
-                // handler is ignore, 2 cases
-                // 1. default handler is IGN
-                // 2. default handler is not IGN, but explictly set to SIG_IGN
-                // for both case, left unchanged
-                continue;
-            } else {
-                let new_action = KSigAction::new(signo, false);
-                self.sig_handler[signo] = new_action;
+        for action in &mut self.sig_handler[1..] {
+            if action.is_user() {
+                *action = KSigAction::default();
             }
         }
         self.ucontext_stack.clear();

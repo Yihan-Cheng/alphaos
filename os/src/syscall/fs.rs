@@ -8,7 +8,7 @@ use strum::FromRepr;
 use virtio_drivers::PAGE_SIZE;
 use crate::{config::BLOCK_SIZE, drivers::BLOCK_DEVICE, fs::{
     fs::CNXFS, get_filesystem, pipefs::make_pipe, vfs::{dentry::{self, global_find_dentry, global_update_dentry}, file::{open_file, SeekFrom}, fstype::MountFlags, inode::{DirentFileType, InodeMode}, Dentry, DentryState, File}, AtFlags, Kstat, OpenFlags, RenameFlags, RwfFlags, SpliceFlags, StatFs, Xstat, XstatMask, BLKSSZGET
-}, mm::{translate_uva_checked, vm::{PageFaultAccessType, UserVmSpaceHal}, UserPtrRaw, UserSliceRaw}, processor::context::SumGuard, task::{fs::{FdFlags, FdInfo}, signal::IntrBySignalFuture, task::TaskControlBlock}, timer::{ffi::TimeSpec, get_current_time_duration}, utils::{block_on, is_page_aligned}};
+}, mm::{translate_uva_checked, vm::{PageFaultAccessType, UserVmSpaceHal}, UserPtrRaw, UserSliceRaw}, processor::context::SumGuard, task::{fs::{FdFlags, FdInfo}, task::TaskControlBlock}, timer::{ffi::TimeSpec, get_current_time_duration}, utils::{block_on, is_page_aligned}};
 use crate::utils::{
     path::*,
     string::*,
@@ -77,7 +77,7 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
     let buf = user_buf.to_mut();
     let read_size = match file.downcast_ref::<Ext4File>() {
         Some(ext4) => ext4.read_cached(None, buf)?,
-        None => read_interruptible(&task, &*file, buf).await?,
+        None => read_interruptible(&task, file.read(buf)).await?,
     };
     if read_size != 0 {
         fanotify::emit(&file, fanotify::ACCESS);
@@ -85,33 +85,34 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
     Ok(read_size as isize)
 }
 
-// Construct the poll and signal state only for files that may suspend.
-async fn read_interruptible(
-    task: &Arc<TaskControlBlock>,
-    file: &dyn File,
-    buf: &mut [u8],
-) -> Result<usize, SysError> {
-    let mut read = file.read(buf);
-    let mut interrupted = None;
+// Poll once before setting up signal delivery. A read that completes
+// immediately must not be interrupted after it consumed data.
+pub(super) async fn read_interruptible<T>(
+    task: &TaskControlBlock,
+    read: impl Future<Output = Result<T, SysError>>,
+) -> Result<T, SysError> {
+    let mut read = core::pin::pin!(read);
+    let mut armed = false;
     let result = poll_fn(|cx| {
         if let Poll::Ready(result) = read.as_mut().poll(cx) {
             return Poll::Ready(result);
         }
 
-        // Arm signal wakeups only when the file has to wait. The check
-        // below also observes signals received during the first poll.
-        let signal = interrupted.get_or_insert_with(|| {
-            let mask = task.sig_manager.lock().get_sigmask();
-            task.set_interruptable();
-            task.set_wake_up_sigs(!mask);
-            IntrBySignalFuture { task: task.clone(), mask }
-        });
-        if core::pin::Pin::new(signal).poll(cx).is_ready() {
-            return Poll::Ready(Err(SysError::EINTR));
+        // Register and recheck under the same lock used by recv_sigs.
+        // A signal that arrived during the first poll must also wake us.
+        let mut signals = task.sig_manager.lock();
+        let wake = !signals.get_sigmask() | crate::signal::SigSet::SIGKILL
+            | crate::signal::SigSet::SIGSTOP;
+        signals.wake_sigs = wake;
+        task.set_interruptable();
+        armed = true;
+        if signals.io_interrupted() {
+            Poll::Ready(Err(SysError::EINTR))
+        } else {
+            Poll::Pending
         }
-        Poll::Pending
     }).await;
-    if interrupted.is_some() {
+    if armed {
         task.set_running();
     }
     result
