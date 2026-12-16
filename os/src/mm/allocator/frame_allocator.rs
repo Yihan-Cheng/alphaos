@@ -1,7 +1,7 @@
 //! Implementation of [`FrameAllocator`] which
 //! controls all the frames in the operating system.
 use crate::sync::mutex::spin_mutex::SpinMutex;
-use crate::sync::mutex::{Spin, SpinNoIrqLock};
+use crate::sync::mutex::{Spin, SpinLock};
 use crate::sync::UPSafeCell;
 use alloc::alloc::Allocator;
 use alloc::vec::Vec;
@@ -130,8 +130,8 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
     
 }
 
-/// frame allocator
-static FRAME_ALLOCATOR: SpinNoIrqLock<BitMapFrameAllocator> = SpinNoIrqLock::new(BitMapFrameAllocator::DEFAULT);
+/// frame allocator (never called from IRQ handlers)
+static FRAME_ALLOCATOR: SpinLock<BitMapFrameAllocator> = SpinLock::new(BitMapFrameAllocator::DEFAULT);
 
 
 #[allow(missing_docs)]

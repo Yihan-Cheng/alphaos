@@ -2,13 +2,27 @@
 use buddy_system_allocator::Heap;
 use core::{alloc::Layout, ptr::NonNull};
 
-const DEPTH: usize = 16;
 const MIN_ORDER: usize = core::mem::size_of::<usize>().trailing_zeros() as usize;
-const CLASSES: usize = 15 - MIN_ORDER; // through 16 KiB, < 512 KiB retained
+const CLASSES: usize = 15 - MIN_ORDER; // 8 B through 16 KiB
+
+#[inline(always)]
+const fn class_cap(class: usize) -> usize {
+    let size = 1usize << (class + MIN_ORDER);
+    if size <= 512 {
+        4096
+    } else if size <= 4096 {
+        256
+    } else {
+        32
+    }
+}
 
 pub(super) struct CachedHeap {
     buddy: Heap,
-    slots: [[usize; DEPTH]; CLASSES],
+    /// Intrusive singly-linked free list heads per power-of-two size class.
+    /// Every cached block is at least `size_of::<usize>()` bytes and aligned,
+    /// so its first word stores the next pointer while free.
+    heads: [usize; CLASSES],
     counts: [usize; CLASSES],
 }
 
@@ -16,7 +30,7 @@ impl CachedHeap {
     pub(super) const fn empty() -> Self {
         Self {
             buddy: Heap::empty(),
-            slots: [[0; DEPTH]; CLASSES],
+            heads: [0; CLASSES],
             counts: [0; CLASSES],
         }
     }
@@ -27,6 +41,7 @@ impl CachedHeap {
 
     // Normalize both size and alignment on *both* sides of the buddy API.
     // Otherwise two users of one size class can unbalance its statistics.
+    #[inline(always)]
     fn class(layout: Layout) -> Option<usize> {
         let size = layout.size().max(layout.align()).max(1 << MIN_ORDER);
         if size > 1 << 14 {
@@ -35,25 +50,30 @@ impl CachedHeap {
         Some(size.next_power_of_two().trailing_zeros() as usize - MIN_ORDER)
     }
 
+    #[inline(always)]
     fn layout(class: usize) -> Layout {
         let size = 1 << (class + MIN_ORDER);
         Layout::from_size_align(size, size).unwrap()
     }
 
+    #[inline(always)]
     fn pop(&mut self, class: usize) -> Option<NonNull<u8>> {
-        let count = &mut self.counts[class];
-        if *count == 0 {
+        let head = self.heads[class];
+        if head == 0 {
             return None;
         }
-        *count -= 1;
-        NonNull::new(self.slots[class][*count] as *mut u8)
+        let next = unsafe { *(head as *const usize) };
+        self.heads[class] = next;
+        self.counts[class] -= 1;
+        NonNull::new(head as *mut u8)
     }
 
     #[cold]
     fn drain(&mut self) {
         for class in 0..CLASSES {
+            let layout = Self::layout(class);
             while let Some(ptr) = self.pop(class) {
-                self.buddy.dealloc(ptr, Self::layout(class));
+                self.buddy.dealloc(ptr, layout);
             }
         }
     }
@@ -74,10 +94,11 @@ impl CachedHeap {
 
     pub(super) unsafe fn dealloc(&mut self, ptr: NonNull<u8>, mut layout: Layout) {
         if let Some(class) = Self::class(layout) {
-            let count = &mut self.counts[class];
-            if *count < DEPTH {
-                self.slots[class][*count] = ptr.as_ptr() as usize;
-                *count += 1;
+            if self.counts[class] < class_cap(class) {
+                let addr = ptr.as_ptr() as usize;
+                *(addr as *mut usize) = self.heads[class];
+                self.heads[class] = addr;
+                self.counts[class] += 1;
                 return;
             }
             layout = Self::layout(class);

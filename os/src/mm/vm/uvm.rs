@@ -1227,6 +1227,7 @@ impl PageFaultProcessor {
         access_type: PageFaultAccessType,
         perm: MapPerm,
         frames: &mut BTreeMap<VirtPageNum, StrongArc<FrameTracker>>,
+        flush_tlb: bool,
     ) -> Result<(), ()> {
         if access_type.contains(PageFaultAccessType::WRITE) {
             let frame = FrameAllocator.alloc_tracker(1).ok_or(())?;
@@ -1244,10 +1245,15 @@ impl PageFaultProcessor {
                     .expect("vpn is already mapped");
             frames.insert(vpn, ZERO_PAGE_ARC.clone());
         }
-        // LoongArch64 tlbrefill caches invalid (V=0) PTEs in TLB, so invtlb is mandatory.
+        // LoongArch64 tlbrefill caches invalid (V=0) PTEs in TLB, so invtlb is mandatory
+        // for the faulting page. Speculative unaccessed neighbors never entered TLB.
         // RISC-V Sv39 hardware never caches V=0 PTEs, so skipping sfence.vma avoids TB exits.
         #[cfg(target_arch = "loongarch64")]
-        unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
+        if flush_tlb {
+            unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
+        }
+        #[cfg(not(target_arch = "loongarch64"))]
+        let _ = flush_tlb;
         Ok(())
     }
 
@@ -1422,7 +1428,8 @@ impl UserLazyFaultHandler for UserDataHandler {
                     vpn, 
                     access_type, 
                     vma.map_perm, 
-                    &mut vma.frames
+                    &mut vma.frames,
+                    true,
                 )
             }
         } else {
@@ -1431,7 +1438,8 @@ impl UserLazyFaultHandler for UserDataHandler {
                 vpn, 
                 access_type, 
                 vma.map_perm, 
-                &mut vma.frames
+                &mut vma.frames,
+                true,
             )
         }
     }
@@ -1444,7 +1452,7 @@ impl UserLazyFaultHandler for UserStackHandler {
             vpn: VirtPageNum,
             access_type: PageFaultAccessType,
         ) -> Result<(), ()> {
-        PageFaultProcessor::map_zero_page(page_table, vpn, access_type, vma.map_perm, &mut vma.frames)
+        PageFaultProcessor::map_zero_page(page_table, vpn, access_type, vma.map_perm, &mut vma.frames, true)
     }
 }
 
@@ -1467,14 +1475,14 @@ impl UserLazyFaultHandler for UserHeapHandler {
             vpn: VirtPageNum,
             access_type: PageFaultAccessType,
         ) -> Result<(), ()> {
-        PageFaultProcessor::map_zero_page(page_table, vpn, access_type, vma.map_perm, &mut vma.frames)?;
+        PageFaultProcessor::map_zero_page(page_table, vpn, access_type, vma.map_perm, &mut vma.frames, true)?;
         let end_vpn = anon_fault_end(vma, vpn);
         for next in (vpn.0 + 1)..end_vpn {
             let next_vpn = VirtPageNum(next);
             if page_table.find_pte(next_vpn).is_some_and(|(pte, _)| pte.is_valid()) {
                 break;
             }
-            if PageFaultProcessor::map_zero_page(page_table, next_vpn, access_type, vma.map_perm, &mut vma.frames).is_err() {
+            if PageFaultProcessor::map_zero_page(page_table, next_vpn, access_type, vma.map_perm, &mut vma.frames, false).is_err() {
                 break;
             }
         }
@@ -1559,7 +1567,8 @@ impl UserLazyFaultHandler for UserMmapHandler {
                 vpn, 
                 access_type, 
                 vma.map_perm, 
-                &mut vma.frames
+                &mut vma.frames,
+                true,
             )?;
             for next in (vpn.0 + 1)..anon_fault_end(vma, vpn) {
                 let next_vpn = VirtPageNum(next);
@@ -1567,7 +1576,7 @@ impl UserLazyFaultHandler for UserMmapHandler {
                     break;
                 }
                 if PageFaultProcessor::map_zero_page(
-                    page_table, next_vpn, access_type, vma.map_perm, &mut vma.frames
+                    page_table, next_vpn, access_type, vma.map_perm, &mut vma.frames, false,
                 ).is_err() {
                     break;
                 }

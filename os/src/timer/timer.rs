@@ -162,20 +162,24 @@ impl TimerManager {
 
     pub fn check_idle(&self, now_us: u64) {
         if now_us >= self.earliest_us.load(Ordering::Acquire) {
-            self.check();
+            if self.check() {
+                super::set_next_trigger();
+            }
         }
     }
 
-    pub fn check(&self) {
+    pub fn check(&self) -> bool {
+        let mut fired = false;
         loop {
             let mut timers = self.timers.lock();
-            let Some(head) = timers.peek() else { return };
+            let Some(head) = timers.peek() else { return fired };
             if get_current_time_duration() < head.0.expire {
-                return;
+                return fired;
             }
             let timer = timers.pop().unwrap().0;
             self.update_earliest(&timers);
             drop(timers);
+            fired = true;
             if let Some(next) = timer.callback() {
                 self.add_timer(next);
             }

@@ -5,7 +5,7 @@ use hal::addr::RangePPNHal;
 
 use alloc::{collections::BTreeMap, string::{String, ToString}, sync::{Arc, Weak}, vec::Vec};
 
-use crate::{config::{BLOCK_SIZE, PAGE_SIZE}, fs::{page::{cache::PageCache, page::Page}, vfs::{inode::InodeMode, Inode, InodeInner}, Kstat, StatxTimestamp, SuperBlock, Xstat, XstatMask}, sync::mutex::SpinNoIrqLock, syscall::SysError};
+use crate::{config::{BLOCK_SIZE, PAGE_SIZE}, fs::{page::{cache::PageCache, page::Page}, vfs::{inode::InodeMode, Inode, InodeInner}, Kstat, StatxTimestamp, SuperBlock, Xstat, XstatMask}, sync::mutex::SpinLock, syscall::SysError};
 
 pub const SEAL_SEAL: u32 = 1;
 pub const SEAL_SHRINK: u32 = 2;
@@ -30,9 +30,9 @@ impl Drop for MemfdMapping {
 pub struct TmpInode {
     inner: InodeInner,
     cache: Arc<PageCache>,
-    memfd: Option<SpinNoIrqLock<MemfdState>>,
-    symlink_path: SpinNoIrqLock<String>,
-    pub(crate) user_xattrs: SpinNoIrqLock<BTreeMap<Vec<u8>, Vec<u8>>>,
+    memfd: Option<SpinLock<MemfdState>>,
+    symlink_path: SpinLock<String>,
+    pub(crate) user_xattrs: SpinLock<BTreeMap<Vec<u8>, Vec<u8>>>,
 }
 
 unsafe impl Send for TmpInode {}
@@ -52,11 +52,11 @@ impl TmpInode {
     fn new_with_seals(super_block: Weak<dyn SuperBlock>, mode: InodeMode, seals: Option<u32>) -> Arc<Self> {
         let inner = InodeInner::new(Some(super_block), mode, 0);
         let cache = Arc::new(PageCache::new());
-        let symlink_path = SpinNoIrqLock::new(String::new());
+        let symlink_path = SpinLock::new(String::new());
         Arc::new(Self {
             inner, cache, symlink_path,
-            memfd: seals.map(|seals| SpinNoIrqLock::new(MemfdState { seals, shared_writers: 0 })),
-            user_xattrs: SpinNoIrqLock::new(BTreeMap::new()) })
+            memfd: seals.map(|seals| SpinLock::new(MemfdState { seals, shared_writers: 0 })),
+            user_xattrs: SpinLock::new(BTreeMap::new()) })
     }
 
     pub fn seals(&self) -> Result<u32, SysError> {
