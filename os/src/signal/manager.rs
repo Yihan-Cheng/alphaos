@@ -11,7 +11,7 @@ use crate::mm::vm::{KernVmSpaceHal, UserVmSpaceHal};
 use log::*;
 use crate::processor::processor::{current_task,current_trap_cx};
 
-use super::{action::KSigAction, get_default_handler, ign_sig_handler, SigInfo, SigSet, SIGCHLD, SIGKILL, SIGRTMAX, SIGRTMIN, SIGSTOP};
+use super::{action::KSigAction, SigInfo, SigSet, SIGKILL, SIGRTMAX, SIGRTMIN, SIGSTOP};
 
 pub struct SigManager {
     /// Pending standard signals
@@ -40,7 +40,7 @@ pub struct SigManager {
 impl SigManager {
     /// create a new signal manager
     pub fn new() -> Self {
-        let sig_handler = Arc::new(core::array::from_fn(|signo| KSigAction::new(signo, false)));
+        let sig_handler = Arc::new([KSigAction::default(); SIGRTMAX + 1]);
         Self {
             ignored: Self::ignored_mask(&sig_handler),
             pending_sigs: VecDeque::new(),
@@ -142,11 +142,23 @@ impl SigManager {
         true
     }
 
+    /// An ignored signal can wake an I/O waiter, but must not turn a
+    /// successful delivery into EINTR. Avoid scanning the disposition
+    /// table on the common path with no unblocked signal pending.
+    pub(crate) fn io_interrupted(&self) -> bool {
+        self.interrupts_wait(!self.blocked_sigs)
+    }
+
+    pub(crate) fn interrupts_wait(&self, enabled: SigSet) -> bool {
+        self.check_pending_flag(enabled)
+            && self.check_pending_flag(enabled & !self.ignored_sets())
+    }
+
     /// return the signal sets that actions are defined by user
     pub fn user_define_sets(&self) -> SigSet {
         let mut ret = SigSet::empty();
         for i in 1..self.sig_handler.len() {
-            if self.sig_handler[i].is_user {
+            if self.sig_handler[i].is_user() {
                 ret.add_sig(i);
             }
         }
@@ -159,8 +171,7 @@ impl SigManager {
     }
 
     fn is_ignored(signo: usize, action: &KSigAction) -> bool {
-        !action.is_user && (signo == SIGCHLD
-            || action.sa.sa_handler == ign_sig_handler as *const () as usize)
+        action.is_ignored(signo)
     }
 
     fn ignored_mask(actions: &[KSigAction; SIGRTMAX + 1]) -> SigSet {
@@ -277,17 +288,9 @@ impl SigManager {
         // signals are reset to the default; the dispositions of ignored
         // signals are left unchanged.
         let actions = Arc::make_mut(&mut self.sig_handler);
-        for signo in 1..=SIGRTMAX {
-            let old_action = actions[signo];
-            if old_action.sa.sa_handler == ign_sig_handler as *const() as usize {
-                // handler is ignore, 2 cases
-                // 1. default handler is IGN
-                // 2. default handler is not IGN, but explictly set to SIG_IGN
-                // for both case, left unchanged
-                continue;
-            } else {
-                let new_action = KSigAction::new(signo, false);
-                actions[signo] = new_action;
+        for action in &mut actions[1..] {
+            if action.is_user() {
+                *action = KSigAction::default();
             }
         }
         self.ignored = Self::ignored_mask(actions);

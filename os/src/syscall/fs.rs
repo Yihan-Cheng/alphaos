@@ -67,7 +67,7 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
                 task.set_interruptable();
                 armed = true;
             }
-            if manager.check_pending_flag(deliverable) {
+            if manager.interrupts_wait(deliverable) {
                 return Poll::Ready(Err(SysError::EINTR));
             }
             Poll::Pending
@@ -91,7 +91,7 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
                 task.set_interruptable();
                 armed = true;
             }
-            if manager.check_pending_flag(deliverable) {
+            if manager.interrupts_wait(deliverable) {
                 return Poll::Ready(Err(SysError::EINTR));
             }
             Poll::Pending
@@ -105,6 +105,39 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
         fanotify::emit(&file, fanotify::ACCESS);
     }
     Ok(read_size as isize)
+}
+
+// Poll once before setting up signal delivery. A read that completes
+// immediately must not be interrupted after it consumed data.
+pub(super) async fn read_interruptible<T>(
+    task: &TaskControlBlock,
+    read: impl Future<Output = Result<T, SysError>>,
+) -> Result<T, SysError> {
+    let mut read = core::pin::pin!(read);
+    let mut armed = false;
+    let result = poll_fn(|cx| {
+        if let Poll::Ready(result) = read.as_mut().poll(cx) {
+            return Poll::Ready(result);
+        }
+
+        // Register and recheck under the same lock used by recv_sigs.
+        // A signal that arrived during the first poll must also wake us.
+        let mut signals = task.sig_manager.lock();
+        let wake = !signals.get_sigmask() | crate::signal::SigSet::SIGKILL
+            | crate::signal::SigSet::SIGSTOP;
+        signals.wake_sigs = wake;
+        task.set_interruptable();
+        armed = true;
+        if signals.io_interrupted() {
+            Poll::Ready(Err(SysError::EINTR))
+        } else {
+            Poll::Pending
+        }
+    }).await;
+    if armed {
+        task.set_running();
+    }
+    result
 }
 
 /// syscall: close
@@ -1705,21 +1738,27 @@ pub async fn sys_splice(in_fd: usize, in_off_ptr: usize, out_fd: usize, out_off_
     let task = current_task().unwrap().clone();
     let in_file = task.with_fd_table(|t| t.get_readable_file(in_fd))?;
     let out_file = task.with_fd_table(|t| t.get_writable_file(out_fd))?;
-    in_file.inode()?.support_splice()?;
-    out_file.inode()?.support_splice()?;
-    let in_is_pipe = in_file.inode()?.inode_type() == InodeMode::FIFO;
-    let out_is_pipe = out_file.inode()?.inode_type() == InodeMode::FIFO;
-    log::info!("in_is_pipe {in_is_pipe}, out_is_pipe {out_is_pipe}");
-
-    // cannot refer to the same pipe
-    if in_is_pipe && out_is_pipe && in_file.inode()?.inode_inner().ino == out_file.inode()?.inode_inner().ino {
-        return Err(SysError::EINVAL)
-    }
-
-    let mut buf = vec![0u8; size];
-    if !in_is_pipe && !out_is_pipe {
+    let input = in_file.inode()?;
+    let output = out_file.inode()?;
+    input.support_splice()?;
+    output.support_splice()?;
+    let in_type = input.inode_type();
+    let out_type = output.inode_type();
+    // Check before touching either endpoint. A detached directory can
+    // otherwise look like an empty regular file to the cache.
+    if in_type == InodeMode::DIR || out_type == InodeMode::DIR {
         return Err(SysError::EINVAL);
     }
+    let in_is_pipe = in_type == InodeMode::FIFO;
+    let out_is_pipe = out_type == InodeMode::FIFO;
+    if (!in_is_pipe && !out_is_pipe)
+        || (in_is_pipe && out_is_pipe && input.inode_inner().ino == output.inode_inner().ino)
+    {
+        return Err(SysError::EINVAL);
+    }
+    drop(input);
+    drop(output);
+    let mut buf = vec![0u8; size];
     let read_size = if in_is_pipe {
         if !in_file.readable() {
             return Err(SysError::EBADF);

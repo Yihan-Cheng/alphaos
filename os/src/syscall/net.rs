@@ -409,13 +409,40 @@ pub async fn sys_recvfrom(
         table.get_file(sockfd)})?
         .downcast_arc::<socket::Socket>()
         .map_err(|_| SysError::ENOTSOCK)?;
+    // Already queued TCP bytes need no intermediate allocation. Validate
+    // just the readable prefix and release the mapping before any await.
+    // Keep the buffered path for address writes, waits and fault handling.
+    if addr == 0 && _flags == 0 && len != 0 {
+        if let Sock::TCP(tcp) = &socket_file.sk {
+            let ready = len.min(tcp.queued_bytes());
+            if ready != 0 {
+                let out = UserSliceRaw::new(buf as *mut u8, ready)
+                    .ensure_write(&mut task.get_vm_space().lock());
+                if let Some(out) = out {
+                    if let Some(n) = tcp.recv_queued(out.to_mut()) {
+                        return Ok(n as isize);
+                    }
+                }
+            }
+        }
+    }
     // Buffer the message until all socket waits and address writes finish.
     // User-address validation and the copy use the current mapping after the wait.
-    let mut data = vec![0; len.min(256 * 1024)];
-    task.set_interruptable();
-    let received = socket_file.sk.recv(&mut data).await;
-    task.set_running();
-    let (bytes, remote_endpoint) = received?;
+    // An already queued local packet owns its bytes. Move that allocation
+    // out of the inbox before accessing either user address, keeping the
+    // same truncation, address writeback and fault semantics as other UDP.
+    let queued = match &socket_file.sk {
+        Sock::UDP(udp) if _flags == 0 => udp.take_queued(),
+        _ => None,
+    };
+    let (data, bytes, remote_endpoint) = if let Some((packet, peer)) = queued {
+        let n = len.min(packet.len());
+        (packet.into_vec(), n, peer)
+    } else {
+        let mut data = vec![0; len.min(256 * 1024)];
+        let (n, peer) = super::fs::read_interruptible(&task, socket_file.sk.recv(&mut data)).await?;
+        (data, n, peer)
+    };
     if addr != 0 {
         sockaddr_writer(&task, addr, addrlen, SockAddr::from_endpoint(remote_endpoint))?;
     }

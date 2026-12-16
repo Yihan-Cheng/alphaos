@@ -184,7 +184,7 @@ impl TmpInode {
             return Err(SysError::ENOSPC);
         }
         for pos in (start..end).step_by(PAGE_SIZE) {
-            if pages.contains_key(&pos) {
+            if pages.get(&pos).is_some() {
                 continue;
             }
             let Some(page) = Page::try_new(pos) else {
@@ -195,7 +195,9 @@ impl TmpInode {
             };
             staged.push((pos, page));
         }
-        pages.extend(staged);
+        for (pos, page) in staged {
+            pages.insert(pos, page);
+        }
         Ok(())
     }
 
@@ -338,7 +340,8 @@ impl TmpInode {
                 if within_page + write_len < PAGE_SIZE {
                     crate::utils::fast_zero(&mut page_slice[within_page + write_len..]);
                 }
-                pages.entry(page_offset).or_insert(new_page)
+                pages.insert(page_offset, new_page);
+                pages.get(&page_offset).unwrap()
             };
             written += page.write_at(within_page, &buf[written..]);
             page.set_dirty();
