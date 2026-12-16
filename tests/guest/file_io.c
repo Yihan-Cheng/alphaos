@@ -45,7 +45,23 @@ static int notify(int fd) {
     return 0;
 }
 
+static int directory_splice(void) {
+    int fds[2];
+    CHECK(pipe2(fds, O_NONBLOCK) == 0);
+    int dir = open("/", O_RDONLY | O_DIRECTORY);
+    CHECK(dir >= 0);
+    errno = 0;
+    CHECK(syscall(SYS_splice, dir, NULL, fds[1], NULL, 1, 0) == -1 && errno == EINVAL);
+    CHECK(write(fds[1], "x", 1) == 1);
+    char buf[2];
+    CHECK(read(fds[0], buf, sizeof(buf)) == 1 && buf[0] == 'x');
+    CHECK(close(dir) == 0 && close(fds[0]) == 0 && close(fds[1]) == 0);
+    puts("DIRECTORY SPLICE PASS");
+    return 0;
+}
+
 int main(void){
+    CHECK(directory_splice() == 0);
     setbuf(stdout, NULL);
     alarm(30);
     for(int i=0;i<65536;i++) src[i]=(char)(31*i+7);

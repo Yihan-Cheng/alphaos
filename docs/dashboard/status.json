@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "project": "AlphaOS",
-  "updatedAt": "2026-12-15T23:14:07+08:00",
+  "updatedAt": "2026-12-16T18:15:47+08:00",
   "timezone": "Asia/Shanghai",
   "targetDate": "2026-11-20",
   "targetDateStatus": "HISTORICAL_PLAN_NOT_CURRENT_COMMITMENT",
@@ -14,8 +14,8 @@
     "name": "官方测例高分冲刺与首轮提交",
     "status": "IN_PROGRESS",
     "taskId": "S6-05",
-    "currentTask": "B 线六组交替回放，三项均分从 e929584 的 236.4900 到系统调用优化版的 238.7343。12/14 希冀报告三项 181.0288，本批未送测",
-    "observedAt": "2026-12-15",
+    "currentTask": "B 线基于 2692708 独立整合，8e7816e 整盘本地可比总分 2721.5435 到 2730.1983，三项增 9.9728，希冀访问受阻",
+    "observedAt": "2026-12-16",
     "source": "docs/01-progress-and-plan.md"
   },
   "overall": {
@@ -2818,8 +2818,8 @@
   "nextActions": [
     {
       "id": "s6-b-performance",
-      "action": "核查反向 TCP 和 UDP 关闭时的接收进度、IOzone 多进程传输量及原入口整盘",
-      "reason": "与 13994ba 比较时反向网络仍有多项回退，部分 IOzone 进程没有传输。系统调用优化版做了六组和专项，平台收益待核对拉取版本",
+      "action": "核对希冀实际拉取版本、三项四列分数和整盘回归，复查网络收尾及 IOzone 进程间传输量差异",
+      "reason": "本地压力测试与实际平台速度有差异，原始分数和历史提交标题不能代替本批作业回执",
       "requiresDecision": false,
       "source": "docs/01-progress-and-plan.md"
     }
@@ -2971,7 +2971,7 @@
       "pointer": "",
       "observedAt": "2026-11-06",
       "scope": "当前隔离原型与门槛状态",
-      "sha256": "5677c1d849ac8dd7c6e7982dc169751a92e9546b03ef5fca29d055fc7b279b03",
+      "sha256": "89e42cb13bef2b7ba9fed54cd59e204dee6d86898a7d2a9850459003c7258d3c",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -2980,7 +2980,7 @@
       "pointer": "/dashboard_context",
       "observedAt": "2026-11-06",
       "scope": "人工对照01与实际执行记录维护的当前事实",
-      "sha256": "5677c1d849ac8dd7c6e7982dc169751a92e9546b03ef5fca29d055fc7b279b03",
+      "sha256": "89e42cb13bef2b7ba9fed54cd59e204dee6d86898a7d2a9850459003c7258d3c",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3016,7 +3016,7 @@
       "pointer": "/kernel_executor",
       "observedAt": "2026-11-04",
       "scope": "executor",
-      "sha256": "5677c1d849ac8dd7c6e7982dc169751a92e9546b03ef5fca29d055fc7b279b03",
+      "sha256": "89e42cb13bef2b7ba9fed54cd59e204dee6d86898a7d2a9850459003c7258d3c",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3034,7 +3034,7 @@
       "pointer": "/gates/riscv64/G-B2",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "5677c1d849ac8dd7c6e7982dc169751a92e9546b03ef5fca29d055fc7b279b03",
+      "sha256": "89e42cb13bef2b7ba9fed54cd59e204dee6d86898a7d2a9850459003c7258d3c",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3043,7 +3043,7 @@
       "pointer": "/gates/loongarch64/G-B2",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "5677c1d849ac8dd7c6e7982dc169751a92e9546b03ef5fca29d055fc7b279b03",
+      "sha256": "89e42cb13bef2b7ba9fed54cd59e204dee6d86898a7d2a9850459003c7258d3c",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3052,7 +3052,7 @@
       "pointer": "/gates/riscv64/G-B3",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "5677c1d849ac8dd7c6e7982dc169751a92e9546b03ef5fca29d055fc7b279b03",
+      "sha256": "89e42cb13bef2b7ba9fed54cd59e204dee6d86898a7d2a9850459003c7258d3c",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3061,7 +3061,7 @@
       "pointer": "/gates/loongarch64/G-B3",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "5677c1d849ac8dd7c6e7982dc169751a92e9546b03ef5fca29d055fc7b279b03",
+      "sha256": "89e42cb13bef2b7ba9fed54cd59e204dee6d86898a7d2a9850459003c7258d3c",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3070,7 +3070,7 @@
       "pointer": "/production_bug",
       "observedAt": "2026-10-27",
       "scope": "shared_bug",
-      "sha256": "5677c1d849ac8dd7c6e7982dc169751a92e9546b03ef5fca29d055fc7b279b03",
+      "sha256": "89e42cb13bef2b7ba9fed54cd59e204dee6d86898a7d2a9850459003c7258d3c",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3088,7 +3088,7 @@
       "pointer": "/kernel_runtime",
       "observedAt": "2026-11-06",
       "scope": "core_integration",
-      "sha256": "5677c1d849ac8dd7c6e7982dc169751a92e9546b03ef5fca29d055fc7b279b03",
+      "sha256": "89e42cb13bef2b7ba9fed54cd59e204dee6d86898a7d2a9850459003c7258d3c",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3097,7 +3097,7 @@
       "pointer": "/controlled_b_e2e/riscv64",
       "observedAt": "2026-11-06",
       "scope": "受控B完整整合端到端验收",
-      "sha256": "5677c1d849ac8dd7c6e7982dc169751a92e9546b03ef5fca29d055fc7b279b03",
+      "sha256": "89e42cb13bef2b7ba9fed54cd59e204dee6d86898a7d2a9850459003c7258d3c",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3106,7 +3106,7 @@
       "pointer": "/controlled_b_e2e/loongarch64",
       "observedAt": "2026-11-06",
       "scope": "受控B完整整合端到端验收",
-      "sha256": "5677c1d849ac8dd7c6e7982dc169751a92e9546b03ef5fca29d055fc7b279b03",
+      "sha256": "89e42cb13bef2b7ba9fed54cd59e204dee6d86898a7d2a9850459003c7258d3c",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3115,7 +3115,7 @@
       "pointer": "/device_request_pool",
       "observedAt": "2026-11-06",
       "scope": "pool",
-      "sha256": "5677c1d849ac8dd7c6e7982dc169751a92e9546b03ef5fca29d055fc7b279b03",
+      "sha256": "89e42cb13bef2b7ba9fed54cd59e204dee6d86898a7d2a9850459003c7258d3c",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3133,7 +3133,7 @@
       "pointer": "/gates/riscv64/G-B1",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "5677c1d849ac8dd7c6e7982dc169751a92e9546b03ef5fca29d055fc7b279b03",
+      "sha256": "89e42cb13bef2b7ba9fed54cd59e204dee6d86898a7d2a9850459003c7258d3c",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3142,7 +3142,7 @@
       "pointer": "/gates/loongarch64/G-B1",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "5677c1d849ac8dd7c6e7982dc169751a92e9546b03ef5fca29d055fc7b279b03",
+      "sha256": "89e42cb13bef2b7ba9fed54cd59e204dee6d86898a7d2a9850459003c7258d3c",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },

@@ -1,4 +1,4 @@
-// Link the kernel copy assembly with -Wl,--wrap=memcpy -fno-builtin.
+// Link the kernel copy assembly with -Wl,--wrap=memcpy,--wrap=memset -fno-builtin.
 // Exercise the dispatch and block loop separately from the socket tests.
 #include <stdint.h>
 #include <stdio.h>
@@ -19,6 +19,17 @@ static int check(size_t from, size_t to, size_t len) {
         if (out[len+i] != 0xa5 || dst[to+i] != 0xa5) return 0;
     }
     cases++;
+    return 1;
+}
+
+static int check_fill(size_t to, size_t len, int value) {
+    uint8_t *out = dst + 16 + to;
+    for (size_t i = 0; i < len + 32; ++i) dst[to+i] = 0xa5;
+    if (memset(out, value, len) != out) return 0;
+    for (size_t i = 0; i < len; ++i)
+        if (out[i] != (uint8_t)value) return 0;
+    for (size_t i = 0; i < 16; ++i)
+        if (out[len+i] != 0xa5 || dst[to+i] != 0xa5) return 0;
     return 1;
 }
 
@@ -47,6 +58,22 @@ int main(void) {
     for (size_t i = 0; i < sizeof src; ++i) {
         if (src[i] != (uint8_t)(i * 73 + i / 193)) return 1;
     }
+    const int fills[] = {0, 1, -1, 0x17b, -256};
+    unsigned filled = 0;
+    for (size_t to = 0; to <= 8; ++to) {
+        for (size_t n = 0; n < 520; ++n) {
+            if (n > 193 && !check(0, to, n)) return 1;
+            for (size_t k = 0; k < sizeof fills / sizeof fills[0]; ++k) {
+                if (!check_fill(to, n, fills[k])) {
+                    printf("FILL FAIL to=%zu len=%zu value=%d\n", to, n, fills[k]);
+                    return 1;
+                }
+                ++filled;
+            }
+        }
+    }
+    if (!check_fill(0, CAP, 0x7e) || !check_fill(8, CAP - 1, 0)) return 1;
+    printf("FILL PASS cases=%u\n", filled + 2);
     printf("COPY PASS cases=%u\n", cases);
     return 0;
 }

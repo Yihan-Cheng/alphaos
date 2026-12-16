@@ -1773,15 +1773,15 @@
       "name": "官方测例高分冲刺与首轮提交",
       "status": "IN_PROGRESS",
       "taskId": "S6-05",
-      "currentTask": "B 线六组交替回放，三项均分从 e929584 的 236.4900 到系统调用优化版的 238.7343。12/14 希冀报告三项 181.0288，本批未送测",
-      "observedAt": "2026-12-15",
+      "currentTask": "B 线基于 2692708 独立整合，8e7816e 整盘本地可比总分 2721.5435 到 2730.1983，三项增 9.9728，希冀访问受阻",
+      "observedAt": "2026-12-16",
       "source": "docs/01-progress-and-plan.md"
     },
     "nextActions": [
       {
         "id": "s6-b-performance",
-        "action": "核查反向 TCP 和 UDP 关闭时的接收进度、IOzone 多进程传输量及原入口整盘",
-        "reason": "与 13994ba 比较时反向网络仍有多项回退，部分 IOzone 进程没有传输。系统调用优化版做了六组和专项，平台收益待核对拉取版本",
+        "action": "核对希冀实际拉取版本、三项四列分数和整盘回归，复查网络收尾及 IOzone 进程间传输量差异",
+        "reason": "本地压力测试与实际平台速度有差异，原始分数和历史提交标题不能代替本批作业回执",
         "requiresDecision": false,
         "source": "docs/01-progress-and-plan.md"
       }

@@ -1709,21 +1709,27 @@ pub async fn sys_splice(in_fd: usize, in_off_ptr: usize, out_fd: usize, out_off_
     let task = current_task().unwrap().clone();
     let in_file = task.with_fd_table(|t| t.get_readable_file(in_fd))?;
     let out_file = task.with_fd_table(|t| t.get_writable_file(out_fd))?;
-    in_file.inode()?.support_splice()?;
-    out_file.inode()?.support_splice()?;
-    let in_is_pipe = in_file.inode()?.inode_type() == InodeMode::FIFO;
-    let out_is_pipe = out_file.inode()?.inode_type() == InodeMode::FIFO;
-    log::info!("in_is_pipe {in_is_pipe}, out_is_pipe {out_is_pipe}");
-
-    // cannot refer to the same pipe
-    if in_is_pipe && out_is_pipe && in_file.inode()?.inode_inner().ino == out_file.inode()?.inode_inner().ino {
-        return Err(SysError::EINVAL)
-    }
-
-    let mut buf = vec![0u8; size];
-    if !in_is_pipe && !out_is_pipe {
+    let input = in_file.inode()?;
+    let output = out_file.inode()?;
+    input.support_splice()?;
+    output.support_splice()?;
+    let in_type = input.inode_type();
+    let out_type = output.inode_type();
+    // Check before touching either endpoint. A detached directory can
+    // otherwise look like an empty regular file to the cache.
+    if in_type == InodeMode::DIR || out_type == InodeMode::DIR {
         return Err(SysError::EINVAL);
     }
+    let in_is_pipe = in_type == InodeMode::FIFO;
+    let out_is_pipe = out_type == InodeMode::FIFO;
+    if (!in_is_pipe && !out_is_pipe)
+        || (in_is_pipe && out_is_pipe && input.inode_inner().ino == output.inode_inner().ino)
+    {
+        return Err(SysError::EINVAL);
+    }
+    drop(input);
+    drop(output);
+    let mut buf = vec![0u8; size];
     let read_size = if in_is_pipe {
         if !in_file.readable() {
             return Err(SysError::EBADF);

@@ -2,6 +2,12 @@
 
 需要按阶段执行验收而非查完整手册时，直接进入 [阶段时间线与复现记录](stage-records/README.md)。
 
+## B 线平台对照与整合验证
+
+WSL 执行区为 `/home/gbg61/alphaos-b-storage-net/tests/results/b-platform-1216`，镜像、命令、校验和与原始日志位置见该目录 README.md。先比较 79e69c4 与只改内存操作的 wide，再比较用户提供的 2692708 与基于该提交的独立整合版 join。两个基线分别标记为 map、ahead。编译时核对 os/build.rs 时间戳和实际链接符号，切换分支后若复用 target 必须确认链接参数没有沿用上次构建。核对各自生产入口和六组入口的 SHA256，禁止两类入口混用。
+
+原入口做 guest、原程序固定指令计时和全盘回归。六组入口只改变启动列表，按相同处理器分配交替跑两轮。计时模式分别统计，不跨环境相减。检查每项接收时间、报文数、失败标记、IOzone 父进程统计和最少传输量。平台同步前再次核对 contest/main、工作树、拉取版本和作业历史，按下文希冀同步步骤只做快进。
+
 ## B 线系统调用与信号回归
 
 本机执行区为 `/home/gbg61/alphaos-b-storage-net/tests/results/b-syscall-1215/README.md`，环境及原版盘依赖见下节。以 13994ba 为 map，entry 为本批候选。先在独立副本核查 map.sources，再做原入口 make test，检查两架构内核与 entry.sources，六组回放另核对 entry.six。关键验证为同一组参数的文件定位、六参数系统调用和信号中断，包含实时信号排队、临时屏蔽恢复、被打断的绝对与相对睡眠。LTP 专项使用私有盘的原程序和原脚本，在各自 libc 的 PATH 中放入公开盘的六个 exec 辅助程序，确认实际进入子程序后才对照逐项输出。该抽样没有覆盖整盘。双架构信号专项另用下节的私有盘步骤编译 tests/guest/signal_suspend.c，要求在 30 秒内看到 MASK PASS、运行器退出 0 与正常关机，核查实时信号队列与临时掩码。
@@ -50,13 +56,13 @@ done
 set -e
 for arch in riscv64 loongarch64; do
     "$arch-linux-musl-gcc" -static -fno-pie -no-pie -O2 -Wall -Werror -fno-builtin \
-        -Wl,--wrap=memcpy tests/guest/copy_blocks.c -x assembler \
+        -Wl,--wrap=memcpy,--wrap=memset tests/guest/copy_blocks.c -x assembler \
         "os/src/copy-$arch.S" -o "/tmp/copy_blocks-$arch"
     "$arch-linux-musl-objdump" -d --disassemble=__wrap_memcpy "/tmp/copy_blocks-$arch"
 done
 ```
 
-把对应探针装入各自私有盘的 `/copy_blocks`，在下节命令末尾追加 `&& /copy_blocks`。要求打印 `COPY PASS cases=15749` 且运行器退出 0。独立探针链接相同汇编和 musl 的后备函数。另查生产内核的反汇编，确认有调用点、回退分支确实指向原 memcpy，再检查内核收发和文件读写结果。把两类检查分开记录。
+把对应探针装入各自私有盘的 `/copy_blocks`，在下节命令末尾追加 `&& /copy_blocks`。要求打印 `COPY PASS cases=18683`、`FILL PASS cases=23402` 且运行器退出 0。独立探针链接相同汇编和 musl 的后备函数。另查生产内核的反汇编，确认有调用点、回退分支确实指向原 memcpy 和 memset，再检查内核收发和文件读写结果。把两类检查分开记录。
 
 ## B 线慢读与文件吞吐回归
 
