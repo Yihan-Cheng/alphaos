@@ -1,6 +1,9 @@
-//! Inode page cache for file data and shared memory.
+//! Page Cache
+//! each inode will hold a page cache
+//! (todos): 1. radix tree to manage the offset to page
+//! 2. ahead read 
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::{cmp, sync::atomic::{AtomicUsize, Ordering}};
 
 use crate::{fs::vfs::Inode, sync::mutex::SpinRwLock};
 use alloc::{collections::btree_map::BTreeMap, sync::{Arc, Weak}, vec::Vec};
@@ -41,79 +44,17 @@ pub fn reclaim_all_disk_cache() -> usize {
     reclaimed
 }
 
-/// Page offsets are aligned. A sequential fault grows the prefix by one
-/// slot. A jump never allocates the intervening slots. Each page belongs
-/// to exactly one index and traversal remains in increasing file order.
-#[derive(Default)]
-pub struct PageIndex {
-    prefix: Vec<Option<Arc<Page>>>,
-    resident: usize,
-    sparse: BTreeMap<usize, Arc<Page>>,
-}
-
-impl PageIndex {
-    pub fn len(&self) -> usize {
-        self.resident + self.sparse.len()
-    }
-
-    #[inline]
-    pub fn get(&self, offset: &usize) -> Option<&Arc<Page>> {
-        if offset % PAGE_SIZE != 0 {
-            return None;
-        }
-        match self.prefix.get(offset / PAGE_SIZE) {
-            Some(slot) => slot.as_ref(),
-            None => self.sparse.get(offset),
-        }
-    }
-
-    pub fn insert(&mut self, offset: usize, page: Arc<Page>) {
-        assert!(offset % PAGE_SIZE == 0 && offset == page.index);
-        let index = offset / PAGE_SIZE;
-        if let Some(slot) = self.prefix.get_mut(index) {
-            self.resident += usize::from(slot.is_none());
-            *slot = Some(page);
-        } else if index == self.prefix.len() && self.sparse.is_empty()
-            && self.prefix.try_reserve(1).is_ok()
-        {
-            self.prefix.push(Some(page));
-            self.resident += 1;
-        } else {
-            self.sparse.insert(offset, page);
-        }
-    }
-
-    pub fn range(&self, range: core::ops::Range<usize>) -> impl Iterator<Item = (&usize, &Arc<Page>)> {
-        let first = range.start.div_ceil(PAGE_SIZE).min(self.prefix.len());
-        let end = range.end.div_ceil(PAGE_SIZE).min(self.prefix.len());
-        self.prefix[first..end].iter().flatten().map(|page| (&page.index, page))
-            .chain(self.sparse.range(range))
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (&usize, &Arc<Page>)> {
-        self.range(0..usize::MAX)
-    }
-
-    pub fn retain(&mut self, mut keep: impl FnMut(&usize, &Arc<Page>) -> bool) {
-        for slot in &mut self.prefix {
-            if slot.as_ref().is_some_and(|p| !keep(&p.index, p)) {
-                *slot = None;
-                self.resident -= 1;
-            }
-        }
-        while self.prefix.last().is_some_and(Option::is_none) {
-            self.prefix.pop();
-        }
-        if self.prefix.is_empty() {
-            self.prefix = Vec::new();
-        }
-        self.sparse.retain(|offset, page| keep(offset, page));
-    }
-}
-
 pub struct PageCache {
-    pages: SpinRwLock<PageIndex>,
-    /// High-water mark of valid bytes, including unflushed extensions.
+    /// from file offset(should be page aligned)
+    /// to the cached page
+    /// TODO: now use BTreeMap to flush data from low off to high off
+    /// to avoid the 'Seek Beyond file size' problem
+    /// should fs support this?
+    pages: SpinRwLock<BTreeMap<usize, Arc<Page>>>,
+    /// the postion of EOF
+    /// save it to prevent endless read
+    /// notice that it may need to update when 
+    /// cache write, as it may lead to expand the file
     end: AtomicUsize,
 }
 
@@ -121,7 +62,7 @@ impl PageCache {
     /// create a new Page Cache
     pub fn new() -> Self {
         Self {
-            pages: SpinRwLock::new(PageIndex::default()),
+            pages: SpinRwLock::new(BTreeMap::new()),
             end: AtomicUsize::new(0usize),
         }
     }
@@ -151,7 +92,7 @@ impl PageCache {
     }
 
     /// get the cache inner
-    pub fn get_pages(&self) -> &SpinRwLock<PageIndex> {
+    pub fn get_pages(&self) -> &SpinRwLock<BTreeMap<usize, Arc<Page>>> {
         &self.pages
     }
     /// get the page at file offset
@@ -165,7 +106,9 @@ impl PageCache {
         self.pages.wlock().insert(offset, page);
     }
     pub fn update_end(&self, offset: usize) {
-        self.end.fetch_max(offset, Ordering::Release);
+        let end = self.end.load(Ordering::Acquire);
+        // log::info!("updated end ({:#x} {:#x}) => {:#x}", end, offset, cmp::max(end, offset));
+        self.end.store(cmp::max(end, offset), Ordering::Release);
     }
     pub fn end(&self) -> usize {
         self.end.load(Ordering::Acquire)
@@ -192,18 +135,16 @@ impl PageCache {
     /// reduce the cache size if given size is smaller
     pub fn truncate(&self, tsize: usize) -> usize {
         if self.end() > tsize {
+            let mut remove_page_idxs = Vec::new();
             let mut pages = self.pages.wlock();
-            let before = pages.len();
-            pages.retain(|offset, _| *offset < tsize);
-            let removed = before - pages.len();
-            // Bytes past the new EOF must not reappear when a later
-            // partial write extends this same resident page.
-            let tail = tsize % PAGE_SIZE;
-            if tail != 0 {
-                if let Some(page) = pages.get(&(tsize - tail)) {
-                    static ZEROES: [u8; PAGE_SIZE] = [0; PAGE_SIZE];
-                    page.write_at(tail, &ZEROES[..PAGE_SIZE - tail]);
+            for (&offset, _) in pages.iter() {
+                if offset >= tsize {
+                    remove_page_idxs.push(offset);
                 }
+            }
+            let removed = remove_page_idxs.len();
+            for page_idx in remove_page_idxs {
+                pages.remove(&page_idx);
             }
             self.end.store(tsize, Ordering::Release);
             return removed;

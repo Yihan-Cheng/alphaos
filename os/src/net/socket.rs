@@ -347,8 +347,46 @@ impl Socket {
 
 static ALG_WRITE_COUNTERE: AtomicUsize = AtomicUsize::new(0);
 
+impl crate::fs::vfs::file::PollIo for Socket {
+    fn poll_read(
+        &self,
+        cx: &mut core::task::Context<'_>,
+        buf: &mut [u8],
+    ) -> core::task::Poll<Result<usize, SysError>> {
+        if buf.is_empty() {
+            return core::task::Poll::Ready(Ok(0));
+        }
+        if let Sock::TCP(tcp) = &self.sk {
+            return tcp.poll_loopback_read(cx, buf);
+        }
+        core::task::Poll::Ready(Err(SysError::EINVAL))
+    }
+
+    fn poll_write(
+        &self,
+        cx: &mut core::task::Context<'_>,
+        buf: &[u8],
+    ) -> core::task::Poll<Result<usize, SysError>> {
+        if buf.is_empty() {
+            return core::task::Poll::Ready(Ok(0));
+        }
+        if let Sock::TCP(tcp) = &self.sk {
+            return tcp.poll_loopback_write(cx, buf);
+        }
+        core::task::Poll::Ready(Err(SysError::EINVAL))
+    }
+}
+
 #[async_trait]
 impl File for Socket {
+    fn poll_io(&self) -> Option<&dyn crate::fs::vfs::file::PollIo> {
+        if let Sock::TCP(tcp) = &self.sk {
+            if tcp.is_loopback() && tcp.get_timeout().is_none() {
+                return Some(self);
+            }
+        }
+        None
+    }
     #[doc ="get basic File object"]
     fn file_inner(&self) ->  &FileInner {
         &self.file_inner
@@ -411,8 +449,10 @@ impl File for Socket {
         if let Sock::SocketPair(socket_pair) = &self.sk {
             return socket_pair.poll(events).await;
         }else {
-             let mut res = PollEvents::empty();
-            poll_interfaces();
+            let mut res = PollEvents::empty();
+            if !matches!(&self.sk, Sock::TCP(tcp) if tcp.is_loopback()) {
+                poll_interfaces();
+            }
             let netstate = self.sk.poll().await;
             if events.contains(PollEvents::IN) && netstate.readable {
                 res |= PollEvents::IN;

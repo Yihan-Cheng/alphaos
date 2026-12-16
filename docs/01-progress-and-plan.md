@@ -1,13 +1,5 @@
 # 01 · 进度与计划
 
-## 存储与网络整合候选
-
-12/16 · Codex / b-storage-net，基于 269270823fc6fdbec11bad154a9aeaabeef03f8b 单独整合 79e69c4 的存储、回环网络及信号相关部分和双架构复制、填充、目录 splice 修复。保留 A 线其他改动。下列数字均来自本地，尚无该候选的平台回执。[操作与证据](02-build-and-test.md#整合候选回归)
-
-原入口完整回放按 12/14 报告出现的组计算，libctest 只计 musl，LTP 先合并架构再分别折算。B 线从 226.9269 到 236.8997，合计从 2721.5435 到 2730.1983。IOzone、iperf、netperf 分别增 1.2436、4.9484、3.7808。libcbench 降 3.1124，lmbench 降 0.1403。四列 LTP 原始分 5238、5280、5240、5288，折算 1000。basic、BusyBox、Lua 每列分别为 102、54、9。LA64 musl 的 cyclictest 四项仍失败。每架构 24 个脚本结束，QEMU、runner 退出 0，运行期间存在其他并行测试，不用该结果预测平台净增。
-
-六组两轮交替三项从 224.5260 到 237.2103。基线一次反向 TCP 重置，候选两轮网络脚本均成功，但有一轮 LA64 musl 的 test_pipe 输出交错失 3 分。固定指令计时三项从 186.4494 到 209.0725。检查了文件传输量，部分 IOzone 分项最少传输量为零，峰值不能代表全部进程。下一检查点是核对实际平台四列、整盘稳定性和网络收尾。
-
 ## 12/15 · A 线 LA64 中断复现与双架构回归
 
 Codex 在 round4-a-process-vm-scheduler 的 18007b4 上修改 os/src/fs/devfs/rtc.rs 和 automation/eval_official.py。本轮冻结候选并同步 GitHub A 线和希冀 main，平台作业回执待核对。

@@ -1,5 +1,5 @@
 use alloc::{collections::BTreeMap, sync::Arc};
-use hal::constant::{Constant, ConstantsHal};
+use hal::{addr::RangePPNHal, constant::{Constant, ConstantsHal}};
 use crate::{fs::page::{cache::PageCache, page::Page}, sync::mutex::SpinNoIrqLock,
     syscall::SysError, timer::get_current_time_sec};
 
@@ -164,12 +164,12 @@ impl ShmObj {
             return Some(page);
         }
         let mut pages = self.cache.get_pages().wlock();
-        if let Some(page) = pages.get(&offset) {
-            return Some(page.clone());
-        }
-        let page = Page::new(offset);
-        pages.insert(offset, page.clone());
-        Some(page)
+        let page = pages.entry(offset).or_insert_with(|| {
+            let page = Page::new(offset);
+            page.frame().range_ppn.get_slice_mut::<usize>().fill(0);
+            page
+        });
+        Some(page.clone())
     }
 }
 

@@ -30,6 +30,14 @@ pub fn term_sig_handler(signo: i32){
     // task.do_group_exit(0);
 }
 
+/// handlers for Ign
+/// ignore the signal
+pub fn ign_sig_handler(_signo: i32) {
+    // let task = current_task().unwrap().clone();
+    // info!("[ign_sig_handler]: task {} recv sig {}, do nothing", task.gettid(), signo);
+    // do nothing
+}
+
 /// handlers for Core
 /// Default action is to terminate the process and dump core
 /// The default action of certain signals is to cause a process to
@@ -95,9 +103,9 @@ pub fn cont_sig_handler(signo: i32) {
 
 
 /// get the default "Action" (here, aka. handlers) of given signo
-pub fn get_default_handler(signo: usize) -> Option<SigHandler> {
+pub fn get_default_handler(signo: usize) -> usize {
     assert!(signo <= SIGRTMAX);
-    Some(match signo {
+    let handler = match signo {
         SIGHUP => term_sig_handler,
         SIGINT => term_sig_handler,
         SIGQUIT => core_sig_handler,
@@ -114,23 +122,24 @@ pub fn get_default_handler(signo: usize) -> Option<SigHandler> {
         SIGALRM => term_sig_handler,
         SIGTERM => term_sig_handler,
         SIGSTKFLT => term_sig_handler,
-        SIGCHLD => return None,
+        SIGCHLD => ign_sig_handler,
         SIGCONT => cont_sig_handler,
         SIGSTOP => stop_sig_handler,
         SIGTSTP => stop_sig_handler,
         SIGTTIN => stop_sig_handler,
         SIGTTOU => stop_sig_handler,
-        SIGURG => return None,
+        SIGURG => ign_sig_handler,
         SIGXCPU => core_sig_handler,
         SIGXFSZ => core_sig_handler,
         SIGVTALRM => term_sig_handler,
         SIGPROF => term_sig_handler,
-        SIGWINCH => return None,
+        SIGWINCH => ign_sig_handler,
         SIGIO => term_sig_handler,
         SIGPWR => term_sig_handler,
         SIGSYS => core_sig_handler,
         // The default action for an unhandled real-time signal is to
         // terminate the receiving process.
         _ => term_sig_handler,
-    })
+    } as *const SigHandler as usize;
+    handler
 }

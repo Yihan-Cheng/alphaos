@@ -579,7 +579,7 @@ async fn dispatch_remaining(syscall_id: SyscallId, args: [usize; 6]) -> SysResul
 
 /// do nothing
 pub fn sys_temp(syscall_id: SyscallId) -> SysResult {
-    log::warn!("[sys_temp]: syscall {:?} ignore", syscall_id);
+    log::debug!("[sys_temp]: syscall {:?} ignore", syscall_id);
     Ok(0)
 }
 

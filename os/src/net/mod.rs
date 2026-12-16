@@ -1,4 +1,4 @@
-use core::{ops::DerefMut, sync::atomic::{AtomicU64, AtomicUsize, Ordering}, time::Duration};
+use core::{ops::DerefMut, sync::atomic::{AtomicU64, Ordering}, time::Duration};
 
 use alloc::{boxed::Box, collections::btree_map::BTreeMap, vec,vec::Vec};
 use listen_table::ListenTable;
@@ -18,7 +18,8 @@ pub mod crypto;
 pub mod socket;
 /// TCP Module
 pub mod tcp;
-mod tcp_loopback;
+/// In-kernel IPv4 loopback TCP fast-path
+pub mod tcp_loopback;
 /// udp Module
 pub mod udp;
 mod udp_loopback;
@@ -192,10 +193,6 @@ pub fn tcp_ipv4_segment_size(handle: SocketHandle) -> u16 {
 pub const TCP_RX_BUF_LEN: usize = 128 * 1024;
 /// TCP RX and TX buffer size
 pub const TCP_TX_BUF_LEN: usize = 128 * 1024;
-// A short-lived local connection otherwise allocates and clears 1 MiB
-// across its two endpoints. Keep at most one pair outside the socket set.
-static IDLE_LOOPBACK_TCP: SpinNoIrqLock<Vec<Socket<'static>>> = SpinNoIrqLock::new(Vec::new());
-
 const UDP_RX_BUF_LEN: usize = 256 * 1024;
 const UDP_TX_BUF_LEN: usize = 128 * 1024;
 const RAW_RX_BUF_LEN: usize = 64 * 1024;
@@ -314,15 +311,8 @@ impl <'a> SocketSetWrapper<'a> {
         Self(SpinNoIrqLock::new(socket_set))
     }
     /// allocate tx buffer and rx buffer ,return a Socket struct in smoltcp
-    fn new_tcp_socket(peer: IpAddress) -> smoltcp::socket::tcp::Socket<'a> {
+    pub fn new_tcp_socket(peer: IpAddress) -> smoltcp::socket::tcp::Socket<'a> {
         let loopback = matches!(peer, IpAddress::Ipv4(addr) if addr.is_loopback());
-        if loopback {
-            if let Some(socket) = IDLE_LOOPBACK_TCP.lock().pop() {
-                // Both callers run smoltcp connect/listen (which reset the
-                // queues and sequence state) before publishing the handle.
-                return socket;
-            }
-        }
         let rx_capacity = if loopback { 2 * TCP_RX_BUF_LEN } else { TCP_RX_BUF_LEN };
         let tx_capacity = if loopback { 2 * TCP_TX_BUF_LEN } else { TCP_TX_BUF_LEN };
         let mut socket = Socket::new(
@@ -396,124 +386,10 @@ impl <'a> SocketSetWrapper<'a> {
         .check_poll(timestamp, &self.0)
     }
 
-}
-
-// Run the protocol stack only around operations that actually need it.
-// A reader woken by a local queue can consume its data without scanning
-// every socket. An empty queue still arms both wakeups before sleeping.
-fn with_stack_poll<T>(nonblocking: bool, operation: impl FnOnce() -> SockResult<T>) -> SockResult<T> {
-    if nonblocking {
-        return operation();
-    }
-    let timestamp = SOCKET_SET.poll_interfaces();
-    let result = operation();
-    SOCKET_SET.check_poll(timestamp);
-    result
-}
-
-async fn wait_for_io<T>(
-    nonblocking: bool,
-    mut attempt: impl FnMut() -> SockResult<T>,
-) -> SockResult<T> {
-    loop {
-        match attempt() {
-            Err(SysError::EAGAIN) if !nonblocking => crate::utils::suspend_now().await,
-            result => return result,
-        }
-        let task = crate::task::current_task().unwrap();
-        if task.with_sig_manager(|signals| signals.io_interrupted()) {
-            return Err(SysError::EINTR);
-        }
-    }
-}
-
-// A successful write may still be waiting for the peer to reopen its
-// receive window. Keep the socket in smoltcp until the FIN is acknowledged.
-// Each loopback socket owns 512 KiB of queues. Bound detached storage to 8 MiB.
-const MAX_DRAINING_TCP: usize = 16;
-static DRAINING_TCP: AtomicUsize = AtomicUsize::new(0);
-
-struct TcpDrain {
-    handle: SocketHandle,
-    deadline: Duration,
-}
-
-impl TcpDrain {
-    fn pending(socket: &Socket<'_>) -> bool {
-        use smoltcp::socket::tcp::State;
-        matches!(socket.state(), State::FinWait1 | State::Closing | State::LastAck)
-            && socket.remote_endpoint().is_some_and(|peer| peer.addr == LOCAL_IPV4)
-    }
-}
-
-impl TimerEvent for TcpDrain {
-    fn callback(self: Box<Self>) -> Option<Timer> {
-        // This timer is the sole owner of the handle. Do not recycle the
-        // slot while another callback can still refer to it.
-        SOCKET_SET.poll_interfaces();
-        if SOCKET_SET.with_socket(self.handle, Self::pending) {
-            let now = get_current_time_duration();
-            if now < self.deadline {
-                return Some(Timer::new(now + Duration::from_millis(10), self));
-            }
-            SOCKET_SET.with_socket_mut(self.handle, Socket::abort);
-            SOCKET_SET.poll_interfaces();
-        }
-        SOCKET_SET.remove(self.handle);
-        DRAINING_TCP.fetch_sub(1, Ordering::Relaxed);
-        None
-    }
-}
-
-impl SocketSetWrapper<'static> {
-    fn close_tcp(&self, handle: SocketHandle) {
-        if self.with_socket(handle, TcpDrain::pending) {
-            if DRAINING_TCP.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                (n < MAX_DRAINING_TCP).then_some(n + 1)
-            }).is_ok() {
-                let now = get_current_time_duration();
-                let drain = TcpDrain { handle, deadline: now + Duration::from_secs(5) };
-                TIMER_MANAGER.add_timer(Timer::new(now + Duration::from_millis(10), Box::new(drain)));
-                return;
-            }
-            // At capacity, notify the peer instead of silently losing a FIN.
-            self.with_socket_mut(handle, Socket::abort);
-            self.poll_interfaces();
-        }
-        self.remove(handle);
-    }
-
     pub fn remove(&self, handle: SocketHandle) {
-        let removed = {
-            let mut sockets = self.0.lock();
-            let socket = sockets.remove(handle);
-            TCP_PEER_MSS.lock().remove(&handle);
-            socket
-        };
-        if let smoltcp::socket::Socket::Tcp(mut tcp) = removed {
-            // The final ACK in LastAck clears smoltcp's tuple. Only
-            // new_tcp_socket's loopback branch builds this buffer pair.
-            // A detached closed endpoint is reusable even without a peer.
-            let local = match tcp.remote_endpoint() {
-                Some(peer) => peer.addr == LOCAL_IPV4,
-                None => tcp.state() == smoltcp::socket::tcp::State::Closed,
-            };
-            if local && tcp.recv_capacity() == 2 * TCP_RX_BUF_LEN
-                && tcp.send_capacity() == 2 * TCP_TX_BUF_LEN
-            {
-                // Detach first: abort must never emit a new RST on the wire.
-                // Clear registered wakers and options that survive reset().
-                tcp.abort();
-                tcp.set_keep_alive(None);
-                tcp.set_timeout(None);
-                tcp.set_hop_limit(None);
-                tcp.set_nagle_enabled(true);
-                let mut idle = IDLE_LOOPBACK_TCP.lock();
-                if idle.len() < 2 {
-                    idle.push(tcp);
-                }
-            }
-        }
+        let mut sockets = self.0.lock();
+        sockets.remove(handle);
+        TCP_PEER_MSS.lock().remove(&handle);
         log::debug!("socket {:?}: destroyed", handle);
     }
 }
@@ -591,7 +467,7 @@ impl TimerEvent for NetPollTimer {
 }
 /// from core::time::Duration to smoltcp::time::Duration
 pub fn smol_dur_to_core_cur(duration: smoltcp::time::Duration) -> core::time::Duration {
-    core::time::Duration::from_micros(duration.total_micros())
+    core::time::Duration::from_micros(duration.micros())
 }
 
 pub fn init_network(dev: Box<dyn NetDevice>, dev_flag: bool) {

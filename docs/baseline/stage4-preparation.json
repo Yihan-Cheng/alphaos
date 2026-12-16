@@ -1773,15 +1773,15 @@
       "name": "官方测例高分冲刺与首轮提交",
       "status": "IN_PROGRESS",
       "taskId": "S6-03",
-      "currentTask": "2692708 存储网络整合候选，双架构原盘本地可比总分 2721.5435 到 2730.1983，尚待平台核验",
-      "observedAt": "2026-12-16",
+      "currentTask": "最近正式 2234.7072，LTP 792.47；新候选每组 494 项，本地折算 830.58",
+      "observedAt": "2026-12-02",
       "source": "docs/01-progress-and-plan.md"
     },
     "nextActions": [
       {
         "id": "s6-round2-parallel",
-        "action": "核对希冀实际拉取版本、三项四列分数和整盘回归，复查网络收尾及 IOzone 进程间传输量差异",
-        "reason": "本地压力测试与实际平台速度有差异，原始分数和历史提交标题不能代替本批作业回执",
+        "action": "A 线按批冲 LTP 满分，推进 IPC、等待及路径权限；B 线提高 basic、IOzone 与 lmbench",
+        "reason": "以首轮暴露的设计缺口选题，每个独立候选与对照提交比较",
         "requiresDecision": false,
         "source": "docs/01-progress-and-plan.md"
       }

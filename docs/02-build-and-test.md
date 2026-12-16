@@ -1,9 +1,5 @@
 # 02 · 编译、运行与测试
 
-## 整合候选回归
-
-本机 WSL 执行区为 /home/gbg61/alphaos-b-storage-net/tests/results/b-platform-1216。完整命令、前置条件、构建指纹和退出状态见该目录 README.md。生产源码清单为 safe.sources，原入口内核记录为 safe.build，基线为 ahead.build。六组另用 safe.six 和 ahead.six。原盘整机串口为 fa、fs 两种前缀，汇总见 aggregate.out。不要覆盖原有证据。普通克隆在离线官方镜像中运行 make test，预期宿主 3 项及双架构构建通过。
-
 需要按阶段执行验收而非查完整手册时，直接进入 [阶段时间线与复现记录](stage-records/README.md)。
 
 ## 执行区域

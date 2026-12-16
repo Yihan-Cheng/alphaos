@@ -183,6 +183,13 @@ pub fn sys_rt_sigaction(
                 (a.sa_flags as u32 & SigActionFlag::SA_RESTORER.bits()) != 0
             });
         let mut old_sa = k_sig_hand.sa;
+        if !k_sig_hand.is_user {
+            if old_sa.sa_handler == ign_sig_handler as *const () as usize {
+                old_sa.sa_handler = SIG_IGN;
+            } else {
+                old_sa.sa_handler = SIG_DFL;
+            }
+        }
         old_sa.sa_mask[0].remove(SigSet::SIGKILL | SigSet::SIGSTOP);
         drop(sig_manager);
 
@@ -217,11 +224,31 @@ pub fn sys_rt_sigaction(
         }
     }
 
-    if let Some(sa) = parsed_new_action {
-        if sa.sa_handler == SIG_ERR {
-            return Err(SysError::EINVAL);
-        }
-        task.set_sigaction(signo as usize, KSigAction { sa });
+    if let Some(mut sig_action) = parsed_new_action {
+        let new_sigaction = match sig_action.sa_handler {
+            SIG_DFL => {
+                let mut dfl = KSigAction::new(signo as usize, false);
+                dfl.sa.sa_flags = sig_action.sa_flags;
+                dfl.sa.sa_restorer = sig_action.sa_restorer;
+                dfl.sa.sa_mask = sig_action.sa_mask;
+                dfl
+            }
+            SIG_IGN => {
+                sig_action.sa_handler = ign_sig_handler as *const () as usize;
+                KSigAction {
+                    sa: sig_action,
+                    is_user: false,
+                }
+            }
+            SIG_ERR => {
+                return Err(SysError::EINVAL);
+            }
+            _ => KSigAction {
+                sa: sig_action,
+                is_user: true,
+            },
+        };
+        task.set_sigaction(signo as usize, new_sigaction);
     }
     Ok(0)
 }
