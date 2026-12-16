@@ -22,7 +22,8 @@ pub struct UserVmSpace {
 
 /// Collision-free 10-bit ASID allocator (1..=1023, valid on both RV64 Sv39 and LA64).
 /// ASID 0 is reserved for KVMSPACE / fallback when all 1023 ASIDs are simultaneously live.
-static ASID_BITMAP: SpinNoIrqLock<[u64; 16]> = SpinNoIrqLock::new([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+static ASID_BITMAP: crate::sync::mutex::SpinLock<[u64; 16]> =
+    crate::sync::mutex::SpinLock::new([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 
 fn alloc_asid() -> usize {
     let mut map = ASID_BITMAP.lock();

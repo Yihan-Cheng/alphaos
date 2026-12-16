@@ -35,9 +35,45 @@ struct Binding {
     reuse: Reuse,
 }
 
+const INLINE_DGRAM_CAP: usize = 64;
+
+enum DatagramData {
+    Inline { len: u8, buf: [u8; INLINE_DGRAM_CAP] },
+    Heap(Box<[u8]>),
+}
+
+impl DatagramData {
+    #[inline]
+    fn from_slice(src: &[u8]) -> Self {
+        if src.len() <= INLINE_DGRAM_CAP {
+            let mut buf = [0u8; INLINE_DGRAM_CAP];
+            buf[..src.len()].copy_from_slice(src);
+            Self::Inline { len: src.len() as u8, buf }
+        } else {
+            Self::Heap(src.into())
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Inline { len, buf } => &buf[..*len as usize],
+            Self::Heap(b) => b,
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Inline { len, .. } => *len as usize,
+            Self::Heap(b) => b.len(),
+        }
+    }
+}
+
 struct Datagram {
     source: IpEndpoint,
-    data: Box<[u8]>,
+    data: DatagramData,
 }
 
 #[derive(Default)]
@@ -152,8 +188,9 @@ impl Inbox {
             state.bytes -= datagram.data.len();
             datagram
         };
-        let size = datagram.data.len().min(dst.len());
-        dst[..size].copy_from_slice(&datagram.data[..size]);
+        let src = datagram.data.as_slice();
+        let size = src.len().min(dst.len());
+        crate::utils::fast_copy(&mut dst[..size], &src[..size]);
         Some((size, datagram.source))
     }
     fn enqueue(&self, source: IpEndpoint, data: &[u8]) {
@@ -164,7 +201,7 @@ impl Inbox {
             }
             state.datagrams.push_back(Datagram {
                 source,
-                data: data.into(),
+                data: DatagramData::from_slice(data),
             });
             state.bytes += data.len();
             state.reader.take()
@@ -184,8 +221,9 @@ impl Inbox {
             state.bytes -= datagram.data.len();
             datagram
         };
-        let size = datagram.data.len().min(dst.len());
-        dst[..size].copy_from_slice(&datagram.data[..size]);
+        let src = datagram.data.as_slice();
+        let size = src.len().min(dst.len());
+        crate::utils::fast_copy(&mut dst[..size], &src[..size]);
         Some((size, datagram.source))
     }
 

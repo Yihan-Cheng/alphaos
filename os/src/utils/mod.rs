@@ -19,10 +19,21 @@ pub use round::*;
 /// 16x-unrolled 128-byte word copy optimized for QEMU TCG (minimizes branch overhead).
 #[inline]
 pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
-    let len = dst.len();
+    let mut len = dst.len();
     debug_assert_eq!(len, src.len());
     let mut d = dst.as_mut_ptr();
     let mut s = src.as_ptr();
+    if len >= 72 && ((d as usize) & 7) == ((s as usize) & 7) {
+        let prefix = (8 - ((d as usize) & 7)) & 7;
+        if prefix != 0 {
+            unsafe {
+                core::ptr::copy_nonoverlapping(s, d, prefix);
+                d = d.add(prefix);
+                s = s.add(prefix);
+            }
+            len -= prefix;
+        }
+    }
     if len >= 64 && (((d as usize) | (s as usize)) & 7) == 0 {
         let mut rem = len;
         unsafe {

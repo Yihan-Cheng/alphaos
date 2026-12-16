@@ -154,7 +154,7 @@ impl FrameAllocatorHal for FrameAllocator {
                 return Some(range);
             }
         }
-        log::warn!("cannot alloc size: {cnt}, align_log2: {align_log2}");
+        log::debug!("cannot alloc size: {cnt}, align_log2: {align_log2}");
         None
     }
 

@@ -122,6 +122,50 @@ impl TcpSocket {
     pub fn is_loopback(&self) -> bool {
         self.loopback_ref().is_some()
     }
+
+    #[inline]
+    pub fn poll_loopback_read(
+        &self,
+        cx: &mut core::task::Context<'_>,
+        buf: &mut [u8],
+    ) -> core::task::Poll<Result<usize, SysError>> {
+        let shutdown = self.get_shutdown();
+        if shutdown & RCV_SHUTDOWN != 0 {
+            return core::task::Poll::Ready(Ok(0));
+        }
+        if self.state() != SocketState::Connected && shutdown == 0 {
+            return core::task::Poll::Ready(Err(SysError::ENOTCONN));
+        }
+        let lb = self.loopback_ref().unwrap();
+        match lb.try_recv(buf, Some(cx.waker())) {
+            Ok(n) => core::task::Poll::Ready(Ok(n)),
+            Err(SysError::EAGAIN) if self.nonblock() => core::task::Poll::Ready(Err(SysError::EAGAIN)),
+            Err(SysError::EAGAIN) => core::task::Poll::Pending,
+            Err(e) => core::task::Poll::Ready(Err(e)),
+        }
+    }
+
+    #[inline]
+    pub fn poll_loopback_write(
+        &self,
+        cx: &mut core::task::Context<'_>,
+        buf: &[u8],
+    ) -> core::task::Poll<Result<usize, SysError>> {
+        let shutdown = self.get_shutdown();
+        if shutdown & SEND_SHUTDOWN != 0 {
+            return core::task::Poll::Ready(Ok(0));
+        }
+        if self.state() != SocketState::Connected && shutdown == 0 {
+            return core::task::Poll::Ready(Err(SysError::ENOTCONN));
+        }
+        let lb = self.loopback_ref().unwrap();
+        match lb.try_send(buf, Some(cx.waker())) {
+            Ok(n) => core::task::Poll::Ready(Ok(n)),
+            Err(SysError::EAGAIN) if self.nonblock() => core::task::Poll::Ready(Err(SysError::EAGAIN)),
+            Err(SysError::EAGAIN) => core::task::Poll::Pending,
+            Err(e) => core::task::Poll::Ready(Err(e)),
+        }
+    }
     #[inline]
     fn loopback_ref(&self) -> Option<&LoopbackEnd> {
         unsafe { (*self.loopback.get()).as_ref() }

@@ -16,7 +16,7 @@ use crate::{
 
 use super::{socket::PollState, RCV_SHUTDOWN, SEND_SHUTDOWN, SHUTDOWN_MASK};
 
-pub(super) const LOOPBACK_TCP_BUF_LEN: usize = 256 * 1024;
+pub(super) const LOOPBACK_TCP_BUF_LEN: usize = 512 * 1024;
 
 struct LoopbackPair {
     /// Client -> Server stream buffer
