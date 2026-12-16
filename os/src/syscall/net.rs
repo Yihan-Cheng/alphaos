@@ -961,7 +961,46 @@ impl TcpSocketOption {
                         }
                     });
                     res
-                }else {
+                } else if tcp.is_loopback() {
+                    match self {
+                        TcpSocketOption::NODELAY => {
+                            if buf_len < 4 {
+                                return Err(SysError::EINVAL);
+                            }
+                            let value = 1i32.to_ne_bytes();
+                            let opt_addr_w = UserSliceRaw::new(opt_addr as *mut u8, 4)
+                                .ensure_write(&mut task.get_vm_space().lock())
+                                .ok_or(SysError::EFAULT)?;
+                            opt_addr_w.to_mut().copy_from_slice(&value);
+                            opt_len_w.write(4);
+                            Ok(0)
+                        }
+                        TcpSocketOption::MAXSEG => {
+                            let segment = (65535i32 - 40).to_ne_bytes();
+                            let len = (buf_len as usize).min(segment.len());
+                            if len > 0 {
+                                let out = UserSliceRaw::new(opt_addr as *mut u8, len)
+                                    .ensure_write(&mut task.get_vm_space().lock())
+                                    .ok_or(SysError::EFAULT)?;
+                                out.to_mut().copy_from_slice(&segment[..len]);
+                            }
+                            opt_len_w.write(len as u32);
+                            Ok(0)
+                        }
+                        TcpSocketOption::INFO => Ok(0),
+                        TcpSocketOption::CONGESTION => {
+                            let bytes = rawsocket.get_congestion();
+                            let bytes = bytes.as_bytes();
+                            let len = bytes.len();
+                            let opt_addr_w = UserSliceRaw::new(opt_addr as *mut u8, len)
+                                .ensure_write(&mut task.get_vm_space().lock())
+                                .ok_or(SysError::EFAULT)?;
+                            opt_addr_w.to_mut().copy_from_slice(bytes);
+                            opt_len_w.write(len as u32);
+                            Ok(0)
+                        }
+                    }
+                } else {
                     Ok(0)
                 }
             }

@@ -386,50 +386,89 @@ impl Inode for Ext4Inode {
             let mut file = self.file.lock();
             let cpath = file.get_path();
             let path = cpath.to_str().unwrap();
-            file.file_open(path, O_RDWR)?;
-            file.file_size() as usize
+            file.file_open(path, O_RDONLY)?;
+            let sz = file.file_size() as usize;
+            let _ = file.file_close();
+            sz
         };
 
+        let cache = &self.cache;
+        let max_end = cmp::max(cache.end(), file_size);
+        // Bulk read-miss path: open the lwext4 file once across all missing pages
+        // instead of open+seek+read(4K)+close per page.
+        if !backend_empty && current_offset < max_end {
+            let read_end = cmp::min(max_end, offset + buf.len());
+            let mut opened = false;
+            let mut cursor = usize::MAX;
+            while buf_offset < buf.len() && current_offset < max_end {
+                let page_offset = current_offset / PAGE_SIZE * PAGE_SIZE;
+                let in_page_offset = current_offset % PAGE_SIZE;
+                let page = if let Some(page) = cache.get_page(page_offset) {
+                    page
+                } else {
+                    let mut page = Page::new(page_offset);
+                    let mut file = self.file.lock();
+                    if !opened {
+                        let cpath = file.get_path();
+                        let path = cpath.to_str().unwrap();
+                        file.file_open(path, O_RDONLY)?;
+                        opened = true;
+                    }
+                    if cursor != page_offset {
+                        file.file_seek(page_offset as i64, SEEK_SET)?;
+                    }
+                    let read_size = {
+                        let page_mut = Arc::get_mut(&mut page).unwrap();
+                        let slice = page_mut.get_slice_mut::<u8>();
+                        let n = file.file_read(slice).unwrap_or(0);
+                        if n < PAGE_SIZE {
+                            slice[n..].fill(0);
+                        }
+                        n
+                    };
+                    cursor = page_offset + read_size;
+                    drop(file);
+                    cache.insert_page(page_offset, page.clone());
+                    cache.update_end(page_offset + read_size);
+                    page
+                };
+                let buf_read_size = cmp::min(read_end - current_offset, buf.len() - buf_offset);
+                let page_read_size = page.read_at(in_page_offset, &mut buf[buf_offset..buf_offset + buf_read_size]);
+                total_read_size += page_read_size;
+                buf_offset += page_read_size;
+                current_offset += page_read_size;
+            }
+            if opened {
+                let mut file = self.file.lock();
+                let _ = file.file_close();
+            }
+            return Ok(total_read_size);
+        }
+
         while buf_offset < buf.len() {
-            let cache = self.cache.clone();
             let max_end = cmp::max(cache.end(), file_size);
-            // info!("current offset: {:#x}, file end: {:#x}", current_offset, max_end);
             if current_offset >= max_end {
                 break;
             }
             let page_offset = current_offset / PAGE_SIZE * PAGE_SIZE;
             let in_page_offset = current_offset % PAGE_SIZE;
 
-            // get the cached page or read page using IO and store in cache
-            
             let page = if let Some(page) = cache.get_page(page_offset) {
-                // info!("[PAGE CACHE]: read hit at offset: {:#x}", page_offset);
-                page.clone()
+                page
             } else {
-                // info!("[PAGE CACHE]: read miss at offset: {:#x}", page_offset);
-                // direct read at the offset of page size
-                let mut page = Page::new(page_offset);
-                let read_size = if backend_empty {
-                    0
-                } else {
-                    Arc::get_mut(&mut page).unwrap().read_from(self.clone(), page_offset)
-                };
+                let page = Page::new(page_offset);
                 cache.insert_page(page_offset, page.clone());
-                cache.update_end(page_offset + read_size);
                 page
             };
 
-            // now use the page to fill in the buf
             let buf_read_size = cmp::min(max_end - current_offset, buf.len() - buf_offset);
             let page_read_size = page.read_at(in_page_offset, &mut buf[buf_offset..buf_offset + buf_read_size]);
-            //info!("read at offset: {}, read_size: {}", in_page_offset, page_read_size);
 
             total_read_size += page_read_size;
             buf_offset += page_read_size;
             current_offset += page_read_size;
         }
 
-        // log::info!("[cache_read_at] buf len {}, file offset {:#x}, read size {:#x}", buf.len(), offset ,total_read_size);
         Ok(total_read_size)
     }
 
@@ -464,22 +503,41 @@ impl Inode for Ext4Inode {
             }
         }
 
-        let file_size = if self.backend_empty.load(Ordering::Relaxed) {
-            // Every byte lies in the cache until the first backend write.
-            0
-        } else {
+        let backend_empty = self.backend_empty.load(Ordering::Relaxed);
+        if backend_empty {
+            // Fast batch path for newly created files (e.g. iozone initial write):
+            // hold the page-cache write lock once across the entire write.
+            let mut pages = self.cache.get_pages().wlock();
+            let mut current_offset = offset;
+            let mut buf_offset = 0usize;
+            while buf_offset < buf.len() {
+                let page_offset = current_offset / PAGE_SIZE * PAGE_SIZE;
+                let in_page_offset = current_offset % PAGE_SIZE;
+                let page = pages.entry(page_offset).or_insert_with(|| Page::new(page_offset));
+                let written = page.write_at(in_page_offset, &buf[buf_offset..]);
+                page.set_dirty();
+                buf_offset += written;
+                current_offset += written;
+            }
+            self.cache.update_end(requested_end);
+            return Ok(buf_offset);
+        }
+
+        let file_size = {
             let mut file = self.file.lock();
             let cpath = file.get_path();
             let path = cpath.to_str().unwrap();
-            file.file_open(path, O_RDWR)?;
-            file.file_size() as usize
+            file.file_open(path, O_RDONLY)?;
+            let sz = file.file_size() as usize;
+            let _ = file.file_close();
+            sz
         };
         // get the page-aligned offset
         let mut total_write_size = 0usize;
         let mut current_offset = offset;
         let mut buf_offset = 0usize;
 
-        let cache = self.cache.clone();
+        let cache = &self.cache;
 
         while buf_offset < buf.len() {
             let page_offset = current_offset / PAGE_SIZE * PAGE_SIZE;
@@ -487,13 +545,12 @@ impl Inode for Ext4Inode {
 
             // get the cached page or read page using IO and store in cache
             let page = if let Some(page) = cache.get_page(page_offset) {
-                // info!("[PAGE CACHE]: read hit at offset: {:#x}", page_offset);
-                page.clone()
+                page
             } else {
-                // info!("[PAGE CACHE]: read miss at offset: {:#x}", page_offset);
                 let mut page = Page::new(page_offset);
-                if page_offset < file_size {
-                    // write inside the file bound, should read out the data first
+                let full_page_overwrite = in_page_offset == 0 && (buf.len() - buf_offset) >= PAGE_SIZE;
+                if page_offset < file_size && !full_page_overwrite {
+                    // partial overwrite inside the file bound: read existing bytes first
                     let _ = Arc::get_mut(&mut page).unwrap().read_from(self.clone(), page_offset);
                 }
                 cache.insert_page(page_offset, page.clone());

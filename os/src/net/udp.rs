@@ -204,6 +204,9 @@ impl UdpSocket {
             log::debug!("socket send failed: not bound");
             return Err(SysError::ENOTCONN);
         }
+        if let Some(datagram) = self.loopback.try_receive(data) {
+            return Ok(datagram);
+        }
         let waker = get_waker().await;
         let result = self.block_on(||{
             if let Some(datagram) = self.loopback.receive(data, &waker) {

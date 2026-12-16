@@ -1,0 +1,212 @@
+//! In-kernel IPv4 loopback TCP stream fast-path.
+//!
+//! Bypasses smoltcp packetization, IP/TCP headers, software checksums, and
+//! interface polling for local `127.0.0.1` TCP connections while preserving
+//! POSIX stream semantics (blocking/non-blocking I/O, half-close `shutdown`,
+//! EOF, `EPIPE`, and `poll`/`select`/`epoll` readiness).
+
+use alloc::sync::Arc;
+use core::task::Waker;
+
+use crate::{
+    sync::mutex::SpinLock,
+    syscall::SysError,
+    utils::RingBuffer,
+};
+
+use super::{socket::PollState, RCV_SHUTDOWN, SEND_SHUTDOWN, SHUTDOWN_MASK};
+
+pub(super) const LOOPBACK_TCP_BUF_LEN: usize = 256 * 1024;
+
+struct LoopbackPair {
+    /// Client -> Server stream buffer
+    c2s: RingBuffer,
+    /// Server -> Client stream buffer
+    s2c: RingBuffer,
+    c_wr_closed: bool,
+    s_wr_closed: bool,
+    c_rd_closed: bool,
+    s_rd_closed: bool,
+    c_read_waker: Option<Waker>,
+    c_write_waker: Option<Waker>,
+    s_read_waker: Option<Waker>,
+    s_write_waker: Option<Waker>,
+}
+
+pub struct LoopbackEnd {
+    pair: Arc<SpinLock<LoopbackPair>>,
+    is_client: bool,
+}
+
+impl LoopbackEnd {
+    pub fn new_pair() -> (Self, Self) {
+        let pair = Arc::new(SpinLock::new(LoopbackPair {
+            c2s: RingBuffer::new(LOOPBACK_TCP_BUF_LEN),
+            s2c: RingBuffer::new(LOOPBACK_TCP_BUF_LEN),
+            c_wr_closed: false,
+            s_wr_closed: false,
+            c_rd_closed: false,
+            s_rd_closed: false,
+            c_read_waker: None,
+            c_write_waker: None,
+            s_read_waker: None,
+            s_write_waker: None,
+        }));
+        (
+            Self { pair: pair.clone(), is_client: true },
+            Self { pair, is_client: false },
+        )
+    }
+
+    #[inline]
+    pub fn try_send(&self, data: &[u8], waker: Option<&Waker>) -> Result<usize, SysError> {
+        let (res, wake_peer) = {
+            let mut guard = self.pair.lock();
+            let p = &mut *guard;
+            let (tx, self_wr_closed, peer_rd_closed, self_w_waker, peer_r_waker) = if self.is_client {
+                (
+                    &mut p.c2s,
+                    p.c_wr_closed,
+                    p.s_rd_closed,
+                    &mut p.c_write_waker,
+                    &mut p.s_read_waker,
+                )
+            } else {
+                (
+                    &mut p.s2c,
+                    p.s_wr_closed,
+                    p.c_rd_closed,
+                    &mut p.s_write_waker,
+                    &mut p.c_read_waker,
+                )
+            };
+
+            if self_wr_closed || peer_rd_closed {
+                (Err(SysError::EPIPE), None)
+            } else if data.is_empty() {
+                (Ok(0), None)
+            } else if !tx.is_full() {
+                let n = tx.write(data);
+                (Ok(n), peer_r_waker.take())
+            } else {
+                if let Some(w) = waker {
+                    *self_w_waker = Some(w.clone());
+                }
+                (Err(SysError::EAGAIN), None)
+            }
+        };
+        if let Some(w) = wake_peer {
+            w.wake();
+        }
+        res
+    }
+
+    #[inline]
+    pub fn try_recv(&self, data: &mut [u8], waker: Option<&Waker>) -> Result<usize, SysError> {
+        let (res, wake_peer) = {
+            let mut guard = self.pair.lock();
+            let p = &mut *guard;
+            let (rx, peer_wr_closed, self_r_waker, peer_w_waker) = if self.is_client {
+                (
+                    &mut p.s2c,
+                    p.s_wr_closed,
+                    &mut p.c_read_waker,
+                    &mut p.s_write_waker,
+                )
+            } else {
+                (
+                    &mut p.c2s,
+                    p.c_wr_closed,
+                    &mut p.s_read_waker,
+                    &mut p.c_write_waker,
+                )
+            };
+
+            if !rx.is_empty() {
+                let n = rx.read(data);
+                (Ok(n), peer_w_waker.take())
+            } else if peer_wr_closed || data.is_empty() {
+                (Ok(0), None)
+            } else {
+                if let Some(w) = waker {
+                    *self_r_waker = Some(w.clone());
+                }
+                (Err(SysError::EAGAIN), None)
+            }
+        };
+        if let Some(w) = wake_peer {
+            w.wake();
+        }
+        res
+    }
+
+    pub fn poll_state(&self, waker: &Waker) -> PollState {
+        let mut guard = self.pair.lock();
+        let p = &mut *guard;
+        let (rx, tx, peer_wr_closed, peer_rd_closed, self_r_waker, self_w_waker) = if self.is_client {
+            (
+                &p.s2c,
+                &p.c2s,
+                p.s_wr_closed,
+                p.s_rd_closed,
+                &mut p.c_read_waker,
+                &mut p.c_write_waker,
+            )
+        } else {
+            (
+                &p.c2s,
+                &p.s2c,
+                p.c_wr_closed,
+                p.c_rd_closed,
+                &mut p.s_read_waker,
+                &mut p.s_write_waker,
+            )
+        };
+
+        let readable = !rx.is_empty() || peer_wr_closed;
+        let writable = !tx.is_full() || peer_rd_closed;
+        let hangup = peer_wr_closed && peer_rd_closed;
+        if !readable {
+            *self_r_waker = Some(waker.clone());
+        }
+        if !writable {
+            *self_w_waker = Some(waker.clone());
+        }
+        PollState { readable, writable, hangup }
+    }
+
+    pub fn shutdown(&self, mask: u8) {
+        let (wake_r, wake_w) = {
+            let mut p = self.pair.lock();
+            if self.is_client {
+                if mask & RCV_SHUTDOWN != 0 {
+                    p.c_rd_closed = true;
+                }
+                if mask & SEND_SHUTDOWN != 0 {
+                    p.c_wr_closed = true;
+                }
+                (p.s_read_waker.take(), p.s_write_waker.take())
+            } else {
+                if mask & RCV_SHUTDOWN != 0 {
+                    p.s_rd_closed = true;
+                }
+                if mask & SEND_SHUTDOWN != 0 {
+                    p.s_wr_closed = true;
+                }
+                (p.c_read_waker.take(), p.c_write_waker.take())
+            }
+        };
+        if let Some(w) = wake_r {
+            w.wake();
+        }
+        if let Some(w) = wake_w {
+            w.wake();
+        }
+    }
+}
+
+impl Drop for LoopbackEnd {
+    fn drop(&mut self) {
+        self.shutdown(SHUTDOWN_MASK);
+    }
+}

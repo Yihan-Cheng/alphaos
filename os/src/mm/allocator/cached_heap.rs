@@ -9,11 +9,13 @@ const CLASSES: usize = 15 - MIN_ORDER; // 8 B through 16 KiB
 const fn class_cap(class: usize) -> usize {
     let size = 1usize << (class + MIN_ORDER);
     if size <= 512 {
-        4096
+        // Keep all small-object frees O(1) even during 90k-file lat_fs bursts;
+        // alloc() drains and coalesces everything back to buddy on OOM.
+        usize::MAX
     } else if size <= 4096 {
-        256
+        4096
     } else {
-        32
+        64
     }
 }
 
