@@ -495,6 +495,88 @@ impl TcpSocket {
         }
     }
     
+    #[inline]
+    pub fn try_loopback_send(&self, data: &[u8]) -> Option<SockResult<usize>> {
+        let lb = self.loopback_ref()?;
+        let shutdown = self.get_shutdown();
+        if shutdown & SEND_SHUTDOWN != 0 {
+            return Some(Err(SysError::EPIPE));
+        }
+        let state = self.state();
+        if state == SocketState::Connecting {
+            return Some(Err(SysError::EAGAIN));
+        }
+        if state != SocketState::Connected && shutdown == 0 {
+            return Some(Err(SysError::ENOTCONN));
+        }
+        Some(lb.try_send(data, None))
+    }
+
+    #[inline]
+    pub fn try_loopback_recv(&self, data: &mut [u8]) -> Option<SockResult<(usize, IpEndpoint)>> {
+        let lb = self.loopback_ref()?;
+        let peer_addr = match self.peer_addr() {
+            Ok(a) => a,
+            Err(e) => return Some(Err(e)),
+        };
+        Some(lb.try_recv(data, None).map(|n| (n, peer_addr)))
+    }
+
+    /// Wait until a loopback TCP socket has data (`Ok((avail > 0, peer))`) or EOF (`Ok((0, peer))`),
+    /// without requiring any intermediate kernel buffer.
+    pub async fn wait_loopback_readable(&self) -> Option<SockResult<(usize, IpEndpoint)>> {
+        let lb = self.loopback_ref()?;
+        let shutdown = self.get_shutdown();
+        if shutdown & RCV_SHUTDOWN != 0 {
+            return Some(self.peer_addr().map(|peer| (0, peer)));
+        }
+        let state = self.state();
+        if state == SocketState::Connecting {
+            return Some(Err(SysError::EAGAIN));
+        }
+        if state != SocketState::Connected && shutdown == 0 {
+            return Some(Err(SysError::ENOTCONN));
+        }
+        let peer_addr = match self.peer_addr() {
+            Ok(a) => a,
+            Err(e) => return Some(Err(e)),
+        };
+        match lb.check_readable(None) {
+            Ok(avail) => return Some(Ok((avail, peer_addr))),
+            Err(SysError::EAGAIN) if self.nonblock() => return Some(Err(SysError::EAGAIN)),
+            Err(SysError::EAGAIN) => {}
+            Err(e) => return Some(Err(e)),
+        }
+        let wait = async {
+            let waker = get_waker().await;
+            loop {
+                match lb.check_readable(Some(&waker)) {
+                    Ok(avail) => return Ok((avail, peer_addr)),
+                    Err(SysError::EAGAIN) => {
+                        suspend_now().await;
+                        let task = current_task().unwrap();
+                        let has_signal_flag = task.with_sig_manager(|sig_manager| {
+                            let block_sig = sig_manager.blocked_sigs;
+                            sig_manager.check_pending_flag(!block_sig)
+                        });
+                        if has_signal_flag {
+                            return Err(SysError::EINTR);
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        };
+        if let Some(timeout) = self.get_timeout().filter(|_| !self.nonblock()) {
+            Some(match Select2Futures::new(wait, ksleep(timeout.into())).await {
+                SelectOutput::Output1(result) => result,
+                SelectOutput::Output2(()) => Err(SysError::EAGAIN),
+            })
+        } else {
+            Some(wait.await)
+        }
+    }
+
     pub async fn recv(&self, data: &mut [u8]) -> SockResult<(usize, IpEndpoint)> {
         let shutdown = self.get_shutdown();
         if shutdown & RCV_SHUTDOWN != 0 {

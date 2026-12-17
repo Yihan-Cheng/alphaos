@@ -46,7 +46,7 @@ fn free_asid(asid: usize) {
     map[asid / 64] &= !(1u64 << (asid % 64));
     drop(map);
     // Invalidate stale TLB entries for this recycled ASID (only on process exit, never on ctx switch).
-    unsafe { Instruction::tlb_flush_all(); }
+    unsafe { Instruction::tlb_flush_asid(asid); }
 }
 
 impl UserVmSpace {
@@ -287,14 +287,14 @@ impl UserVmSpace {
                 }
                 if new_range.start >= new_range.end {
                     let heap = self.areas.force_remove_one(range);
-                    heap.unmap(&mut self.page_table);
+                    heap.unmap(&mut self.page_table, self.asid);
                     self.brk.end = self.brk.start;
                 } else {
                     match self.areas.reduce_back(new_range) {
                         Ok(_) => {
                             let heap = self.areas.get_mut(range.start).unwrap();
                             let right = heap.split_off(new_brk.ceil());
-                            right.unmap(&mut self.page_table);
+                            right.unmap(&mut self.page_table, self.asid);
                             self.brk.end = new_brk;
                             return new_brk;
                         }
@@ -327,7 +327,13 @@ impl UserVmSpace {
         // until the syscall returns. Flush once after the PTE changes.
         #[cfg(not(feature = "smp"))]
         if write_protected {
-            unsafe { Instruction::tlb_flush_all() };
+            unsafe {
+                if uvm_space.asid != 0 {
+                    Instruction::tlb_flush_asid(uvm_space.asid);
+                } else {
+                    Instruction::tlb_flush_all();
+                }
+            }
         }
         ret
     }
@@ -509,7 +515,7 @@ impl UserVmSpace {
         let range = vpn..vpn + pg_len;
         if self.areas.get(vpn).is_some_and(|area| area.range_vpn() == range) {
             let area = self.areas.force_remove_one(range);
-            area.unmap(&mut self.page_table);
+            area.unmap(&mut self.page_table, self.asid);
             return Ok(area);
         }
         let _ = self.try_union(vpn, pg_len);
@@ -533,7 +539,7 @@ impl UserVmSpace {
                     })?;
                 }
             }
-            mid.unmap(&mut self.page_table);
+            mid.unmap(&mut self.page_table, self.asid);
             return Ok(mid);
         } else {
             log::warn!("[unmap] no matched area");
@@ -559,7 +565,7 @@ impl UserVmSpace {
             }
         }
         
-        mid.unmap(&mut self.page_table);
+        mid.unmap(&mut self.page_table, self.asid);
 
         Ok(mid)
     }
@@ -976,7 +982,7 @@ impl UserVmArea {
         }
     }
 
-    fn unmap(&self, page_table: &mut PageTable) {
+    fn unmap(&self, page_table: &mut PageTable, asid: usize) {
         // Keep frames pinned until all stale translations have been removed.
         let batch = !cfg!(feature = "smp") && self.frames.len() >= 8;
         for &vpn in self.frames.keys() {
@@ -986,7 +992,13 @@ impl UserVmArea {
             }
         }
         if batch {
-            unsafe { Instruction::tlb_flush_all(); }
+            unsafe {
+                if asid != 0 {
+                    Instruction::tlb_flush_asid(asid);
+                } else {
+                    Instruction::tlb_flush_all();
+                }
+            }
         }
     }
 

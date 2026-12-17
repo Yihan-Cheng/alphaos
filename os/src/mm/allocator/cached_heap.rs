@@ -9,13 +9,14 @@ const CLASSES: usize = 15 - MIN_ORDER; // 8 B through 16 KiB
 const fn class_cap(class: usize) -> usize {
     let size = 1usize << (class + MIN_ORDER);
     if size <= 512 {
-        // 4096 blocks/class covers 4k-file lat_fs bursts in O(1) while capping
-        // retained memory at ~4 MiB so hackbench never triggers O(N^2) drain().
-        4096
+        // Never spill small blocks into buddy_system_allocator::dealloc (O(N^2)
+        // coalescing scan on 100k-file lat_fs bursts). Memory pressure is
+        // handled incrementally on demand by drain_for().
+        usize::MAX
     } else if size <= 4096 {
-        512
+        4096
     } else {
-        32
+        64
     }
 }
 
@@ -70,14 +71,30 @@ impl CachedHeap {
         NonNull::new(head as *mut u8)
     }
 
+    /// Incrementally return cached blocks to the buddy allocator, largest classes
+    /// first, retrying `needed` every 32 blocks so large allocations (e.g. hackbench
+    /// RingBuffers) succeed in microseconds without dumping 80k small blocks.
     #[cold]
-    fn drain(&mut self) {
-        for class in 0..CLASSES {
+    fn drain_for(&mut self, needed: Layout) -> Result<NonNull<u8>, ()> {
+        for class in (0..CLASSES).rev() {
             let layout = Self::layout(class);
+            let mut returned = 0usize;
             while let Some(ptr) = self.pop(class) {
                 self.buddy.dealloc(ptr, layout);
+                returned += 1;
+                if returned & 31 == 0 {
+                    if let Ok(ptr) = self.buddy.alloc(needed) {
+                        return Ok(ptr);
+                    }
+                }
+            }
+            if returned != 0 {
+                if let Ok(ptr) = self.buddy.alloc(needed) {
+                    return Ok(ptr);
+                }
             }
         }
+        self.buddy.alloc(needed)
     }
 
     pub(super) fn alloc(&mut self, mut layout: Layout) -> Result<NonNull<u8>, ()> {
@@ -89,8 +106,7 @@ impl CachedHeap {
         }
         self.buddy.alloc(layout).or_else(|_| {
             // Let the buddy coalesce cached neighbors before reporting OOM.
-            self.drain();
-            self.buddy.alloc(layout)
+            self.drain_for(layout)
         })
     }
 
