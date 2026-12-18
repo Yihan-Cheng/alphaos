@@ -357,6 +357,15 @@ pub async fn sys_sendto(
         table.get_file(fd)})?
         .downcast_arc::<socket::Socket>()
         .map_err(|_| SysError::ENOTSOCK)?;
+    if socket_file.sk_type == SocketType::STREAM && addr == 0 {
+        if let Sock::TCP(tcp) = &socket_file.sk {
+            if let Some(res) = tcp.try_loopback_send(buf_slice) {
+                if !matches!(res, Err(SysError::EAGAIN)) || tcp.nonblock() {
+                    return res.map(|bytes| bytes as isize);
+                }
+            }
+        }
+    }
     task.set_interruptable();
     let bytes=  match socket_file.sk_type {
         SocketType::DGRAM => {
@@ -409,9 +418,72 @@ pub async fn sys_recvfrom(
         table.get_file(sockfd)})?
         .downcast_arc::<socket::Socket>()
         .map_err(|_| SysError::ENOTSOCK)?;
+    let cap = len.min(256 * 1024);
+    // Fast-path 1: zero-copy recv for loopback TCP (eliminates 128-256 KiB Vec alloc/zero/double-copy).
+    if let Sock::TCP(tcp) = &socket_file.sk {
+        if tcp.is_loopback() && cap > 0 {
+            loop {
+                task.set_interruptable();
+                let ready = tcp.wait_loopback_readable().await.unwrap();
+                task.set_running();
+                let (avail, remote_endpoint) = ready?;
+                if avail == 0 {
+                    if addr != 0 {
+                        sockaddr_writer(&task, addr, addrlen, SockAddr::from_endpoint(remote_endpoint))?;
+                    }
+                    return Ok(0);
+                }
+                if addr != 0 {
+                    sockaddr_writer(&task, addr, addrlen, SockAddr::from_endpoint(remote_endpoint))?;
+                }
+                let to_read = avail.min(cap);
+                let out = UserSliceRaw::new(buf as *mut u8, to_read)
+                    .ensure_write(&mut task.get_vm_space().lock())
+                    .ok_or(SysError::EFAULT)?;
+                match tcp.try_loopback_recv(out.to_mut()).unwrap() {
+                    Ok((bytes, _)) => return Ok(bytes as isize),
+                    Err(SysError::EAGAIN) if !tcp.nonblock() => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+    // Fast-path 2: direct zero-copy recv for loopback UDP when datagram is already queued.
+    if let Sock::UDP(udp) = &socket_file.sk {
+        if cap > 256 && buf != 0 && udp.has_loopback_datagram() {
+            let out = UserSliceRaw::new(buf as *mut u8, cap)
+                .ensure_write(&mut task.get_vm_space().lock());
+            if let Some(out) = out {
+                if let Some((bytes, remote_endpoint)) = udp.try_loopback_recv(out.to_mut()) {
+                    if addr != 0 {
+                        sockaddr_writer(&task, addr, addrlen, SockAddr::from_endpoint(remote_endpoint))?;
+                    }
+                    return Ok(bytes as isize);
+                }
+            }
+        }
+    }
+    // Fast-path 3: compact stack buffer for small recvs (TCP_RR / UDP_RR / control),
+    // avoiding heap alloc without bloating the async syscall future.
+    if cap <= 256 {
+        let mut stack_buf = [0u8; 256];
+        task.set_interruptable();
+        let received = socket_file.sk.recv(&mut stack_buf[..cap]).await;
+        task.set_running();
+        let (bytes, remote_endpoint) = received?;
+        if addr != 0 {
+            sockaddr_writer(&task, addr, addrlen, SockAddr::from_endpoint(remote_endpoint))?;
+        }
+        if bytes != 0 {
+            let out = UserSliceRaw::new(buf as *mut u8, bytes)
+                .ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+            crate::utils::fast_copy(out.to_mut(), &stack_buf[..bytes]);
+        }
+        return Ok(bytes as isize);
+    }
     // Buffer the message until all socket waits and address writes finish.
     // User-address validation and the copy use the current mapping after the wait.
-    let mut data = vec![0; len.min(256 * 1024)];
+    let mut data = vec![0; cap];
     task.set_interruptable();
     let received = socket_file.sk.recv(&mut data).await;
     task.set_running();
@@ -422,7 +494,7 @@ pub async fn sys_recvfrom(
     if bytes != 0 {
         let out = UserSliceRaw::new(buf as *mut u8, bytes)
             .ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
-        out.to_mut().copy_from_slice(&data[..bytes]);
+        crate::utils::fast_copy(out.to_mut(), &data[..bytes]);
     }
     Ok(bytes as isize)
 }

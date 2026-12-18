@@ -1416,7 +1416,10 @@ pub async fn sys_pread(fd: usize, buf: usize, count: usize, offset: usize) -> Sy
         UserSliceRaw::new(buf as *mut u8, count)
                 .ensure_write(&mut task.get_vm_space().lock())
                 .ok_or(SysError::EFAULT)?;
-    let ret = file.read_at(offset, user_buf.to_mut()).await?;
+    let ret = match file.sync_read_at(offset, user_buf.to_mut()) {
+        Some(res) => res?,
+        None => file.read_at(offset, user_buf.to_mut()).await?,
+    };
     Ok(ret as isize)
 }
 
@@ -1425,14 +1428,17 @@ pub async fn sys_pread(fd: usize, buf: usize, count: usize, offset: usize) -> Sy
 /// The file offset is not changed.
 /// NOTICE: see pread
 pub async fn sys_pwrite(fd: usize, buf: usize, count: usize, offset: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     log::debug!("[sys_pwrite] task {} try to read fd {} to buf {:#x} at offset {}, len {}", task.tid(), fd, buf, offset, count);
     let file = task.with_fd_table(|t| t.get_writable_file(fd))?;
     let user_buf = 
         UserSliceRaw::new(buf as *mut u8, count)
             .ensure_read(&mut task.get_vm_space().lock())
             .ok_or(SysError::EINVAL)?;
-    let ret = file.write_at(offset, user_buf.to_ref()).await?;
+    let ret = match file.sync_write_at(offset, user_buf.to_ref()) {
+        Some(res) => res?,
+        None => file.write_at(offset, user_buf.to_ref()).await?,
+    };
     log::debug!("finish pwrite return {}", ret);
     Ok(ret as isize)
 }
@@ -1487,13 +1493,19 @@ pub async fn sys_preadv2(fd: usize, iov: usize, iovcnt: usize, offset: usize, fl
                 .ok_or(SysError::EFAULT)?;
         let ret = if flags.contains(RwfFlags::RWF_APPEND) {
             let old_pos = file.pos();
-            let read_size = file.read_at(old_pos, iov_buf.to_mut()).await?;
+            let read_size = match file.sync_read_at(old_pos, iov_buf.to_mut()) {
+                Some(res) => res?,
+                None => file.read_at(old_pos, iov_buf.to_mut()).await?,
+            };
             if (offset as isize) == -1 {
                 file.set_pos(old_pos + read_size);
             }
             read_size
         } else {
-            file.read_at(current_offset, iov_buf.to_mut()).await?
+            match file.sync_read_at(current_offset, iov_buf.to_mut()) {
+                Some(res) => res?,
+                None => file.read_at(current_offset, iov_buf.to_mut()).await?,
+            }
         };
         if ret == 0 {
             break;
@@ -1546,13 +1558,19 @@ pub async fn sys_pwritev2(fd: usize, iov: usize, iovcnt: usize, offset: usize, f
 
         let ret = if flags.contains(RwfFlags::RWF_APPEND) {
             let old_pos = file.pos();
-            let write_size = file.write_at(old_pos, iov_buf.to_ref()).await?;
+            let write_size = match file.sync_write_at(old_pos, iov_buf.to_ref()) {
+                Some(res) => res?,
+                None => file.write_at(old_pos, iov_buf.to_ref()).await?,
+            };
             if (offset as isize) == -1 {
                 file.set_pos(old_pos + write_size);
             }
             write_size
         } else {
-            file.write_at(current_offset, iov_buf.to_ref()).await?
+            match file.sync_write_at(current_offset, iov_buf.to_ref()) {
+                Some(res) => res?,
+                None => file.write_at(current_offset, iov_buf.to_ref()).await?,
+            }
         };
         total_len += ret;
         current_offset += ret;
@@ -1705,26 +1723,21 @@ pub async fn sys_splice(in_fd: usize, in_off_ptr: usize, out_fd: usize, out_off_
     let task = current_task().unwrap().clone();
     let in_file = task.with_fd_table(|t| t.get_readable_file(in_fd))?;
     let out_file = task.with_fd_table(|t| t.get_writable_file(out_fd))?;
-    let input = in_file.inode()?;
-    let output = out_file.inode()?;
-    input.support_splice()?;
-    output.support_splice()?;
-    let in_type = input.inode_type();
-    let out_type = output.inode_type();
-    // Reject directories before consuming any bytes from the pipe.
-    if in_type == InodeMode::DIR || out_type == InodeMode::DIR
-        || out_file.flags().contains(OpenFlags::O_APPEND)
-    {
-        return Err(SysError::EINVAL);
+    in_file.inode()?.support_splice()?;
+    out_file.inode()?.support_splice()?;
+    let in_is_pipe = in_file.inode()?.inode_type() == InodeMode::FIFO;
+    let out_is_pipe = out_file.inode()?.inode_type() == InodeMode::FIFO;
+    log::info!("in_is_pipe {in_is_pipe}, out_is_pipe {out_is_pipe}");
+
+    // cannot refer to the same pipe
+    if in_is_pipe && out_is_pipe && in_file.inode()?.inode_inner().ino == out_file.inode()?.inode_inner().ino {
+        return Err(SysError::EINVAL)
     }
-    let in_is_pipe = in_type == InodeMode::FIFO;
-    let out_is_pipe = out_type == InodeMode::FIFO;
-    if (!in_is_pipe && !out_is_pipe)
-        || (in_is_pipe && out_is_pipe && input.inode_inner().ino == output.inode_inner().ino)
-    {
-        return Err(SysError::EINVAL);
-    }
+
     let mut buf = vec![0u8; size];
+    if !in_is_pipe && !out_is_pipe {
+        return Err(SysError::EINVAL);
+    }
     let read_size = if in_is_pipe {
         if !in_file.readable() {
             return Err(SysError::EBADF);

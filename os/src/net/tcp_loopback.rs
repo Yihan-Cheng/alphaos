@@ -140,6 +140,29 @@ impl LoopbackEnd {
         res
     }
 
+    /// Check whether data is ready (`Ok(avail > 0)`), EOF (`Ok(0)`), or would block (`Err(EAGAIN)`).
+    #[inline]
+    pub fn check_readable(&self, waker: Option<&Waker>) -> Result<usize, SysError> {
+        let mut guard = self.pair.lock();
+        let p = &mut *guard;
+        let (rx, peer_wr_closed, self_r_waker) = if self.is_client {
+            (&p.s2c, p.s_wr_closed, &mut p.c_read_waker)
+        } else {
+            (&p.c2s, p.c_wr_closed, &mut p.s_read_waker)
+        };
+        let avail = rx.len();
+        if avail != 0 {
+            Ok(avail)
+        } else if peer_wr_closed {
+            Ok(0)
+        } else {
+            if let Some(w) = waker {
+                *self_r_waker = Some(w.clone());
+            }
+            Err(SysError::EAGAIN)
+        }
+    }
+
     pub fn poll_state(&self, waker: &Waker) -> PollState {
         let mut guard = self.pair.lock();
         let p = &mut *guard;

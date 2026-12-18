@@ -199,9 +199,21 @@ impl PollIo for PipeFile {
             return Poll::Pending;
         }
         let n = meta.ring_buffer.read(buf);
-        let wake = core::mem::take(&mut meta.write_waker);
+        let first = meta.write_waker.first.take();
+        let more = if meta.write_waker.more.is_empty() {
+            None
+        } else {
+            Some(core::mem::take(&mut meta.write_waker.more))
+        };
         drop(meta);
-        wake.wake();
+        if let Some(w) = first {
+            w.wake();
+        }
+        if let Some(more) = more {
+            for w in more {
+                w.wake();
+            }
+        }
         Poll::Ready(Ok(n))
     }
 
@@ -221,9 +233,21 @@ impl PollIo for PipeFile {
             return Poll::Pending;
         }
         let n = meta.ring_buffer.write(buf);
-        let wake = core::mem::take(&mut meta.read_waker);
+        let first = meta.read_waker.first.take();
+        let more = if meta.read_waker.more.is_empty() {
+            None
+        } else {
+            Some(core::mem::take(&mut meta.read_waker.more))
+        };
         drop(meta);
-        wake.wake();
+        if let Some(w) = first {
+            w.wake();
+        }
+        if let Some(more) = more {
+            for w in more {
+                w.wake();
+            }
+        }
         Poll::Ready(Ok(n))
     }
 }

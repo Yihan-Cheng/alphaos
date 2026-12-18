@@ -322,6 +322,46 @@ pub fn identity_call(id: SyscallId) -> Option<SysResult> {
     })
 }
 
+/// Fast synchronous dispatch for hot non-blocking syscalls, avoiding
+/// construction/polling of the large async `syscall()` state machine.
+pub fn sync_syscall(id: SyscallId, cx: &hal::trap::TrapContext) -> Option<SysResult> {
+    use hal::trap::TrapContextHal;
+    use SyscallId::*;
+    let a0 = cx.syscall_arg_nth(0);
+    let res = match id {
+        SYSCALL_CLOSE => sys_close(a0),
+        SYSCALL_FSTAT => sys_fstat(a0, cx.syscall_arg_nth(1)),
+        SYSCALL_CLOCK_GETTIME => sys_clock_gettime(a0, cx.syscall_arg_nth(1)),
+        SYSCALL_GETTIMEOFDAY => sys_gettimeofday(a0),
+        SYSCALL_BRK => sys_brk(VirtAddr::from(a0)),
+        SYSCALL_LSEEK => sys_lseek(a0, cx.syscall_arg_nth(1) as isize, cx.syscall_arg_nth(2)),
+        SYSCALL_OPENAT => sys_openat(a0 as isize, cx.syscall_arg_nth(1) as *const u8, cx.syscall_arg_nth(2) as i32, cx.syscall_arg_nth(3) as u32),
+        SYSCALL_UNLINKAT => sys_unlinkat(a0 as isize, cx.syscall_arg_nth(1) as *const u8, cx.syscall_arg_nth(2) as i32),
+        SYSCALL_FSTATAT => sys_fstatat(a0 as isize, cx.syscall_arg_nth(1) as *const u8, cx.syscall_arg_nth(2), cx.syscall_arg_nth(3) as i32),
+        SYSCALL_MMAP => sys_mmap(VirtAddr::from(a0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2) as i32, cx.syscall_arg_nth(3) as i32, cx.syscall_arg_nth(4), cx.syscall_arg_nth(5)),
+        SYSCALL_MUNMAP => sys_munmap(VirtAddr::from(a0), cx.syscall_arg_nth(1)),
+        SYSCALL_MPROTECT => sys_mprotect(VirtAddr::from(a0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2) as i32),
+        SYSCALL_RT_SIGACTION => sys_rt_sigaction(a0 as i32, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3)),
+        SYSCALL_RT_SIGPROCMASK => sys_rt_sigprocmask(a0 as i32, cx.syscall_arg_nth(1) as *const SigSet, cx.syscall_arg_nth(2) as *mut SigSet, cx.syscall_arg_nth(3)),
+        SYSCALL_RT_SIGRETURN => sys_rt_sigreturn(),
+        SYSCALL_FCNTL => sys_fnctl(a0, cx.syscall_arg_nth(1) as isize, cx.syscall_arg_nth(2)),
+        SYSCALL_IOCTL => sys_ioctl(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2)),
+        SYSCALL_FSYNC => sys_fsync(a0),
+        SYSCALL_FDATASYNC => sys_fdatasync(a0),
+        SYSCALL_PIPE => sys_pipe2(a0 as *mut i32, cx.syscall_arg_nth(1) as u32),
+        SYSCALL_DUP => sys_dup(a0),
+        SYSCALL_DUP3 => sys_dup3(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2) as u32),
+        SYSCALL_GETCWD => sys_getcwd(a0, cx.syscall_arg_nth(1)),
+        SYSCALL_KILL => sys_kill(a0 as isize, cx.syscall_arg_nth(1) as i32),
+        SYSCALL_TKILL => sys_tkill(a0 as isize, cx.syscall_arg_nth(1) as i32),
+        SYSCALL_TGKILL => sys_tgkill(a0 as isize, cx.syscall_arg_nth(1) as isize, cx.syscall_arg_nth(2) as i32),
+        SYSCALL_SCHED_GETSCHEDULER => sys_sched_getscheduler(a0 as i32),
+        SYSCALL_SCHED_GETPARAM => sys_sched_getparam(a0 as i32, cx.syscall_arg_nth(1)),
+        _ => return None,
+    };
+    Some(res)
+}
+
 /// Dispatch calls that need arguments or may suspend.
 pub async fn syscall(syscall_id: SyscallId, args: [usize; 6]) -> isize {
     use SyscallId::*;

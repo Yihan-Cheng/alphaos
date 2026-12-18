@@ -6,6 +6,7 @@ use alloc::{
     sync::{Arc, Weak},
     vec::Vec,
 };
+use core::sync::atomic::{AtomicU64, Ordering};
 use core::task::Waker;
 use smoltcp::wire::{IpEndpoint, IpListenEndpoint};
 
@@ -50,7 +51,10 @@ impl DatagramData {
             buf[..src.len()].copy_from_slice(src);
             Self::Inline { len: src.len() as u8, buf }
         } else {
-            Self::Heap(src.into())
+            let mut v = Vec::with_capacity(src.len());
+            unsafe { v.set_len(src.len()); }
+            crate::utils::fast_copy(&mut v, src);
+            Self::Heap(v.into_boxed_slice())
         }
     }
 
@@ -88,6 +92,13 @@ pub(super) struct Inbox {
 }
 
 static PORTS: SpinLock<BTreeMap<u16, Vec<Binding>>> = SpinLock::new(BTreeMap::new());
+static PORTS_GEN: AtomicU64 = AtomicU64::new(1);
+
+pub(super) struct PeerCache {
+    gen: u64,
+    dst: IpEndpoint,
+    inbox: Weak<Inbox>,
+}
 
 pub(super) fn port_in_use(port: u16) -> bool {
     PORTS.lock().contains_key(&port)
@@ -112,6 +123,7 @@ pub(super) fn register(
         peer: None,
         reuse,
     });
+    PORTS_GEN.fetch_add(1, Ordering::Release);
     Ok(())
 }
 
@@ -123,6 +135,7 @@ pub(super) fn connect(queue: &Arc<Inbox>, port: u16, peer: IpEndpoint) {
             .find(|binding| core::ptr::eq(binding.queue.as_ptr(), Arc::as_ptr(queue)))
     }) {
         binding.peer = Some(peer);
+        PORTS_GEN.fetch_add(1, Ordering::Release);
         // Datagrams queued before connect remain readable, as with the normal socket queue.
     }
 }
@@ -134,21 +147,39 @@ pub(super) fn unregister(queue: &Arc<Inbox>, port: u16) {
         if bindings.is_empty() {
             ports.remove(&port);
         }
+        PORTS_GEN.fetch_add(1, Ordering::Release);
     }
 }
 
-pub(super) fn deliver(local: IpListenEndpoint, destination: IpEndpoint, data: &[u8]) -> bool {
+pub(super) fn deliver_cached(
+    local: IpListenEndpoint,
+    destination: IpEndpoint,
+    data: &[u8],
+    cache: &SpinLock<Option<PeerCache>>,
+) -> Option<usize> {
     if destination.addr != LOCAL_IPV4
         || local.addr.is_some_and(|addr| addr != LOCAL_IPV4)
         || raw::observes_udp()
     {
-        return false;
+        return None;
     }
     let source = IpEndpoint::new(LOCAL_IPV4, local.port);
+    let gen = PORTS_GEN.load(Ordering::Acquire);
+    {
+        let guard = cache.lock();
+        if let Some(entry) = guard.as_ref() {
+            if entry.gen == gen && entry.dst == destination {
+                if let Some(queue) = entry.inbox.upgrade() {
+                    drop(guard);
+                    return Some(queue.enqueue(source, data));
+                }
+            }
+        }
+    }
     let queue = {
         let ports = PORTS.lock();
         let Some(bindings) = ports.get(&destination.port) else {
-            return false;
+            return None;
         };
         bindings
             .iter()
@@ -168,9 +199,14 @@ pub(super) fn deliver(local: IpListenEndpoint, destination: IpEndpoint, data: &[
             .map(|(_, queue)| queue)
     };
     if let Some(queue) = queue {
-        queue.enqueue(source, data);
+        *cache.lock() = Some(PeerCache {
+            gen,
+            dst: destination,
+            inbox: Arc::downgrade(&queue),
+        });
+        return Some(queue.enqueue(source, data));
     }
-    true
+    Some(0)
 }
 
 impl Inbox {
@@ -178,6 +214,11 @@ impl Inbox {
         Self {
             state: SpinLock::new(InboxState::default()),
         }
+    }
+
+    #[inline]
+    pub(super) fn has_datagram(&self) -> bool {
+        !self.state.lock().datagrams.is_empty()
     }
 
     #[inline]
@@ -193,22 +234,23 @@ impl Inbox {
         crate::utils::fast_copy(&mut dst[..size], &src[..size]);
         Some((size, datagram.source))
     }
-    fn enqueue(&self, source: IpEndpoint, data: &[u8]) {
-        let reader = {
+    fn enqueue(&self, source: IpEndpoint, data: &[u8]) -> usize {
+        let (queued, reader) = {
             let mut state = self.state.lock();
             if state.datagrams.len() == RX_DATAGRAMS || data.len() > RX_BYTES - state.bytes {
-                return;
+                return RX_BYTES;
             }
             state.datagrams.push_back(Datagram {
                 source,
                 data: DatagramData::from_slice(data),
             });
             state.bytes += data.len();
-            state.reader.take()
+            (state.bytes, state.reader.take())
         };
         if let Some(reader) = reader {
             reader.wake();
         }
+        queued
     }
 
     pub(super) fn receive(&self, dst: &mut [u8], reader: &Waker) -> Option<(usize, IpEndpoint)> {

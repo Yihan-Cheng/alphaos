@@ -75,9 +75,13 @@ pub async fn user_trap_handler() -> bool {
                 return false;
             }
             let _sum = SumGuard::new();
+            if let Some(result) = crate::syscall::sync_syscall(id, cx) {
+                current_task().unwrap().get_trap_cx().set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
+                return false;
+            }
             // Keep stream I/O out of the large general dispatch future.
             // Both paths still use the same EINTR and signal handling below.
-            use crate::syscall::{SyscallId::*, sys_read, sys_write};
+            use crate::syscall::{SyscallId::*, sys_pread, sys_pwrite, sys_read, sys_write};
             let result = match id {
                 SYSCALL_READ | SYSCALL_WRITE => {
                     let [fd, buf, len] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
@@ -85,6 +89,15 @@ pub async fn user_trap_handler() -> bool {
                         sys_read(fd, buf, len).await
                     } else {
                         sys_write(fd, buf, len).await
+                    };
+                    ret.unwrap_or_else(|err| -err.code())
+                }
+                SYSCALL_PREAD | SYSCALL_PWRITE => {
+                    let [fd, buf, count, offset] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
+                    let ret = if id == SYSCALL_PREAD {
+                        sys_pread(fd, buf, count, offset).await
+                    } else {
+                        sys_pwrite(fd, buf, count, offset).await
                     };
                     ret.unwrap_or_else(|err| -err.code())
                 }

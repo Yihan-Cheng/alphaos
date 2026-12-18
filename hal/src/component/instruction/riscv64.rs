@@ -11,6 +11,10 @@ impl InstructionHal for Instruction {
         riscv::asm::sfence_vma(0, vaddr);
     }
 
+    unsafe fn tlb_flush_asid(asid: usize) {
+        asm!("sfence.vma zero, {}", in(reg) asid, options(nostack));
+    }
+
     unsafe fn tlb_flush_all() {
         riscv::asm::sfence_vma_all();
     }

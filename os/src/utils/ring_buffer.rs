@@ -38,6 +38,21 @@ impl RingBuffer {
         self.state == RingBufferState::FULL
     }
 
+    #[inline]
+    pub fn len(&self) -> usize {
+        match self.state {
+            RingBufferState::EMPTY => 0,
+            RingBufferState::FULL => self.arr.len(),
+            RingBufferState::NORMAL => {
+                if self.head < self.tail {
+                    self.tail - self.head
+                } else {
+                    self.arr.len() - self.head + self.tail
+                }
+            }
+        }
+    }
+
     /// Read as much as possible to fill `buf`.
     pub fn read(&mut self, buf: &mut [u8]) -> usize {
         if self.state == RingBufferState::EMPTY || buf.is_empty() {

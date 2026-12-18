@@ -18,6 +18,10 @@ pub struct UserVmSpace {
     brk: Range<VirtAddr>,
     anon_hint: VirtPageNum,
     file_hint: VirtPageNum,
+    /// Single-entry verified-page cache for fast single-page ensure_access().
+    /// Invalidated on any unmap, protect, brk shrink, COW, or clear.
+    last_verified_vpn: usize,
+    last_verified_write: bool,
 }
 
 /// Collision-free 10-bit ASID allocator (1..=1023, valid on both RV64 Sv39 and LA64).
@@ -46,7 +50,7 @@ fn free_asid(asid: usize) {
     map[asid / 64] &= !(1u64 << (asid % 64));
     drop(map);
     // Invalidate stale TLB entries for this recycled ASID (only on process exit, never on ctx switch).
-    unsafe { Instruction::tlb_flush_all(); }
+    unsafe { Instruction::tlb_flush_asid(asid); }
 }
 
 impl UserVmSpace {
@@ -60,7 +64,15 @@ impl UserVmSpace {
             brk: VirtAddr(0)..VirtAddr(0),
             anon_hint: VirtAddr(Constant::USER_SHARE_BEG).floor(),
             file_hint: VirtAddr(Constant::USER_FILE_BEG).floor(),
+            last_verified_vpn: 0,
+            last_verified_write: false,
         }
+    }
+
+    #[inline(always)]
+    fn invalidate_verified_cache(&mut self) {
+        self.last_verified_vpn = 0;
+        self.last_verified_write = false;
     }
 
     pub fn enable(&self) {
@@ -279,6 +291,7 @@ impl UserVmSpace {
                 Err(_) => return self.brk.end,
             }
         } else if new_brk >= self.brk.start {
+            self.invalidate_verified_cache();
             while let Some(range) = self.find_heap().map(|vma| vma.range_vpn()) {
                 let new_range = range.start..new_brk.ceil();
                 if range == new_range {
@@ -287,14 +300,14 @@ impl UserVmSpace {
                 }
                 if new_range.start >= new_range.end {
                     let heap = self.areas.force_remove_one(range);
-                    heap.unmap(&mut self.page_table);
+                    heap.unmap(&mut self.page_table, self.asid);
                     self.brk.end = self.brk.start;
                 } else {
                     match self.areas.reduce_back(new_range) {
                         Ok(_) => {
                             let heap = self.areas.get_mut(range.start).unwrap();
                             let right = heap.split_off(new_brk.ceil());
-                            right.unmap(&mut self.page_table);
+                            right.unmap(&mut self.page_table, self.asid);
                             self.brk.end = new_brk;
                             return new_brk;
                         }
@@ -313,6 +326,7 @@ impl UserVmSpace {
         ret.brk = uvm_space.brk.clone();
         #[cfg(not(feature = "smp"))]
         let mut write_protected = false;
+        uvm_space.invalidate_verified_cache();
         for (_, area) in uvm_space.areas.iter_mut() {
             let (new_area, changed) = area.clone_cow(&mut uvm_space.page_table);
             #[cfg(not(feature = "smp"))]
@@ -327,7 +341,13 @@ impl UserVmSpace {
         // until the syscall returns. Flush once after the PTE changes.
         #[cfg(not(feature = "smp"))]
         if write_protected {
-            unsafe { Instruction::tlb_flush_all() };
+            unsafe {
+                if uvm_space.asid != 0 {
+                    Instruction::tlb_flush_asid(uvm_space.asid);
+                } else {
+                    Instruction::tlb_flush_all();
+                }
+            }
         }
         ret
     }
@@ -498,6 +518,7 @@ impl UserVmSpace {
     /// unmap one vma in the vpn range `va.floor()..(va+len).ceil()`
     /// return Err when no matched vma
     pub fn unmap(&mut self, va: VirtAddr, len: usize) -> Result<UserVmArea, SysError> {
+        self.invalidate_verified_cache();
         let vpn = va.floor();
         let pg_len = (va + len).ceil().0 - vpn.0;
         if (Constant::USER_SHARE_BEG..Constant::USER_SHARE_END).contains(&va.0) {
@@ -509,7 +530,7 @@ impl UserVmSpace {
         let range = vpn..vpn + pg_len;
         if self.areas.get(vpn).is_some_and(|area| area.range_vpn() == range) {
             let area = self.areas.force_remove_one(range);
-            area.unmap(&mut self.page_table);
+            area.unmap(&mut self.page_table, self.asid);
             return Ok(area);
         }
         let _ = self.try_union(vpn, pg_len);
@@ -533,7 +554,7 @@ impl UserVmSpace {
                     })?;
                 }
             }
-            mid.unmap(&mut self.page_table);
+            mid.unmap(&mut self.page_table, self.asid);
             return Ok(mid);
         } else {
             log::warn!("[unmap] no matched area");
@@ -559,13 +580,14 @@ impl UserVmSpace {
             }
         }
         
-        mid.unmap(&mut self.page_table);
+        mid.unmap(&mut self.page_table, self.asid);
 
         Ok(mid)
     }
 
     /// Dynamically change protection flags of the memory range [va, va + len)
     pub fn protect(&mut self, va: VirtAddr, len: usize, perm: MapPerm) -> Result<(), SysError> {
+        self.invalidate_verified_cache();
         if va.page_offset() != 0 {
             return Err(SysError::EINVAL);
         }
@@ -734,9 +756,24 @@ impl UserVmSpace {
         let mut cur = va.floor();
         let end = (va + len).ceil();
         if !access_type.contains(PageFaultAccessType::EXECUTE) {
+            let single_page = cur.0 + 1 == end.0;
+            if single_page && cur.0 != 0 && cur.0 == self.last_verified_vpn
+                && (!write || self.last_verified_write)
+            {
+                return Ok(());
+            }
+            let first_vpn = cur.0;
             while let Some(fault_vpn) = self.page_table.first_fault_vpn(cur, end, write) {
                 self.handle_page_fault(fault_vpn.start_addr(), access_type)?;
                 cur = VirtPageNum(fault_vpn.0 + 1);
+            }
+            if single_page && first_vpn != 0 {
+                if first_vpn == self.last_verified_vpn {
+                    self.last_verified_write |= write;
+                } else {
+                    self.last_verified_vpn = first_vpn;
+                    self.last_verified_write = write;
+                }
             }
             return Ok(());
         }
@@ -822,6 +859,7 @@ impl UserVmSpace {
     }
 
     pub fn clear(&mut self) {
+        self.invalidate_verified_cache();
         self.areas.iter_mut().for_each(|(_, vma)| {
             vma.frames.clear();
         });
@@ -976,7 +1014,7 @@ impl UserVmArea {
         }
     }
 
-    fn unmap(&self, page_table: &mut PageTable) {
+    fn unmap(&self, page_table: &mut PageTable, asid: usize) {
         // Keep frames pinned until all stale translations have been removed.
         let batch = !cfg!(feature = "smp") && self.frames.len() >= 8;
         for &vpn in self.frames.keys() {
@@ -986,7 +1024,13 @@ impl UserVmArea {
             }
         }
         if batch {
-            unsafe { Instruction::tlb_flush_all(); }
+            unsafe {
+                if asid != 0 {
+                    Instruction::tlb_flush_asid(asid);
+                } else {
+                    Instruction::tlb_flush_all();
+                }
+            }
         }
     }
 

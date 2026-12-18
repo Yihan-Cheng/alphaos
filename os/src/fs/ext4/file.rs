@@ -44,21 +44,17 @@ use log::*;
 pub struct Ext4File {
     readable: bool,
     writable: bool,
-    // An open file retains its inode even if the name is replaced.
-    inode: Arc<dyn Inode>,
+    inode: Option<Arc<dyn Inode>>,
     inner: UPSafeCell<FileInner>,
 }
 
 unsafe impl Send for Ext4File {}
 unsafe impl Sync for Ext4File {}
 
-fn cache_error(errno: i32) -> SysError {
-    SysError::from_repr(errno.saturating_abs()).unwrap_or(SysError::EIO)
-}
-
 impl Ext4File {
     /// Construct an Ext4File from a dentry
-    pub fn new(readable: bool, writable: bool, dentry: Arc<dyn Dentry>, inode: Arc<dyn Inode>) -> Self {
+    pub fn new(readable: bool, writable: bool, dentry: Arc<dyn Dentry>) -> Self {
+        let inode = dentry.inode();
         Self {
             readable,
             writable,
@@ -71,37 +67,9 @@ impl Ext4File {
         }
     }
 
-    // Cache operations never suspend. None selects the shared file position,
-    // while explicit offsets leave it alone even for an O_APPEND descriptor.
-    pub(crate) fn read_cached(&self, offset: Option<usize>, buf: &mut [u8]) -> Result<usize, SysError> {
-        let inode = self.inode.clone();
-        let pos = offset.unwrap_or_else(|| self.pos());
-        let size = inode.cache_read_at(pos, buf).map_err(cache_error)?;
-        if offset.is_none() {
-            self.set_pos(pos + size);
-        }
-        Ok(size)
-    }
-
-    pub(crate) fn write_cached(&self, offset: Option<usize>, buf: &[u8]) -> Result<usize, SysError> {
-        let pos = offset.unwrap_or_else(|| {
-            if self.flags().contains(OpenFlags::O_APPEND) {
-                self.size()
-            } else {
-                self.pos()
-            }
-        });
-        let inode = self.inode.clone();
-        let size = inode.cache_write_at(pos, buf).map_err(cache_error)?;
-        if offset.is_none() {
-            self.set_pos(pos + size);
-        }
-        Ok(size)
-    }
-
     /// Read all data inside a inode into vector
     pub fn read_all(&self) -> Vec<u8> {
-        let inode = self.inode.clone();
+        let inode = self.dentry().unwrap().inode().unwrap();
         let mut buffer = [0u8; PAGE_SIZE];
         let mut v: Vec<u8> = Vec::new();
         loop {
@@ -120,17 +88,39 @@ use crate::fs::vfs::file::PollIo;
 
 impl PollIo for Ext4File {
     fn poll_read(&self, _cx: &mut core::task::Context<'_>, buf: &mut [u8]) -> core::task::Poll<Result<usize, SysError>> {
-        core::task::Poll::Ready(self.read_cached(None, buf))
+        let inode = self.inode.clone().unwrap_or_else(|| self.dentry().unwrap().inode().unwrap());
+
+        let offset = self.pos();
+        let size = inode.cache_read_at(offset, buf).map_err(SysError::from_i32)?;
+        self.set_pos(offset + size);
+        core::task::Poll::Ready(Ok(size))
     }
 
     fn poll_write(&self, _cx: &mut core::task::Context<'_>, buf: &[u8]) -> core::task::Poll<Result<usize, SysError>> {
-        core::task::Poll::Ready(self.write_cached(None, buf))
+        if self.flags().contains(OpenFlags::O_APPEND) {
+            self.set_pos(self.size());
+        }
+        let pos = self.pos();
+        let inode = self.inode.clone().unwrap_or_else(|| self.dentry().unwrap().inode().unwrap());
+        let size = inode.cache_write_at(pos, buf).unwrap();
+        self.set_pos(pos + size);
+        core::task::Poll::Ready(Ok(size))
     }
 }
 
 #[async_trait]
 impl File for Ext4File {
     fn poll_io(&self) -> Option<&dyn PollIo> { Some(self) }
+
+    fn sync_read_at(&self, offset: usize, buf: &mut [u8]) -> Option<Result<usize, SysError>> {
+        let inode = self.inode.clone().unwrap_or_else(|| self.dentry().unwrap().inode().unwrap());
+        Some(inode.cache_read_at(offset, buf).map_err(SysError::from_i32))
+    }
+
+    fn sync_write_at(&self, offset: usize, buf: &[u8]) -> Option<Result<usize, SysError>> {
+        let inode = self.inode.clone().unwrap_or_else(|| self.dentry().unwrap().inode().unwrap());
+        Some(inode.cache_write_at(offset, buf).map_err(SysError::from_i32))
+    }
 
     fn uses_default_poll(&self) -> bool {
         true
@@ -140,9 +130,8 @@ impl File for Ext4File {
         self.inner.exclusive_access()
     }
     fn inode(&self) -> Result<Arc<dyn Inode>, SysError> {
-        Ok(self.inode.clone())
+        self.inode.clone().ok_or(SysError::ENOENT)
     }
-
     fn readable(&self) -> bool {
         self.readable
     }
@@ -155,18 +144,23 @@ impl File for Ext4File {
     }
 
     async fn read(&self, buf: &mut [u8]) -> Result<usize, SysError> {
-        self.read_cached(None, buf)
+        core::future::poll_fn(|cx| self.poll_read(cx, buf)).await
     }
-
     async fn write(&self, buf: &[u8]) -> Result<usize, SysError> {
-        self.write_cached(None, buf)
+        core::future::poll_fn(|cx| self.poll_write(cx, buf)).await
     }
 
     async fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, SysError> {
-        self.read_cached(Some(offset), buf)
+        let inode = self.dentry().unwrap().inode().unwrap();
+        let size = inode.cache_read_at(offset, buf).unwrap();
+        Ok(size)
     }
-
+    
     async fn write_at(&self, offset: usize, buf: &[u8]) -> Result<usize, SysError> {
-        self.write_cached(Some(offset), buf)
+        let inode = self.dentry().unwrap().inode().unwrap();
+        let size = inode.cache_write_at(offset, buf).unwrap();
+        Ok(size)
     }
 }
+
+

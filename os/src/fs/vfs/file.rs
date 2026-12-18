@@ -97,6 +97,9 @@ pub trait PollIo: Sync {
 /// File trait
 pub trait File: Send + Sync + DowncastSync {
     fn poll_io(&self) -> Option<&dyn PollIo> { None }
+    /// Optional synchronous pread/pwrite fast-path avoiding `async_trait` heap allocation.
+    fn sync_read_at(&self, _offset: usize, _buf: &mut [u8]) -> Option<Result<usize, SysError>> { None }
+    fn sync_write_at(&self, _offset: usize, _buf: &[u8]) -> Option<Result<usize, SysError>> { None }
 
     /// get basic File object
     fn file_inner(&self) -> &FileInner;
