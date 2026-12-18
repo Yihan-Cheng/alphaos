@@ -11,7 +11,7 @@ use crate::mm::vm::{KernVmSpaceHal, UserVmSpaceHal};
 use log::*;
 use crate::processor::processor::{current_task,current_trap_cx};
 
-use super::{action::KSigAction, get_default_handler, ign_sig_handler, SigInfo, SigSet, SIGCHLD, SIGKILL, SIGRTMAX, SIGRTMIN, SIGSTOP};
+use super::{action::KSigAction, SigInfo, SigSet, SIGCHLD, SIGKILL, SIGRTMAX, SIGRTMIN, SIGSTOP};
 
 pub struct SigManager {
     /// Pending standard signals
@@ -159,8 +159,8 @@ impl SigManager {
     }
 
     fn is_ignored(signo: usize, action: &KSigAction) -> bool {
-        !action.is_user && (signo == SIGCHLD
-            || action.sa.sa_handler == ign_sig_handler as *const () as usize)
+        action.explicit_ignore || (!action.is_user
+            && matches!(signo, SIGCHLD | super::SIGURG | super::SIGWINCH))
     }
 
     fn ignored_mask(actions: &[KSigAction; SIGRTMAX + 1]) -> SigSet {
@@ -279,13 +279,7 @@ impl SigManager {
         let actions = Arc::make_mut(&mut self.sig_handler);
         for signo in 1..=SIGRTMAX {
             let old_action = actions[signo];
-            if old_action.sa.sa_handler == ign_sig_handler as *const() as usize {
-                // handler is ignore, 2 cases
-                // 1. default handler is IGN
-                // 2. default handler is not IGN, but explictly set to SIG_IGN
-                // for both case, left unchanged
-                continue;
-            } else {
+            if !old_action.explicit_ignore {
                 let new_action = KSigAction::new(signo, false);
                 actions[signo] = new_action;
             }

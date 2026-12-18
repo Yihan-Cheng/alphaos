@@ -2,6 +2,21 @@
 
 需要按阶段执行验收而非查完整手册时，直接进入 [阶段时间线与复现记录](stage-records/README.md)。
 
+## 新 B 线双架构对照
+
+WSL Bash 进入 `/home/gbg61/alphaos-b-udp-io-sched`。内核在 Docker Desktop 的 `zhouzhouyi/os-contest:20260510` 内构建。主机安装 Python 3，公开判分器取 `d1bb3a3c4b27274e196a2648518525c1a304e339`。两台虚拟机各为单核、1 GiB，QEMU 10.0.2。公开盘只读挂载，所有回放用快照。固定指令计时与真实时钟分别比较，固定计时标记不得换算成平台分。
+
+本机原始记录保存在 `tests/results/b-main18/`，同目录 README 包含容器前置条件、文件指纹、重跑入口和失败样本。复算已有六组日志可执行下列命令，须已有对应的 .log、.exit、.log.json，输出包括每轮样本数、分组得分、失败脚本和最小传输为零的项数。
+
+```bash
+cd /home/gbg61/alphaos-b-udp-io-sched/tests/results/b-main18
+python3 paired.py g1 g4 h1 h4
+python3 quality-status.py g1 h1 h4 g4
+python3 ioreview.py g1 h1 h4 g4
+```
+
+预期三个命令均退出 0。g2/h2 因环境中断保留，g4/h4 为交换绑核的补跑。逐轮另核脚本状态、判分器实际使用的峰值、父进程吞吐、最小进度和 UDP 接收行。仓库本身不包含本机镜像和历史日志。
+
 ## 执行区域
 
 Linux / WSL，Bash；本机工作目录如下，其他克隆请替换路径。

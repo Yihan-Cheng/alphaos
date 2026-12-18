@@ -73,6 +73,9 @@ pub struct KSigAction {
     pub sa: SigAction,
     /// is user defined?
     pub is_user: bool,
+    /// SIG_IGN is distinct from SIG_DFL even for signals ignored by default.
+    /// Function addresses are not stable disposition tags across codegen units.
+    pub explicit_ignore: bool,
 }
 
 impl KSigAction {
@@ -80,6 +83,7 @@ impl KSigAction {
         let sa_handler = get_default_handler(signo);
         Self {
             is_user: is_user_defined,
+            explicit_ignore: false,
             sa: SigAction {
                 sa_handler,
                 sa_mask: [SigSet::empty(); 1],

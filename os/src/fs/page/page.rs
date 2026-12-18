@@ -70,7 +70,7 @@ impl Page {
         assert!(offset < PAGE_SIZE);
         let write_size = cmp::min(PAGE_SIZE - offset, buf.len());
         let page_slice = self.frame.range_ppn.get_slice_mut::<u8>();
-        crate::utils::fast_copy(&mut page_slice[offset..offset + write_size], &buf[..write_size]);
+        page_slice[offset..offset + write_size].copy_from_slice(&buf[..write_size]);
         write_size
     }
     /// read out the page at a specific offset
@@ -78,7 +78,7 @@ impl Page {
         assert!(offset < PAGE_SIZE);
         let read_size = cmp::min(PAGE_SIZE - offset, buf.len());
         let page_slice = self.frame.range_ppn.get_slice::<u8>();
-        crate::utils::fast_copy(&mut buf[..read_size], &page_slice[offset..offset + read_size]);
+        buf[..read_size].copy_from_slice(&page_slice[offset..offset + read_size]);
         read_size
     }
     /// read from given Inode and the offset in Inode

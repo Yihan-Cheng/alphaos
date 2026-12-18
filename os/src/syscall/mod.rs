@@ -341,6 +341,11 @@ pub async fn syscall(syscall_id: SyscallId, args: [usize; 6]) -> isize {
         SYSCALL_FSTATAT => sys_fstatat(args[0] as isize, args[1] as *const u8, args[2], args[3] as i32),
         SYSCALL_OPENAT => sys_openat(args[0] as isize , args[1] as *const u8, args[2] as i32, args[3] as u32),
         SYSCALL_PSELECT6 => sys_pselect6(args[0] as i32, args[1], args[2], args[3], args[4], args[5]).await,
+        SYSCALL_SENDTO => sys_sendto(args[0], args[1] ,  args[2], args[3], args[4], args[5]).await,
+        SYSCALL_RECVFROM => sys_recvfrom(args[0], args[1] , args[2], args[3], args[4], args[5]).await,
+        SYSCALL_LSEEK => sys_lseek(args[0], args[1] as isize, args[2]),
+        SYSCALL_PREAD => sys_pread(args[0], args[1], args[2], args[3]).await,
+        SYSCALL_PWRITE => sys_pwrite(args[0], args[1], args[2], args[3]).await,
         other => dispatch_remaining(other, args).await,
     };
     result.unwrap_or_else(|err| -err.code())
@@ -391,11 +396,8 @@ async fn dispatch_remaining(syscall_id: SyscallId, args: [usize; 6]) -> SysResul
         SYSCALL_FCHOWN => sys_fchown(args[0] as isize, args[1] as i32, args[2] as i32),
         SYSCALL_PIPE => sys_pipe2(args[0] as *mut i32, args[1] as u32),
         SYSCALL_GETDENTS => sys_getdents64(args[0], args[1], args[2]),
-        SYSCALL_LSEEK => sys_lseek(args[0], args[1] as isize, args[2]),
         SYSCALL_READV => sys_readv(args[0], args[1], args[2]).await,
         SYSCALL_WRITEV => sys_writev(args[0], args[1], args[2]).await,
-        SYSCALL_PREAD => sys_pread(args[0], args[1], args[2], args[3]).await,
-        SYSCALL_PWRITE => sys_pwrite(args[0], args[1], args[2], args[3]).await,
         SYSCALL_PREADV => sys_preadv(args[0], args[1], args[2], args[3]).await,
         SYSCALL_PWRITEV => sys_pwritev(args[0], args[1], args[2], args[3]).await,
         SYSCALL_SENDFILE => sys_sendfile(args[0], args[1], args[2], args[3]).await,
@@ -526,8 +528,6 @@ async fn dispatch_remaining(syscall_id: SyscallId, args: [usize; 6]) -> SysResul
         SYSCALL_CONNECT => sys_connect(args[0], args[1], args[2]).await,
         SYSCALL_GETSOCKNAME => sys_getsockname(args[0], args[1], args[2]),
         SYSCALL_GETPEERNAME => sys_getpeername(args[0], args[1], args[2]),
-        SYSCALL_SENDTO => sys_sendto(args[0], args[1] ,  args[2], args[3], args[4], args[5]).await,
-        SYSCALL_RECVFROM => sys_recvfrom(args[0], args[1] , args[2], args[3], args[4], args[5]).await,
         SYSCALL_SETSOCKOPT => sys_setsockopt(args[0], args[1], args[2], args[3], args[4]),
         SYSCALL_GETSOCKOPT => sys_getsockopt(args[0], args[1], args[2], args[3], args[4]),
         SYSCALL_SHUTDOWN => sys_shutdown(args[0],  args[1]),
@@ -573,7 +573,7 @@ async fn dispatch_remaining(syscall_id: SyscallId, args: [usize; 6]) -> SysResul
         SYSCALL_FSPICK => sys_allocfd(syscall_id),
         SYSCALL_MEMFD_CREATE => sys_memfd_create(args[0] as *const u8, args[1] as u32),
         SYSCALL_OPEN_TREE => sys_allocfd(syscall_id),
-        SYSCALL_CLOSE | SYSCALL_FSTAT | SYSCALL_CLOCK_GETTIME | SYSCALL_GETTIMEOFDAY | SYSCALL_GETPID | SYSCALL_GETPPID | SYSCALL_GETUID | SYSCALL_GETEUID | SYSCALL_GETGID | SYSCALL_GETEGID | SYSCALL_GETTID | SYSCALL_READ | SYSCALL_WRITE | SYSCALL_RT_SIGACTION | SYSCALL_RT_SIGPROCMASK | SYSCALL_RT_SIGRETURN | SYSCALL_FSTATAT | SYSCALL_OPENAT | SYSCALL_PSELECT6 | SYSCALL_BRK => unreachable!(),
+        SYSCALL_CLOSE | SYSCALL_FSTAT | SYSCALL_CLOCK_GETTIME | SYSCALL_GETTIMEOFDAY | SYSCALL_GETPID | SYSCALL_GETPPID | SYSCALL_GETUID | SYSCALL_GETEUID | SYSCALL_GETGID | SYSCALL_GETEGID | SYSCALL_GETTID | SYSCALL_READ | SYSCALL_WRITE | SYSCALL_RT_SIGACTION | SYSCALL_RT_SIGPROCMASK | SYSCALL_RT_SIGRETURN | SYSCALL_FSTATAT | SYSCALL_OPENAT | SYSCALL_PSELECT6 | SYSCALL_SENDTO | SYSCALL_RECVFROM | SYSCALL_LSEEK | SYSCALL_PREAD | SYSCALL_PWRITE | SYSCALL_BRK => unreachable!(),
     }
 }
 

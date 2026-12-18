@@ -1770,18 +1770,18 @@
   "dashboard_context": {
     "stage": {
       "id": "S6",
-      "name": "官方测例高分冲刺与首轮提交",
+      "name": "官方测例高分冲刺",
       "status": "IN_PROGRESS",
       "taskId": "S6-03",
-      "currentTask": "最近正式 2234.7072，LTP 792.47；新候选每组 494 项，本地折算 830.58",
-      "observedAt": "2026-12-02",
+      "currentTask": "新 B 线对 GitHub main 1545830 本地六组两轮，三项 231.7470 → 239.5194，IOzone −0.2861。LA64 抢占压力 8 次通过，未送测。",
+      "observedAt": "2026-12-18",
       "source": "docs/01-progress-and-plan.md"
     },
     "nextActions": [
       {
-        "id": "s6-round2-parallel",
-        "action": "A 线按批冲 LTP 满分，推进 IPC、等待及路径权限；B 线提高 basic、IOzone 与 lmbench",
-        "reason": "以首轮暴露的设计缺口选题，每个独立候选与对照提交比较",
+        "id": "s6-b-udp-io-sched",
+        "action": "核对新 B 线双架构四列的实际接收量、随机写及最慢进程进度，待平台报告确认",
+        "reason": "单进程峰值和父进程吞吐差距大，网络控制连接失败会影响计分",
         "requiresDecision": false,
         "source": "docs/01-progress-and-plan.md"
       }

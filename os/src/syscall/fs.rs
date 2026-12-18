@@ -25,14 +25,25 @@ pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
     if len == 0 {
         return Ok(0);
     }
+    if let Some(socket) = file.downcast_ref::<crate::net::socket::Socket>() {
+        if let crate::net::socket::Sock::TCP(tcp) = &socket.sk {
+            if tcp.is_loopback() {
+                return super::net::loopback_transfer(tcp, buf, len, true).await;
+            }
+        }
+    }
     let user_buf = 
         UserSliceRaw::new(buf as *mut u8, len)
             .ensure_read(&mut task.get_vm_space().lock())
             .ok_or(SysError::EFAULT)?;
     let buf = user_buf.to_ref();
-    let ret = match file.poll_io() {
-        Some(io) => poll_fn(|cx| io.poll_write(cx, buf)).await?,
-        None => file.write(buf).await?,
+    let ret = if let Some(ext4) = file.downcast_ref::<crate::fs::ext4::Ext4File>() {
+        ext4.write_cached(None, buf)?
+    } else {
+        match file.poll_io() {
+            Some(io) => poll_fn(|cx| io.poll_write(cx, buf)).await?,
+            None => file.write(buf).await?,
+        }
     };
     if ret != 0 { fanotify::emit(&file, fanotify::MODIFY); }
 
@@ -61,7 +72,7 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
             }
             let task = current_task().unwrap();
             let mut manager = task.sig_manager.lock();
-            let deliverable = !manager.get_sigmask();
+            let deliverable = !manager.get_sigmask() & !manager.ignored_sets();
             if !armed {
                 manager.wake_sigs = deliverable;
                 task.set_interruptable();
@@ -85,7 +96,7 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
             }
             let task = current_task().unwrap();
             let mut manager = task.sig_manager.lock();
-            let deliverable = !manager.get_sigmask();
+            let deliverable = !manager.get_sigmask() & !manager.ignored_sets();
             if !armed {
                 manager.wake_sigs = deliverable;
                 task.set_interruptable();
@@ -133,16 +144,24 @@ pub fn sys_lseek(fd: usize, offset: isize, whence: usize) -> SysResult {
         SeekData = 3,
         SeekHole = 4,
     }
-    let task = current_task().unwrap().clone();
-    let file = task.with_fd_table(|t| t.get_file(fd))?;
-    let whence = Whence::from_repr(whence).ok_or(SysError::EINVAL)?;
-    let ret = match whence {
-        Whence::SeekSet => {
+    let task = current_task().unwrap();
+    // SEEK_SET only touches the shared offset. Borrow the open file under
+    // the descriptor lock and avoid a reference-count round trip. All
+    // operations that may consult an inode still run after unlocking.
+    if whence == Whence::SeekSet as usize {
+        return task.with_fd_table(|table| {
+            let entry = table.fd_table.get(fd).and_then(Option::as_ref).ok_or(SysError::EBADF)?;
             if offset < 0 {
                 return Err(SysError::EINVAL);
             }
-            file.seek(SeekFrom::Start(offset as u64))?
-        }
+            entry.file.set_pos(offset as usize);
+            Ok(offset)
+        });
+    }
+    let file = task.with_fd_table(|t| t.get_file(fd))?;
+    let whence = Whence::from_repr(whence).ok_or(SysError::EINVAL)?;
+    let ret = match whence {
+        Whence::SeekSet => unreachable!(),
         Whence::SeekCur => file.seek(SeekFrom::Current(offset as i64))?,
         Whence::SeekEnd => file.seek(SeekFrom::End(offset as i64))?,
         Whence::SeekData | Whence::SeekHole => {
@@ -1416,7 +1435,11 @@ pub async fn sys_pread(fd: usize, buf: usize, count: usize, offset: usize) -> Sy
         UserSliceRaw::new(buf as *mut u8, count)
                 .ensure_write(&mut task.get_vm_space().lock())
                 .ok_or(SysError::EFAULT)?;
-    let ret = file.read_at(offset, user_buf.to_mut()).await?;
+    let ret = if let Some(ext4) = file.downcast_ref::<crate::fs::ext4::Ext4File>() {
+        ext4.read_cached(Some(offset), user_buf.to_mut())?
+    } else {
+        file.read_at(offset, user_buf.to_mut()).await?
+    };
     Ok(ret as isize)
 }
 
@@ -1432,7 +1455,11 @@ pub async fn sys_pwrite(fd: usize, buf: usize, count: usize, offset: usize) -> S
         UserSliceRaw::new(buf as *mut u8, count)
             .ensure_read(&mut task.get_vm_space().lock())
             .ok_or(SysError::EINVAL)?;
-    let ret = file.write_at(offset, user_buf.to_ref()).await?;
+    let ret = if let Some(ext4) = file.downcast_ref::<crate::fs::ext4::Ext4File>() {
+        ext4.write_cached(Some(offset), user_buf.to_ref())?
+    } else {
+        file.write_at(offset, user_buf.to_ref()).await?
+    };
     log::debug!("finish pwrite return {}", ret);
     Ok(ret as isize)
 }
@@ -1471,6 +1498,7 @@ pub async fn sys_preadv2(fd: usize, iov: usize, iovcnt: usize, offset: usize, fl
         .ensure_read(&mut task.get_vm_space().lock())
         .ok_or(SysError::EFAULT)?;
     let mut totol_len = 0usize;
+    let ext4 = file.downcast_ref::<crate::fs::ext4::Ext4File>();
     let mut current_offset = offset;
     for (i, iov) in iovs.to_ref().iter().enumerate() {
         if iov.len == 0 {
@@ -1492,6 +1520,8 @@ pub async fn sys_preadv2(fd: usize, iov: usize, iovcnt: usize, offset: usize, fl
                 file.set_pos(old_pos + read_size);
             }
             read_size
+        } else if let Some(ext4) = ext4 {
+            ext4.read_cached(Some(current_offset), iov_buf.to_mut())?
         } else {
             file.read_at(current_offset, iov_buf.to_mut()).await?
         };
@@ -1526,6 +1556,7 @@ pub async fn sys_pwritev2(fd: usize, iov: usize, iovcnt: usize, offset: usize, f
         return Err(SysError::EINVAL)
     }
 
+    let ext4 = file.downcast_ref::<crate::fs::ext4::Ext4File>();
     let mut current_offset = offset;
     for (i, iov) in iovs.to_ref().iter().enumerate() {
         if iov.len == 0 {
@@ -1551,6 +1582,8 @@ pub async fn sys_pwritev2(fd: usize, iov: usize, iovcnt: usize, offset: usize, f
                 file.set_pos(old_pos + write_size);
             }
             write_size
+        } else if let Some(ext4) = ext4 {
+            ext4.write_cached(Some(current_offset), iov_buf.to_ref())?
         } else {
             file.write_at(current_offset, iov_buf.to_ref()).await?
         };
@@ -1705,21 +1738,26 @@ pub async fn sys_splice(in_fd: usize, in_off_ptr: usize, out_fd: usize, out_off_
     let task = current_task().unwrap().clone();
     let in_file = task.with_fd_table(|t| t.get_readable_file(in_fd))?;
     let out_file = task.with_fd_table(|t| t.get_writable_file(out_fd))?;
-    in_file.inode()?.support_splice()?;
-    out_file.inode()?.support_splice()?;
-    let in_is_pipe = in_file.inode()?.inode_type() == InodeMode::FIFO;
-    let out_is_pipe = out_file.inode()?.inode_type() == InodeMode::FIFO;
-    log::info!("in_is_pipe {in_is_pipe}, out_is_pipe {out_is_pipe}");
-
-    // cannot refer to the same pipe
-    if in_is_pipe && out_is_pipe && in_file.inode()?.inode_inner().ino == out_file.inode()?.inode_inner().ino {
-        return Err(SysError::EINVAL)
-    }
-
-    let mut buf = vec![0u8; size];
-    if !in_is_pipe && !out_is_pipe {
+    let input = in_file.inode()?;
+    let output = out_file.inode()?;
+    input.support_splice()?;
+    output.support_splice()?;
+    let in_type = input.inode_type();
+    let out_type = output.inode_type();
+    // Reject directories before consuming any bytes from the pipe.
+    if in_type == InodeMode::DIR || out_type == InodeMode::DIR
+        || out_file.flags().contains(OpenFlags::O_APPEND)
+    {
         return Err(SysError::EINVAL);
     }
+    let in_is_pipe = in_type == InodeMode::FIFO;
+    let out_is_pipe = out_type == InodeMode::FIFO;
+    if (!in_is_pipe && !out_is_pipe)
+        || (in_is_pipe && out_is_pipe && input.inode_inner().ino == output.inode_inner().ino)
+    {
+        return Err(SysError::EINVAL);
+    }
+    let mut buf = vec![0u8; size];
     let read_size = if in_is_pipe {
         if !in_file.readable() {
             return Err(SysError::EBADF);

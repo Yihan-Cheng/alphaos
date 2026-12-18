@@ -9,7 +9,7 @@ use alloc::{
 use core::task::Waker;
 use smoltcp::wire::{IpEndpoint, IpListenEndpoint};
 
-use crate::{sync::mutex::SpinNoIrqLock, syscall::SysError};
+use crate::{sync::mutex::SpinLock, syscall::SysError};
 
 use super::{addr::LOCAL_IPV4, raw};
 
@@ -35,9 +35,55 @@ struct Binding {
     reuse: Reuse,
 }
 
-struct Datagram {
+const INLINE_DGRAM_CAP: usize = 64;
+
+enum DatagramData {
+    Inline { len: u8, buf: [u8; INLINE_DGRAM_CAP] },
+    Heap(Box<[u8]>),
+}
+
+impl DatagramData {
+    #[inline]
+    fn from_slice(src: &[u8]) -> Self {
+        if src.len() <= INLINE_DGRAM_CAP {
+            let mut buf = [0u8; INLINE_DGRAM_CAP];
+            buf[..src.len()].copy_from_slice(src);
+            Self::Inline { len: src.len() as u8, buf }
+        } else {
+            Self::Heap(src.into())
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Inline { len, buf } => &buf[..*len as usize],
+            Self::Heap(b) => b,
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Inline { len, .. } => *len as usize,
+            Self::Heap(b) => b.len(),
+        }
+    }
+}
+
+pub(crate) struct Datagram {
     source: IpEndpoint,
-    data: Box<[u8]>,
+    data: DatagramData,
+}
+
+impl Datagram {
+    pub(super) fn new(source: IpEndpoint, data: &[u8]) -> Self {
+        Self { source, data: DatagramData::from_slice(data) }
+    }
+
+    pub(crate) fn parts(&self) -> (IpEndpoint, &[u8]) {
+        (self.source, self.data.as_slice())
+    }
 }
 
 #[derive(Default)]
@@ -48,10 +94,10 @@ struct InboxState {
 }
 
 pub(super) struct Inbox {
-    state: SpinNoIrqLock<InboxState>,
+    state: SpinLock<InboxState>,
 }
 
-static PORTS: SpinNoIrqLock<BTreeMap<u16, Vec<Binding>>> = SpinNoIrqLock::new(BTreeMap::new());
+static PORTS: SpinLock<BTreeMap<u16, Vec<Binding>>> = SpinLock::new(BTreeMap::new());
 
 pub(super) fn port_in_use(port: u16) -> bool {
     PORTS.lock().contains_key(&port)
@@ -101,18 +147,27 @@ pub(super) fn unregister(queue: &Arc<Inbox>, port: u16) {
     }
 }
 
-pub(super) fn deliver(local: IpListenEndpoint, destination: IpEndpoint, data: &[u8]) -> bool {
+pub(super) enum Delivery {
+    Stack,
+    // Matching by port alone would deliver to the wrong connected peer.
+    Filtered,
+    Queued { backlog: bool },
+}
+
+pub(super) fn deliver(
+    local: IpListenEndpoint, destination: IpEndpoint, data: &[u8],
+) -> Result<Delivery, SysError> {
     if destination.addr != LOCAL_IPV4
         || local.addr.is_some_and(|addr| addr != LOCAL_IPV4)
         || raw::observes_udp()
     {
-        return false;
+        return Ok(Delivery::Stack);
     }
     let source = IpEndpoint::new(LOCAL_IPV4, local.port);
     let queue = {
         let ports = PORTS.lock();
         let Some(bindings) = ports.get(&destination.port) else {
-            return false;
+            return Ok(Delivery::Stack);
         };
         bindings
             .iter()
@@ -131,55 +186,59 @@ pub(super) fn deliver(local: IpListenEndpoint, destination: IpEndpoint, data: &[
             .max_by_key(|(priority, _)| *priority)
             .map(|(_, queue)| queue)
     };
-    if let Some(queue) = queue {
-        queue.enqueue(source, data);
+    match queue {
+        Some(queue) => queue.enqueue(source, data),
+        // smoltcp has only the local binding, not our connected-peer filter.
+        None => Ok(Delivery::Filtered),
     }
-    true
 }
 
 impl Inbox {
     pub(super) fn new() -> Self {
         Self {
-            state: SpinNoIrqLock::new(InboxState::default()),
+            state: SpinLock::new(InboxState::default()),
         }
     }
-    fn enqueue(&self, source: IpEndpoint, data: &[u8]) {
-        let reader = {
+
+    #[inline]
+    pub(super) fn take(&self, reader: &Waker) -> Option<Datagram> {
+        let mut state = self.state.lock();
+        let Some(datagram) = state.datagrams.pop_front() else {
+            if !state.reader.as_ref().is_some_and(|w| w.will_wake(reader)) {
+                state.reader = Some(reader.clone());
+            }
+            return None;
+        };
+        state.bytes -= datagram.data.len();
+        Some(datagram)
+    }
+
+    fn enqueue(&self, source: IpEndpoint, data: &[u8]) -> Result<Delivery, SysError> {
+        let (reader, backlog) = {
             let mut state = self.state.lock();
             if state.datagrams.len() == RX_DATAGRAMS || data.len() > RX_BYTES - state.bytes {
-                return;
+                return Err(SysError::ENOBUFS);
             }
+            let backlog = !state.datagrams.is_empty();
             state.datagrams.push_back(Datagram {
                 source,
-                data: data.into(),
+                data: DatagramData::from_slice(data),
             });
             state.bytes += data.len();
-            state.reader.take()
+            (state.reader.take(), backlog)
         };
         if let Some(reader) = reader {
             reader.wake();
         }
-    }
-
-    pub(super) fn receive(&self, dst: &mut [u8], reader: &Waker) -> Option<(usize, IpEndpoint)> {
-        let datagram = {
-            let mut state = self.state.lock();
-            let Some(datagram) = state.datagrams.pop_front() else {
-                state.reader = Some(reader.clone());
-                return None;
-            };
-            state.bytes -= datagram.data.len();
-            datagram
-        };
-        let size = datagram.data.len().min(dst.len());
-        dst[..size].copy_from_slice(&datagram.data[..size]);
-        Some((size, datagram.source))
+        Ok(Delivery::Queued { backlog })
     }
 
     pub(super) fn readable(&self, reader: &Waker) -> bool {
         let mut state = self.state.lock();
         if state.datagrams.is_empty() {
-            state.reader = Some(reader.clone());
+            if !state.reader.as_ref().is_some_and(|old| old.will_wake(reader)) {
+                state.reader = Some(reader.clone());
+            }
             false
         } else {
             true

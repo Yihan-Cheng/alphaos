@@ -70,6 +70,15 @@ pub async fn user_trap_handler() -> bool {
                 cx.set_ret_nth(0, (-SysError::ENOSYS.code()) as usize);
                 return false;
             };
+            // Like the identity calls, lseek cannot block and has no
+            // user pointers. Do not build a dispatch future just to seek.
+            if id == crate::syscall::SyscallId::SYSCALL_LSEEK {
+                let result = crate::syscall::sys_lseek(
+                    cx.syscall_arg_nth(0), cx.syscall_arg_nth(1) as isize, cx.syscall_arg_nth(2),
+                );
+                cx.set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
+                return false;
+            }
             if let Some(result) = crate::syscall::identity_call(id) {
                 cx.set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
                 return false;
@@ -80,7 +89,9 @@ pub async fn user_trap_handler() -> bool {
             use crate::syscall::{SyscallId::*, sys_read, sys_write};
             let result = match id {
                 SYSCALL_READ | SYSCALL_WRITE => {
-                    let [fd, buf, len] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
+                    let fd = cx.syscall_arg_nth(0);
+                    let buf = cx.syscall_arg_nth(1);
+                    let len = cx.syscall_arg_nth(2);
                     let ret = if id == SYSCALL_READ {
                         sys_read(fd, buf, len).await
                     } else {
@@ -148,8 +159,13 @@ pub async fn user_trap_handler() -> bool {
             // The latter is checked at the common userspace return point.
             // Only yield on timer tick when another runnable task is actually waiting.
             // Avoids redundant context switch + TLB flush during single-task CPU workloads.
-            if !current_task().unwrap().is_fifo() && crate::executor::has_runnable_task() {
-                yield_now().await;
+            let task = current_task().unwrap();
+            if !task.is_fifo() && crate::executor::has_runnable_task() {
+                let pc = *task.get_trap_cx().sepc();
+                let preempt = task.time_recorder().preempt_on_timer(pc);
+                if preempt {
+                    yield_now().await;
+                }
             }
         }
         TrapType::ExternalInterrupt => {

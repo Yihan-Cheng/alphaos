@@ -76,10 +76,12 @@ pub struct FloatContext {
 }
 
 impl TrapContextHal for TrapContext {
+    #[inline]
     fn syscall_id(&self) -> usize {
         self.r[11]
     }
 
+    #[inline]
     fn syscall_arg_nth(&self, n: usize) -> usize {
         assert!(n < 6);
         self.r[4 + n]
@@ -134,11 +136,12 @@ impl TrapContextHal for TrapContext {
     }
 
     fn app_init_context(entry: usize, sp: usize, argc: usize, argv: usize, envp: usize) -> Self {
-        // set CPU privilege to User after trapping back
-        unsafe {
-            register::prmd::set_pplv(register::CpuMode::Ring3);
-            Instruction::disable_interrupt();
-        }
+        // A kernel exception may have left PRMD.PIE clear. Do not inherit
+        // that state across exec: a spinning user task must be preemptible.
+        // Keep a nested interrupt from replacing PRMD before we snapshot it.
+        unsafe { Instruction::disable_interrupt() };
+        register::prmd::set_pplv(register::CpuMode::Ring3);
+        register::prmd::set_pie(true);
         let mut cs = Self {
             r: [0usize; 32],
             prmd: register::prmd::read(),

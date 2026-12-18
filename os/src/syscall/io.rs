@@ -34,15 +34,44 @@ struct PPollFuture {
     invalid: bool,
 }
 
+// One device poll updates the whole socket set. Still check and arm
+// both receive paths for every UDP fd, including wildcard bindings.
+#[derive(Default)]
+struct PollScan {
+    polled_udp: bool,
+}
+
+impl PollScan {
+    fn check(&mut self, file: &Arc<dyn File>, events: PollEvents, cx: &mut Context<'_>) -> Poll<PollEvents> {
+        use crate::net::socket::{Sock, Socket};
+        if let Some(Socket { sk: Sock::UDP(udp), .. }) = file.downcast_ref::<Socket>() {
+            if !self.polled_udp {
+                crate::net::poll_interfaces();
+                self.polled_udp = true;
+            }
+            let state = udp.poll_ready(cx.waker());
+            let mut ready = PollEvents::empty();
+            if state.readable {
+                ready.insert(PollEvents::IN);
+            }
+            if state.writable {
+                ready.insert(PollEvents::OUT);
+            }
+            return Poll::Ready(ready & events);
+        }
+        core::pin::pin!(file.poll(events)).poll(cx)
+    }
+}
+
 impl Future for PPollFuture {
     type Output = Vec<(usize, PollEvents)>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut ready = Vec::new();
+        let mut scan = PollScan::default();
         for (index, requested, file) in &self.polls {
             let events = *requested | PollEvents::HUP | PollEvents::ERR;
-            let mut poll = core::pin::pin!(file.poll(events));
-            if let Poll::Ready(result) = poll.as_mut().poll(cx) {
+            if let Poll::Ready(result) = scan.check(file, events, cx) {
                 let result = result & events;
                 if !result.is_empty() {
                     ready.push((*index, result));
@@ -244,9 +273,9 @@ impl Future for PSelectFuture {
     /// no futures are ready.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut ret_vec = Vec::new();
+        let mut scan = PollScan::default();
         for (fd, requested, file) in &self.polls {
-            let mut poll = core::pin::pin!(file.poll(*requested));
-            if let Poll::Ready(result) = poll.as_mut().poll(cx) {
+            if let Poll::Ready(result) = scan.check(file, *requested, cx) {
                 let mut ready = result & *requested;
                 if result.intersects(PollEvents::HUP | PollEvents::ERR) {
                     ready |= *requested & PollEvents::IN;
