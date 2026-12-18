@@ -328,6 +328,29 @@ pub async fn sys_accept(fd: usize, addr: usize, addr_len: usize) -> SysResult {
     Ok(new_fd as isize)
 }
 
+/// A full IPv4 endpoint fits in 16 bytes. Read it once, including the
+/// family, without materializing the larger Unix-domain address variant.
+fn datagram_destination(
+    addr: usize,
+    len: usize,
+    task: &Arc<TaskControlBlock>,
+) -> SockResult<smoltcp::wire::IpEndpoint> {
+    if len == size_of::<SockAddrIn4>() {
+        let src = UserSliceRaw::new(addr as *const u8, len)
+            .ensure_read(&mut task.get_vm_space().lock())
+            .ok_or(SysError::EFAULT)?;
+        // SAFETY: the validated range covers this entire C layout, which
+        // contains only integers and IPv4 octets. Alignment is not required.
+        let v4 = unsafe { src.to_ref().as_ptr().cast::<SockAddrIn4>().read_unaligned() };
+        if v4.sin_family == SaFamily::AfInet as u16 {
+            return Ok(v4.into());
+        }
+        // The other supported families all require longer addresses.
+        return Err(SysError::EINVAL);
+    }
+    sockaddr_reader(addr, len, task)?.into_endpoint()
+}
+
 /// The system calls send(), sendto(), and sendmsg() are used to
 /// transmit a message to another socket.
 pub async fn sys_sendto(
@@ -357,35 +380,32 @@ pub async fn sys_sendto(
         table.get_file(fd)})?
         .downcast_arc::<socket::Socket>()
         .map_err(|_| SysError::ENOTSOCK)?;
-    task.set_interruptable();
-    let bytes=  match socket_file.sk_type {
-        SocketType::DGRAM => {
-            if len > 65507 {
+    let remote = match socket_file.sk_type {
+        SocketType::DGRAM | SocketType::RAW => {
+            if socket_file.sk_type == SocketType::DGRAM && len > 65507 {
                 return Err(SysError::EMSGSIZE);
             }
-            let remote_addr = if addr != 0 {  Some(sockaddr_reader(addr, addr_len, &task)?
-            .into_endpoint()?)}else {
-                None
-            };
-            socket_file.sk.send(&buf_slice, remote_addr).await?    
-        }
-        SocketType::STREAM => {
             if addr != 0 {
-                return Err(SysError::EISCONN);
-            }
-            socket_file.sk.send(&buf_slice, None).await?
-        },
-        SocketType::RAW => {
-            let remote_addr = if addr != 0 {  Some(sockaddr_reader(addr, addr_len, &task)?
-            .into_endpoint()?)}else {
+                Some(datagram_destination(addr, addr_len, &task)?)
+            } else {
                 None
-            };
-            socket_file.sk.send(&buf_slice, remote_addr).await?
+            }
         }
+        SocketType::STREAM if addr != 0 => return Err(SysError::EISCONN),
+        SocketType::STREAM => None,
         _ => return Err(SysError::EAFNOSUPPORT),
     };
+    // Validate first, and leave the interruptible state even on send errors.
+    task.set_interruptable();
+    let result = match &socket_file.sk {
+        Sock::UDP(udp) => match remote {
+            Some(dest) => udp.send_to(buf_slice, dest).await,
+            None => udp.send(buf_slice).await,
+        },
+        other => other.send(buf_slice, remote).await,
+    };
     task.set_running();
-    Ok(bytes as isize)
+    result.map(|bytes| bytes as isize)
 }
 
 /// The recvfrom() function shall receive a message from a connection-
@@ -1615,10 +1635,22 @@ pub async fn sys_recvmsg(
 }
 
 pub fn sockaddr_reader(addr: usize, addr_len: usize, task: &Arc<TaskControlBlock>) -> Result<SockAddr, SysError> {
-    let addr = *(UserPtrRaw::new(addr as *const SockAddr)
-    .ensure_read(&mut task.get_vm_space().lock())
-    .ok_or(SysError::EFAULT)?)
-    .to_ref();
+    if addr_len < size_of::<u16>() {
+        return Err(SysError::EINVAL);
+    }
+    // A caller may supply a short, unaligned sockaddr right at a page end.
+    // Copy its declared bytes once, then check the family in the snapshot.
+    let n = addr_len.min(size_of::<SockAddr>());
+    let src = UserSliceRaw::new(addr as *const u8, n)
+        .ensure_read(&mut task.get_vm_space().lock())
+        .ok_or(SysError::EFAULT)?;
+    let mut snapshot = core::mem::MaybeUninit::<SockAddr>::zeroed();
+    // SAFETY: n fits the union. Its family is an integer and every byte
+    // outside the copied input remains zero, including the unused tail.
+    let addr = unsafe {
+        core::ptr::copy_nonoverlapping(src.to_ref().as_ptr(), snapshot.as_mut_ptr().cast::<u8>(), n);
+        snapshot.assume_init()
+    };
     let family = unsafe {
         SaFamily::try_from(addr.family)?
     };

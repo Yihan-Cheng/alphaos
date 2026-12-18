@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -49,6 +50,32 @@ static void udp_burst(int tx, int rx) {
     puts("UDP burst PASS");
 }
 
+// A complete IPv4 address fits at the end of a mapped page, even
+// when a larger sockaddr union would cross into the guard page.
+static void udp_guard_page(int tx, int rx, struct sockaddr_in dest) {
+    size_t page = sysconf(_SC_PAGESIZE);
+    unsigned char *mem = mmap(NULL, 2*page, PROT_READ | PROT_WRITE,
+                              MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+    CHECK(mem != MAP_FAILED && munmap(mem+page, page) == 0);
+    unsigned char *edge = mem + page - sizeof dest;
+    int probe = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in ephemeral = local(0);
+    CHECK(probe >= 0);
+    memcpy(edge, &ephemeral, sizeof ephemeral);
+    CHECK(bind(probe, (void *)edge, sizeof ephemeral) == 0);
+    CHECK(close(probe) == 0);
+    memcpy(edge - 1, &dest, sizeof dest);
+    CHECK(sendto(tx, "odd", 3, 0, (void *)(edge - 1), sizeof dest) == 3);
+    CHECK(recv(rx, mem, 3, 0) == 3 && !memcmp(mem, "odd", 3));
+    memcpy(edge, &dest, sizeof dest);
+    CHECK(sendto(tx, "edge", 4, 0, (void *)edge, sizeof dest) == 4);
+    CHECK(recv(rx, mem+page-4, page, 0) == 4);
+    CHECK(!memcmp(mem+page-4, "edge", 4));
+    CHECK(sendto(tx, "x", 1, 0, (void *)(edge+1), sizeof dest) == -1 && errno == EFAULT);
+    CHECK(munmap(mem, page) == 0);
+    puts("UDP guard page PASS");
+}
+
 static void udp(void) {
     int rx = socket(AF_INET, SOCK_DGRAM, 0);
     int tx = socket(AF_INET, SOCK_DGRAM, 0);
@@ -58,6 +85,7 @@ static void udp(void) {
     CHECK(rx >= 0 && tx >= 0);
     CHECK(bind(rx, (void *)&r, sizeof r) == 0);
     CHECK(bind(tx, (void *)&s, sizeof s) == 0);
+    udp_guard_page(tx, rx, r);
     CHECK(connect(tx, (void *)&r, sizeof r) == 0);
     CHECK(send(tx, "", 0, 0) == 0);
     CHECK(send(tx, "truncate", 8, 0) == 8);

@@ -2,11 +2,21 @@
 
 需要按阶段执行验收而非查完整手册时，直接进入 [阶段时间线与复现记录](stage-records/README.md)。
 
+## B 线联合候选与抢占复现
+
+WSL 执行目录为 `/home/gbg61/alphaos-b-storage-net/tests/results/b-wave17`，原始输出、版本指纹及命令见本机 README.md。先核对 src 的父链和 combined.bundle，再用 bash new-run 在相邻新目录重建。容器不联网，挂载只读公开盘。原入口跑专项，六组入口只替换临时启动列表。分别核验两套 ELF、脚本状态、关机和判分器条目数。用不同目录保留失败、诊断和重试，禁止拿旧二进制或中断样本补齐新一轮。
+
+按 compare6.py 和 paired.py 复查两轮逐项分数，另查 quality-status.py 的实际接收和测试时长。真实计时和两档固定指令计时分别比较。LA64 首写前停滞可用 watchm 采集同一指令反复被时钟中断的证据，firstwrite 只检查启动进展。切勿将限时采样记作完成。切换 GitHub 单独 B 线时使用 replay-vfour，保留各自的缓冲上限和关闭语义。
+
 ## B 线平台对照与整合验证
 
 WSL 执行区为 `/home/gbg61/alphaos-b-storage-net/tests/results/b-platform-1216`，镜像、命令、校验和与原始日志位置见该目录 README.md。先比较 79e69c4 与只改内存操作的 wide，再比较用户提供的 2692708 与基于该提交的独立整合版 join。两个基线分别标记为 map、ahead。编译时核对 os/build.rs 时间戳和实际链接符号，切换分支后若复用 target 必须确认链接参数没有沿用上次构建。核对各自生产入口和六组入口的 SHA256，禁止两类入口混用。
 
 原入口做 guest、原程序固定指令计时和全盘回归。六组入口只改变启动列表，按相同处理器分配交替跑两轮。计时模式分别统计，不跨环境相减。检查每项接收时间、报文数、失败标记、IOzone 父进程统计和最少传输量。平台同步前再次核对 contest/main、工作树、拉取版本和作业历史，按下文希冀同步步骤只做快进。
+
+12/16 独立候选使用原仓库的 automation/submission.py。默认路径 TLS 失败时，仅在该进程内选取可用网卡，保持证书和主机名校验。先读远端并确认目标 SHA，再做 dry-run 和快进。独立副本及具体环境见本机实验目录 README.md。同步回执不提供网页作业状态，不能重复使用已执行过的推送命令代替核对作业。
+
+同步后的对照位于上述目录的 `retry-1797425451`。按 README 中的步骤重建，先核对 safe、ahead 与原指纹。B 线另用 bbase 和 bnew 做双架构回归，按 netstats.py、compare6.py 和 quality-status.py 区分完整脚本、判分、持续时间与接收端统计。不要混用整合版和 B 线的内核。
 
 ## B 线系统调用与信号回归
 
