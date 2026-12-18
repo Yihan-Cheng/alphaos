@@ -57,12 +57,10 @@ pub struct TrapContext {
 }
 
 impl TrapContextHal for TrapContext {
-    #[inline]
     fn syscall_id(&self) -> usize {
         self.x[17]
     }
 
-    #[inline]
     fn syscall_arg_nth(&self, n: usize) -> usize {
         assert!(n < 6);
         self.x[10 + n]

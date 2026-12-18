@@ -328,91 +328,56 @@ pub async fn sys_accept(fd: usize, addr: usize, addr_len: usize) -> SysResult {
     Ok(new_fd as isize)
 }
 
-/// Loopback transfers must not carry a user reference over a wait. A
-/// blocking send may fill the ring partway through a request. Revalidate
-/// the remaining suffix on resume and report real progress on interruption.
-pub(super) async fn loopback_transfer(
-    tcp: &TcpSocket, buf: usize, len: usize, sending: bool,
+// Preserve the direct send when it fits. After a partial blocking write,
+// only revalidate and copy the unsent suffix. Never restart a sent prefix.
+pub(super) async fn finish_local_send(
+    tcp: &TcpSocket, buf: usize, len: usize, mut sent: usize,
 ) -> SysResult {
     use core::{future::poll_fn, task::Poll};
-    if len == 0 {
-        return Ok(0);
-    }
-    let mut done = 0;
     let mut armed = false;
-    let result: SockResult<usize> = poll_fn(|cx| {
+    let result = poll_fn(|cx| {
         let task = current_task().unwrap();
         loop {
-            let op = if sending {
-                let Some(src) = UserSliceRaw::new((buf + done) as *const u8, len - done)
-                    .ensure_read(&mut task.get_vm_space().lock()) else {
-                        return Poll::Ready(Err(SysError::EFAULT));
-                    };
-                tcp.poll_loopback_write(cx, src.to_ref())
-            } else {
-                let n = match tcp.poll_loopback_available(cx) {
-                    Poll::Ready(Ok(0)) => return Poll::Ready(Ok(0)),
-                    Poll::Ready(Ok(n)) => n.min(len),
-                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                    Poll::Pending => break,
-                };
-                let Some(dst) = UserSliceRaw::new(buf as *mut u8, n)
-                    .ensure_write(&mut task.get_vm_space().lock()) else {
-                        return Poll::Ready(Err(SysError::EFAULT));
-                    };
-                tcp.poll_loopback_read(cx, dst.to_mut())
-            };
-            match op {
+            if armed {
+                let manager = task.sig_manager.lock();
+                if manager.check_pending_flag(!manager.get_sigmask() & !manager.ignored_sets()) {
+                    return Poll::Ready(Err(SysError::EINTR));
+                }
+            }
+            let src = UserSliceRaw::new((buf + sent) as *const u8, len - sent)
+                .ensure_read(&mut task.get_vm_space().lock());
+            let Some(src) = src else { return Poll::Ready(Err(SysError::EFAULT)); };
+            match tcp.poll_loopback_write(cx, src.to_ref()) {
+                Poll::Ready(Ok(0)) => return Poll::Ready(Err(SysError::EPIPE)),
                 Poll::Ready(Ok(n)) => {
-                    done += n;
-                    if !sending || n == 0 || done == len || tcp.nonblock() {
-                        return Poll::Ready(Ok(done));
+                    sent += n;
+                    if sent == len || tcp.nonblock() {
+                        return Poll::Ready(Ok(sent as isize));
                     }
                 }
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                Poll::Pending => break,
+                Poll::Pending => {
+                    let mut manager = task.sig_manager.lock();
+                    let mask = !manager.get_sigmask() & !manager.ignored_sets();
+                    manager.wake_sigs = mask;
+                    task.set_interruptable();
+                    armed = true;
+                    return if manager.check_pending_flag(mask) {
+                        Poll::Ready(Err(SysError::EINTR))
+                    } else {
+                        Poll::Pending
+                    };
+                }
             }
-        }
-        let mut manager = task.sig_manager.lock();
-        let deliverable = !manager.get_sigmask() & !manager.ignored_sets();
-        manager.wake_sigs = deliverable;
-        task.set_interruptable();
-        armed = true;
-        if manager.check_pending_flag(deliverable) {
-            Poll::Ready(Err(SysError::EINTR))
-        } else {
-            Poll::Pending
         }
     }).await;
     if armed {
         current_task().unwrap().set_running();
     }
-    if done != 0 {
-        Ok(done as isize)
-    } else {
-        result.map(|n| n as isize)
-    }
+    if sent != 0 { Ok(sent as isize) } else { result }
 }
 
-/// A sockaddr_in can end at a page boundary. Do not validate or copy an
-/// entire sockaddr_un-sized union for an IPv4 destination.
-fn datagram_destination(addr: usize, len: usize, task: &Arc<TaskControlBlock>)
-    -> SockResult<smoltcp::wire::IpEndpoint>
-{
-    if len == size_of::<SockAddrIn4>() {
-        let src = UserSliceRaw::new(addr as *const u8, len)
-            .ensure_read(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
-        // The validated input covers all fields and need not be aligned.
-        let ipv4 = unsafe { src.to_ref().as_ptr().cast::<SockAddrIn4>().read_unaligned() };
-        if ipv4.sin_family == SaFamily::AfInet as u16 {
-            return Ok(ipv4.into());
-        }
-    }
-    sockaddr_reader(addr, len, task)?.into_endpoint()
-}
-
-/// The system calls send(), sendto(), and sendmsg() are used to
-/// transmit a message to another socket.
+/// Send a message to another socket.
 pub async fn sys_sendto(
     fd: usize,
     buf: usize,
@@ -429,44 +394,63 @@ pub async fn sys_sendto(
     }
     log::debug!("addr is {}, addr_len is {}", addr, addr_len);
     let task = current_task().unwrap().clone();
-    let socket_file = task.with_fd_table(|table| {
-        table.get_file(fd)})?
-        .downcast_arc::<socket::Socket>()
-        .map_err(|_| SysError::ENOTSOCK)?;
-    if let Sock::TCP(tcp) = &socket_file.sk {
-        if tcp.is_loopback() && addr == 0 && _flags == 0 {
-            return loopback_transfer(tcp, buf, len, true).await;
-        }
-    }
+    // let buf_slice = unsafe {
+    //     core::slice::from_raw_parts_mut(buf as *mut u8, len)
+    // };
     let buf_slice = UserSliceRaw::new(buf as *mut u8, len)
         .ensure_read(&mut task.get_vm_space().lock())
         .ok_or(SysError::EFAULT)?;
     let buf_slice = buf_slice.to_ref();
-    let remote = match socket_file.sk_type {
-        SocketType::DGRAM | SocketType::RAW => {
-            if socket_file.sk_type == SocketType::DGRAM && len > 65507 {
-                return Err(SysError::EMSGSIZE);
-            }
-            if addr != 0 {
-                Some(datagram_destination(addr, addr_len, &task)?)
-            } else {
-                None
+    let socket_file = task.with_fd_table(|table| {
+        table.get_file(fd)})?
+        .downcast_arc::<socket::Socket>()
+        .map_err(|_| SysError::ENOTSOCK)?;
+    if socket_file.sk_type == SocketType::STREAM && addr == 0 {
+        if let Sock::TCP(tcp) = &socket_file.sk {
+            if let Some(res) = tcp.try_loopback_send(buf_slice) {
+                const MSG_DONTWAIT: usize = 0x40;
+                if tcp.nonblock() || _flags & MSG_DONTWAIT != 0 || len == 0 {
+                    return res.map(|n| n as isize);
+                }
+                let sent = match res {
+                    Ok(n) if n == len => return Ok(n as isize),
+                    Ok(n) => n,
+                    Err(SysError::EAGAIN) => 0,
+                    Err(e) => return Err(e),
+                };
+                return finish_local_send(tcp, buf, len, sent).await;
             }
         }
-        SocketType::STREAM if addr != 0 => return Err(SysError::EISCONN),
-        SocketType::STREAM => None,
+    }
+    task.set_interruptable();
+    let bytes=  match socket_file.sk_type {
+        SocketType::DGRAM => {
+            if len > 65507 {
+                return Err(SysError::EMSGSIZE);
+            }
+            let remote_addr = if addr != 0 {  Some(sockaddr_reader(addr, addr_len, &task)?
+            .into_endpoint()?)}else {
+                None
+            };
+            socket_file.sk.send(&buf_slice, remote_addr).await?    
+        }
+        SocketType::STREAM => {
+            if addr != 0 {
+                return Err(SysError::EISCONN);
+            }
+            socket_file.sk.send(&buf_slice, None).await?
+        },
+        SocketType::RAW => {
+            let remote_addr = if addr != 0 {  Some(sockaddr_reader(addr, addr_len, &task)?
+            .into_endpoint()?)}else {
+                None
+            };
+            socket_file.sk.send(&buf_slice, remote_addr).await?
+        }
         _ => return Err(SysError::EAFNOSUPPORT),
     };
-    task.set_interruptable();
-    let result = match &socket_file.sk {
-        Sock::UDP(udp) => match remote {
-            Some(dest) => udp.send_to(buf_slice, dest).await,
-            None => udp.send(buf_slice).await,
-        },
-        other => other.send(buf_slice, remote).await,
-    };
     task.set_running();
-    result.map(|bytes| bytes as isize)
+    Ok(bytes as isize)
 }
 
 /// The recvfrom() function shall receive a message from a connection-
@@ -490,37 +474,84 @@ pub async fn sys_recvfrom(
         table.get_file(sockfd)})?
         .downcast_arc::<socket::Socket>()
         .map_err(|_| SysError::ENOTSOCK)?;
+    let cap = len.min(256 * 1024);
+    // Fast-path 1: zero-copy recv for loopback TCP (eliminates 128-256 KiB Vec alloc/zero/double-copy).
     if let Sock::TCP(tcp) = &socket_file.sk {
-        if tcp.is_loopback() && addr == 0 && _flags == 0 && tcp.get_timeout().is_none() {
-            return loopback_transfer(tcp, buf, len, false).await;
+        if tcp.is_loopback() && cap > 0 {
+            loop {
+                task.set_interruptable();
+                let ready = tcp.wait_loopback_readable().await.unwrap();
+                task.set_running();
+                let (avail, remote_endpoint) = ready?;
+                if avail == 0 {
+                    if addr != 0 {
+                        sockaddr_writer(&task, addr, addrlen, SockAddr::from_endpoint(remote_endpoint))?;
+                    }
+                    return Ok(0);
+                }
+                if addr != 0 {
+                    sockaddr_writer(&task, addr, addrlen, SockAddr::from_endpoint(remote_endpoint))?;
+                }
+                let to_read = avail.min(cap);
+                let out = UserSliceRaw::new(buf as *mut u8, to_read)
+                    .ensure_write(&mut task.get_vm_space().lock())
+                    .ok_or(SysError::EFAULT)?;
+                match tcp.try_loopback_recv(out.to_mut()).unwrap() {
+                    Ok((bytes, _)) => return Ok(bytes as isize),
+                    Err(SysError::EAGAIN) if !tcp.nonblock() => continue,
+                    Err(e) => return Err(e),
+                }
+            }
         }
     }
-    // Hold an owned packet while completing address and payload copies.
-    // The fallback protocols still use a kernel staging buffer.
-    let packet;
-    let mut data;
-    let (remote_endpoint, payload) = if let Sock::UDP(udp) = &socket_file.sk {
+    // Fast-path 2: direct zero-copy recv for loopback UDP when datagram is already queued.
+    if let Sock::UDP(udp) = &socket_file.sk {
+        if cap > 2048 && buf != 0 && udp.has_loopback_datagram() {
+            // End the VM guard before sockaddr_writer validates the source
+            // address. An if-let scrutinee can keep it alive through the body.
+            let output = UserSliceRaw::new(buf as *mut u8, cap)
+                .ensure_write(&mut task.get_vm_space().lock());
+            if let Some(out) = output {
+                if let Some((bytes, remote_endpoint)) = udp.try_loopback_recv(out.to_mut()) {
+                    if addr != 0 {
+                        sockaddr_writer(&task, addr, addrlen, SockAddr::from_endpoint(remote_endpoint))?;
+                    }
+                    return Ok(bytes as isize);
+                }
+            }
+        }
+    }
+    // Fast-path 3: stack buffer for small recvs (TCP_RR / UDP_RR / control), avoiding heap alloc.
+    if cap <= 2048 {
+        let mut stack_buf = [0u8; 2048];
         task.set_interruptable();
-        let received = udp.recv_datagram().await;
+        let received = socket_file.sk.recv(&mut stack_buf[..cap]).await;
         task.set_running();
-        packet = received?;
-        packet.parts()
-    } else {
-        data = vec![0; len.min(256 * 1024)];
-        task.set_interruptable();
-        let received = socket_file.sk.recv(&mut data).await;
-        task.set_running();
-        let (n, peer) = received?;
-        (peer, &data[..n])
-    };
-    let bytes = payload.len().min(len);
+        let (bytes, remote_endpoint) = received?;
+        if addr != 0 {
+            sockaddr_writer(&task, addr, addrlen, SockAddr::from_endpoint(remote_endpoint))?;
+        }
+        if bytes != 0 {
+            let out = UserSliceRaw::new(buf as *mut u8, bytes)
+                .ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+            crate::utils::fast_copy(out.to_mut(), &stack_buf[..bytes]);
+        }
+        return Ok(bytes as isize);
+    }
+    // Buffer the message until all socket waits and address writes finish.
+    // User-address validation and the copy use the current mapping after the wait.
+    let mut data = vec![0; cap];
+    task.set_interruptable();
+    let received = socket_file.sk.recv(&mut data).await;
+    task.set_running();
+    let (bytes, remote_endpoint) = received?;
     if addr != 0 {
         sockaddr_writer(&task, addr, addrlen, SockAddr::from_endpoint(remote_endpoint))?;
     }
     if bytes != 0 {
         let out = UserSliceRaw::new(buf as *mut u8, bytes)
             .ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
-        out.to_mut().copy_from_slice(&payload[..bytes]);
+        crate::utils::fast_copy(out.to_mut(), &data[..bytes]);
     }
     Ok(bytes as isize)
 }

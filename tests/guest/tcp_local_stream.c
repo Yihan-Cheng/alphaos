@@ -109,7 +109,7 @@ static void early_reader(void) {
     puts("LOCAL wake PASS");
 }
 
-static void blocking(int delayed_accept) {
+static void blocking(int delayed_accept, int use_send) {
     int tx = client(), rx = delayed_accept ? -1 : server();
     pid_t pid = fork();
     CHECK(pid >= 0);
@@ -126,7 +126,8 @@ static void blocking(int delayed_accept) {
     int shorts = 0;
     for (size_t offset = 0; offset < 900000; ) {
         size_t request = 1000 - offset % 1000;
-        ssize_t n = write(tx, src+offset, request);
+        ssize_t n = use_send ? send(tx, src+offset, request, 0)
+                             : write(tx, src+offset, request);
         CHECK(n > 0 && (size_t)n <= request);
         if ((size_t)n < request) ++shorts;
         offset += n;
@@ -135,7 +136,8 @@ static void blocking(int delayed_accept) {
     int status;
     CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status));
     close(tx);
-    printf("LOCAL blocking delayed=%d bytes=900000 short=%d\n", delayed_accept, shorts);
+    printf("LOCAL blocking delayed=%d bytes=900000 short=%d via=%s\n",
+           delayed_accept, shorts, use_send ? "send" : "write");
     CHECK(!shorts);
 }
 
@@ -160,7 +162,8 @@ static void on_signal(int sig) {
     interrupted = sig;
 }
 
-static void interrupt_write(void) {
+static void interrupt_write(int use_send) {
+    interrupted = 0;
     int tx = client(), rx = server();
     struct sigaction action = {.sa_handler=on_signal};
     sigemptyset(&action.sa_mask);
@@ -185,7 +188,8 @@ static void interrupt_write(void) {
         _exit(0);
     }
     close(rx);
-    ssize_t n = write(tx, src+524144, 1000);
+    ssize_t n = use_send ? send(tx, src+524144, 1000, 0)
+                         : write(tx, src+524144, 1000);
     CHECK(n == 144 && interrupted == SIGUSR1);
     close(ack[0]);
     CHECK(write(ack[1], "!", 1) == 1);
@@ -249,11 +253,13 @@ int main(void) {
     pressure();
     fallback();
     early_reader();
-    blocking(0);
-    blocking(1);
+    for (int use_send = 0; use_send <= 1; ++use_send) {
+        blocking(0, use_send);
+        blocking(1, use_send);
+        interrupt_write(use_send);
+    }
     read_shutdown();
     receive_range();
-    interrupt_write();
     parallel();
     pressure();
     close(listener);

@@ -448,11 +448,6 @@ static NEXT_NET_POLL: AtomicU64 = AtomicU64::new(u64::MAX);
 struct NetPollTimer(u64);
 
 impl NetPollTimer {
-    fn idle_poll_pending() -> bool {
-        let next = NEXT_NET_POLL.load(Ordering::Acquire);
-        next != u64::MAX && next <= get_current_time_us().saturating_add(2000) as u64
-    }
-
     fn schedule(deadline: Duration) {
         let micros = deadline.as_micros() as u64;
         if NEXT_NET_POLL.fetch_min(micros, Ordering::AcqRel) > micros {

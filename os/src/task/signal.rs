@@ -122,14 +122,17 @@ impl TaskControlBlock {
         }
     }
     
-    /// signal manager should check the signal queue
-    /// before a task return form kernel to user
-    /// and make correspond handle action
-    /// if return true, need to restart the system call if it returns SIGINTR
-    pub fn check_and_handle(self: &Arc<Self>, mut is_intr: bool, old_a0: usize) {
-        if !self.signal_work.load(Ordering::Acquire) {
-            return;
+    // Most returns to userspace have no signal work. Keep the acquire
+    // paired with the enqueuer, outside the signal delivery stack frame.
+    #[inline(always)]
+    pub fn check_and_handle(self: &Arc<Self>, is_intr: bool, old_a0: usize) {
+        if self.signal_work.load(Ordering::Acquire) {
+            self.deliver_pending(is_intr, old_a0);
         }
+    }
+
+    #[inline(never)]
+    fn deliver_pending(self: &Arc<Self>, mut is_intr: bool, old_a0: usize) {
         loop {
             let mut sig_manager = self.sig_manager.lock();
             if let Some(sig) = sig_manager.dequeue_one() {
@@ -290,10 +293,7 @@ impl Future for IntrBySignalFuture {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let has_signal = {
-            let manager = self.task.sig_manager.lock();
-            manager.check_pending_flag(!self.mask & !manager.ignored_sets())
-        };
+        let has_signal = self.task.sig_manager.lock().check_pending_flag(!self.mask);
         if has_signal {
             log::debug!("[IntrBySignalFuture] received interrupt signal");
             Poll::Ready(())

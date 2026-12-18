@@ -95,7 +95,7 @@ pub fn set_next_trigger() {
     update_coarse_ticks(now);
     let freq = Timer::get_timer_freq();
     let max_delta = freq / TICKS_PER_SEC;
-    let min_delta = (freq / 12_500).max(1);
+    let min_delta = (freq / 40_000).max(1);
     let delta = if let Some(next_expire) = timer::TIMER_MANAGER.next_expire() {
         // Derive the absolute counter value from the deadline, rounding up.
         // A second clock read here would introduce unnecessary early IRQs.

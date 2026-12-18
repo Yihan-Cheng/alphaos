@@ -132,7 +132,7 @@ pub async fn run_tasks(task: Arc<TaskControlBlock>) {
         let cx = task.get_trap_cx();
         let old_a0 = cx.ret_nth(0);
         // back from user space
-        is_interrupted = user_trap_handler().await;
+        is_interrupted = user_trap_handler(&task).await;
 
         // check current task status after return
         // task status maybe already change

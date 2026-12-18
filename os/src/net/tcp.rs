@@ -123,20 +123,6 @@ impl TcpSocket {
         self.loopback_ref().is_some()
     }
 
-    pub(crate) fn poll_loopback_available(
-        &self, cx: &mut core::task::Context<'_>,
-    ) -> core::task::Poll<SockResult<usize>> {
-        use core::task::Poll;
-        if self.get_shutdown() & RCV_SHUTDOWN != 0 {
-            return Poll::Ready(Ok(0));
-        }
-        match self.loopback_ref().unwrap().available(cx.waker())? {
-            Some(n) => Poll::Ready(Ok(n)),
-            None if self.nonblock() => Poll::Ready(Err(SysError::EAGAIN)),
-            None => Poll::Pending,
-        }
-    }
-
     #[inline]
     pub fn poll_loopback_read(
         &self,
@@ -167,7 +153,7 @@ impl TcpSocket {
     ) -> core::task::Poll<Result<usize, SysError>> {
         let shutdown = self.get_shutdown();
         if shutdown & SEND_SHUTDOWN != 0 {
-            return core::task::Poll::Ready(Err(SysError::EPIPE));
+            return core::task::Poll::Ready(Ok(0));
         }
         if self.state() != SocketState::Connected && shutdown == 0 {
             return core::task::Poll::Ready(Err(SysError::ENOTCONN));
@@ -307,27 +293,12 @@ impl TcpSocket {
         // Fast-path IPv4 loopback connect when a local listener is already bound
         // and no raw TCP observer needs wire-level packets.
         if addr.addr == LOCAL_IPV4 && !super::raw::observes_tcp() {
-            // A local connect bypasses the SYN round trip. Let any runnable
-            // peer finish servicing earlier connections before we enqueue
-            // against a listener it may be in the process of replacing.
-            if crate::executor::has_runnable_task() && !current_task().unwrap().is_fifo() {
-                yield_now().await;
-            }
-            // A runnable local server may transiently have no listening
-            // socket while rebinding. Keep the grace period before the first
-            // handshake only. Never retry a refused connection.
-            if !self.nonblock() && LISTEN_TABLE.can_listen(addr.port)
+            // Local connect skips the protocol handshake. Give a runnable
+            // peer a chance to drain an earlier session before queueing.
+            if !self.nonblock() && crate::executor::has_runnable_task()
                 && !current_task().unwrap().is_fifo()
             {
-                let start = crate::timer::get_current_time_us();
-                while crate::executor::has_runnable_task()
-                    && crate::timer::get_current_time_us().wrapping_sub(start) < 1_000
-                {
-                    yield_now().await;
-                    if !LISTEN_TABLE.can_listen(addr.port) {
-                        break;
-                    }
-                }
+                yield_now().await;
             }
             let mut connected = false;
             let fast = self.update_state(SocketState::Closed, SocketState::Connected, || {
@@ -494,7 +465,7 @@ impl TcpSocket {
                         let task = current_task().unwrap();
                         let has_signal_flag = task.with_sig_manager(|sig_manager| {
                             let block_sig = sig_manager.blocked_sigs;
-                            sig_manager.check_pending_flag(!block_sig & !sig_manager.ignored_sets())
+                            sig_manager.check_pending_flag(!block_sig)
                         });
                         if has_signal_flag {
                             return Err(SysError::EINTR);
@@ -531,6 +502,88 @@ impl TcpSocket {
         }
     }
     
+    #[inline]
+    pub fn try_loopback_send(&self, data: &[u8]) -> Option<SockResult<usize>> {
+        let lb = self.loopback_ref()?;
+        let shutdown = self.get_shutdown();
+        if shutdown & SEND_SHUTDOWN != 0 {
+            return Some(Err(SysError::EPIPE));
+        }
+        let state = self.state();
+        if state == SocketState::Connecting {
+            return Some(Err(SysError::EAGAIN));
+        }
+        if state != SocketState::Connected && shutdown == 0 {
+            return Some(Err(SysError::ENOTCONN));
+        }
+        Some(lb.try_send(data, None))
+    }
+
+    #[inline]
+    pub fn try_loopback_recv(&self, data: &mut [u8]) -> Option<SockResult<(usize, IpEndpoint)>> {
+        let lb = self.loopback_ref()?;
+        let peer_addr = match self.peer_addr() {
+            Ok(a) => a,
+            Err(e) => return Some(Err(e)),
+        };
+        Some(lb.try_recv(data, None).map(|n| (n, peer_addr)))
+    }
+
+    /// Wait until a loopback TCP socket has data (`Ok((avail > 0, peer))`) or EOF (`Ok((0, peer))`),
+    /// without requiring any intermediate kernel buffer.
+    pub async fn wait_loopback_readable(&self) -> Option<SockResult<(usize, IpEndpoint)>> {
+        let lb = self.loopback_ref()?;
+        let shutdown = self.get_shutdown();
+        if shutdown & RCV_SHUTDOWN != 0 {
+            return Some(self.peer_addr().map(|peer| (0, peer)));
+        }
+        let state = self.state();
+        if state == SocketState::Connecting {
+            return Some(Err(SysError::EAGAIN));
+        }
+        if state != SocketState::Connected && shutdown == 0 {
+            return Some(Err(SysError::ENOTCONN));
+        }
+        let peer_addr = match self.peer_addr() {
+            Ok(a) => a,
+            Err(e) => return Some(Err(e)),
+        };
+        match lb.check_readable(None) {
+            Ok(avail) => return Some(Ok((avail, peer_addr))),
+            Err(SysError::EAGAIN) if self.nonblock() => return Some(Err(SysError::EAGAIN)),
+            Err(SysError::EAGAIN) => {}
+            Err(e) => return Some(Err(e)),
+        }
+        let wait = async {
+            let waker = get_waker().await;
+            loop {
+                match lb.check_readable(Some(&waker)) {
+                    Ok(avail) => return Ok((avail, peer_addr)),
+                    Err(SysError::EAGAIN) => {
+                        suspend_now().await;
+                        let task = current_task().unwrap();
+                        let has_signal_flag = task.with_sig_manager(|sig_manager| {
+                            let block_sig = sig_manager.blocked_sigs;
+                            sig_manager.check_pending_flag(!block_sig)
+                        });
+                        if has_signal_flag {
+                            return Err(SysError::EINTR);
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        };
+        if let Some(timeout) = self.get_timeout().filter(|_| !self.nonblock()) {
+            Some(match Select2Futures::new(wait, ksleep(timeout.into())).await {
+                SelectOutput::Output1(result) => result,
+                SelectOutput::Output2(()) => Err(SysError::EAGAIN),
+            })
+        } else {
+            Some(wait.await)
+        }
+    }
+
     pub async fn recv(&self, data: &mut [u8]) -> SockResult<(usize, IpEndpoint)> {
         let shutdown = self.get_shutdown();
         if shutdown & RCV_SHUTDOWN != 0 {
@@ -562,7 +615,7 @@ impl TcpSocket {
                             let task = current_task().unwrap();
                             let has_signal_flag = task.with_sig_manager(|sig_manager| {
                                 let block_sig = sig_manager.blocked_sigs;
-                                sig_manager.check_pending_flag(!block_sig & !sig_manager.ignored_sets())
+                                sig_manager.check_pending_flag(!block_sig)
                             });
                             if has_signal_flag {
                                 return Err(SysError::EINTR);
@@ -741,7 +794,7 @@ impl TcpSocket {
                             let task = current_task().unwrap();
                             let has_signal_flag = task.with_sig_manager(|sig_manager| {
                                 let block_sig = sig_manager.blocked_sigs;
-                                sig_manager.check_pending_flag(!block_sig & !sig_manager.ignored_sets())
+                                sig_manager.check_pending_flag(!block_sig)
                             });
                             if has_signal_flag {
                                 log::debug!("[block_on] has signal flag, return EINTR");
@@ -775,7 +828,7 @@ impl TcpSocket {
                         let task = current_task().unwrap();
                         let has_signal_flag = task.with_sig_manager(|sig_manager| {
                             let block_sig = sig_manager.blocked_sigs;
-                            sig_manager.check_pending_flag(!block_sig & !sig_manager.ignored_sets())
+                            sig_manager.check_pending_flag(!block_sig)
                         });
                         if has_signal_flag {
                             log::debug!("[block_on] has signal flag, return EINTR");
@@ -820,7 +873,7 @@ impl TcpSocket {
     async fn poll_stream(&self) -> PollState {
         let waker = get_waker().await;
         if let Some(lb) = self.loopback_ref() {
-            return lb.poll_state(&waker, self.get_shutdown());
+            return lb.poll_state(&waker);
         }
         let handle = unsafe {
             self.handle.get().read().unwrap()

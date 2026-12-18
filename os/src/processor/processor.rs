@@ -166,6 +166,7 @@ pub fn current_trap_cx(processor: &Processor) -> &mut TrapContext {
 /// Switch to the given task ,change page_table temporarily
 #[inline]
 pub fn switch_to_current_task(processor: &mut Processor, task: &mut Arc<TaskControlBlock>, _env: &mut EnvContext) {
+    #[cfg(feature = "smp")]
     unsafe { Instruction::disable_interrupt(); }
     processor.set_current(Arc::clone(task));
     #[cfg(feature = "smp")]
@@ -173,6 +174,7 @@ pub fn switch_to_current_task(processor: &mut Processor, task: &mut Arc<TaskCont
     task.time_recorder().record_switch_in();
     unsafe {
         task.switch_page_table();
+        #[cfg(feature = "smp")]
         Instruction::enable_interrupt();
     }
 }
@@ -180,6 +182,7 @@ pub fn switch_to_current_task(processor: &mut Processor, task: &mut Arc<TaskCont
 /// Switch out current task,change page_table back to kernel_space
 #[inline]
 pub fn switch_out_current_task(processor: &mut Processor, _env: &mut EnvContext) {
+    #[cfg(feature = "smp")]
     unsafe { Instruction::disable_interrupt(); }
     // On single-core, every user page table maps the full kernel high-half.
     // Defer switching page tables until the next user task activates (or
@@ -193,6 +196,7 @@ pub fn switch_out_current_task(processor: &mut Processor, _env: &mut EnvContext)
     // float_pointer saved, marked restore is needed
     current.get_trap_cx().fx_yield_task();
     processor.current = None;
+    #[cfg(feature = "smp")]
     unsafe { Instruction::enable_interrupt(); }
 }
 /// Switch to the kernel task,change sum bit temporarily
@@ -221,12 +225,28 @@ pub fn set_processor(id:usize) {
 }
 
 /// get current processor
+#[inline(always)]
 pub fn current_processor() -> &'static mut Processor {
-    get_processor(Instruction::get_tp())
+    #[cfg(not(feature = "smp"))]
+    {
+        unsafe { &mut PROCESSORS[0] }
+    }
+    #[cfg(feature = "smp")]
+    {
+        get_processor(Instruction::get_tp())
+    }
 } 
 
+#[inline(always)]
 pub fn current_processor_id() -> usize {
-    Instruction::get_tp()
+    #[cfg(not(feature = "smp"))]
+    {
+        0
+    }
+    #[cfg(feature = "smp")]
+    {
+        Instruction::get_tp()
+    }
 }
 
 pub fn init(id: usize){

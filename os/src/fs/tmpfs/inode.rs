@@ -195,9 +195,7 @@ impl TmpInode {
             };
             staged.push((pos, page));
         }
-        for (offset, page) in staged {
-            pages.insert(offset, page);
-        }
+        pages.extend(staged);
         Ok(())
     }
 
@@ -340,7 +338,7 @@ impl TmpInode {
                 if within_page + write_len < PAGE_SIZE {
                     crate::utils::fast_zero(&mut page_slice[within_page + write_len..]);
                 }
-                pages.get_or_insert_with(page_offset, || new_page)
+                pages.entry(page_offset).or_insert(new_page)
             };
             written += page.write_at(within_page, &buf[written..]);
             page.set_dirty();

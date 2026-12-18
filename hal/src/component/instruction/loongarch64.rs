@@ -22,6 +22,17 @@ impl InstructionHal for Instruction {
         );
     }
 
+    unsafe fn tlb_flush_asid(asid: usize) {
+        core::arch::asm!(
+            r"
+            dbar 0
+            invtlb 0x4, {asid}, $r0
+            ",
+            asid = in(reg) asid,
+            options(nostack)
+        );
+    }
+
     unsafe fn tlb_flush_all() {
         core::arch::asm!(
             r"

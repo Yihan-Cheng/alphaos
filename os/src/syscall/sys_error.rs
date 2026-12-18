@@ -112,8 +112,6 @@ pub enum SysError {
     EADDRNOTAVAIL = 99,
     /// Connection reset
     ECONNRESET = 104,
-    /// No space for a complete datagram in the local receive queue.
-    ENOBUFS = 105,
     /// Transport endpoint is already connected
     EISCONN = 106,
     /// The socket is not connected

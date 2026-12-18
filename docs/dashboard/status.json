@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "project": "AlphaOS",
-  "updatedAt": "2026-12-18T16:38:24+08:00",
+  "updatedAt": "2026-12-18T19:55:48+08:00",
   "timezone": "Asia/Shanghai",
   "targetDate": "2026-11-20",
   "targetDateStatus": "HISTORICAL_PLAN_NOT_CURRENT_COMMITMENT",
@@ -14,7 +14,7 @@
     "name": "官方测例高分冲刺",
     "status": "IN_PROGRESS",
     "taskId": "S6-03",
-    "currentTask": "新 B 线对 GitHub main 1545830 本地六组两轮，三项 231.7470 → 239.5194，IOzone −0.2861。LA64 抢占压力 8 次通过，未送测。",
+    "currentTask": "B 线以 Wave16c 12365e8 为基线。本地六组两轮 896.3446→897.8153，iperf 45/48→48/48。管道拼行、零传输、旧描述符与信号仍有缺口，未送测。",
     "observedAt": "2026-12-18",
     "source": "docs/01-progress-and-plan.md"
   },
@@ -2818,7 +2818,7 @@
   "nextActions": [
     {
       "id": "s6-b-udp-io-sched",
-      "action": "核对新 B 线双架构四列的实际接收量、随机写及最慢进程进度，待平台报告确认",
+      "action": "核对平台拉取 SHA 和控制连接，继续检查文件内容、管道输出与最慢进程进度",
       "reason": "单进程峰值和父进程吞吐差距大，网络控制连接失败会影响计分",
       "requiresDecision": false,
       "source": "docs/01-progress-and-plan.md"
@@ -2971,7 +2971,7 @@
       "pointer": "",
       "observedAt": "2026-11-06",
       "scope": "当前隔离原型与门槛状态",
-      "sha256": "ccb43b75f1ee2d4c1d2f3a48dc028e639848c2fd8cd1593eafe638d504e99f25",
+      "sha256": "8862099aa9821ad4e13ecf42ffc0e5ed800208e8c6e3aa0da260a5aca7910a7b",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -2980,7 +2980,7 @@
       "pointer": "/dashboard_context",
       "observedAt": "2026-11-06",
       "scope": "人工对照01与实际执行记录维护的当前事实",
-      "sha256": "ccb43b75f1ee2d4c1d2f3a48dc028e639848c2fd8cd1593eafe638d504e99f25",
+      "sha256": "8862099aa9821ad4e13ecf42ffc0e5ed800208e8c6e3aa0da260a5aca7910a7b",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3016,7 +3016,7 @@
       "pointer": "/kernel_executor",
       "observedAt": "2026-11-04",
       "scope": "executor",
-      "sha256": "ccb43b75f1ee2d4c1d2f3a48dc028e639848c2fd8cd1593eafe638d504e99f25",
+      "sha256": "8862099aa9821ad4e13ecf42ffc0e5ed800208e8c6e3aa0da260a5aca7910a7b",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3034,7 +3034,7 @@
       "pointer": "/gates/riscv64/G-B2",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "ccb43b75f1ee2d4c1d2f3a48dc028e639848c2fd8cd1593eafe638d504e99f25",
+      "sha256": "8862099aa9821ad4e13ecf42ffc0e5ed800208e8c6e3aa0da260a5aca7910a7b",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3043,7 +3043,7 @@
       "pointer": "/gates/loongarch64/G-B2",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "ccb43b75f1ee2d4c1d2f3a48dc028e639848c2fd8cd1593eafe638d504e99f25",
+      "sha256": "8862099aa9821ad4e13ecf42ffc0e5ed800208e8c6e3aa0da260a5aca7910a7b",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3052,7 +3052,7 @@
       "pointer": "/gates/riscv64/G-B3",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "ccb43b75f1ee2d4c1d2f3a48dc028e639848c2fd8cd1593eafe638d504e99f25",
+      "sha256": "8862099aa9821ad4e13ecf42ffc0e5ed800208e8c6e3aa0da260a5aca7910a7b",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3061,7 +3061,7 @@
       "pointer": "/gates/loongarch64/G-B3",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "ccb43b75f1ee2d4c1d2f3a48dc028e639848c2fd8cd1593eafe638d504e99f25",
+      "sha256": "8862099aa9821ad4e13ecf42ffc0e5ed800208e8c6e3aa0da260a5aca7910a7b",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3070,7 +3070,7 @@
       "pointer": "/production_bug",
       "observedAt": "2026-10-27",
       "scope": "shared_bug",
-      "sha256": "ccb43b75f1ee2d4c1d2f3a48dc028e639848c2fd8cd1593eafe638d504e99f25",
+      "sha256": "8862099aa9821ad4e13ecf42ffc0e5ed800208e8c6e3aa0da260a5aca7910a7b",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3088,7 +3088,7 @@
       "pointer": "/kernel_runtime",
       "observedAt": "2026-11-06",
       "scope": "core_integration",
-      "sha256": "ccb43b75f1ee2d4c1d2f3a48dc028e639848c2fd8cd1593eafe638d504e99f25",
+      "sha256": "8862099aa9821ad4e13ecf42ffc0e5ed800208e8c6e3aa0da260a5aca7910a7b",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3097,7 +3097,7 @@
       "pointer": "/controlled_b_e2e/riscv64",
       "observedAt": "2026-11-06",
       "scope": "受控B完整整合端到端验收",
-      "sha256": "ccb43b75f1ee2d4c1d2f3a48dc028e639848c2fd8cd1593eafe638d504e99f25",
+      "sha256": "8862099aa9821ad4e13ecf42ffc0e5ed800208e8c6e3aa0da260a5aca7910a7b",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3106,7 +3106,7 @@
       "pointer": "/controlled_b_e2e/loongarch64",
       "observedAt": "2026-11-06",
       "scope": "受控B完整整合端到端验收",
-      "sha256": "ccb43b75f1ee2d4c1d2f3a48dc028e639848c2fd8cd1593eafe638d504e99f25",
+      "sha256": "8862099aa9821ad4e13ecf42ffc0e5ed800208e8c6e3aa0da260a5aca7910a7b",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3115,7 +3115,7 @@
       "pointer": "/device_request_pool",
       "observedAt": "2026-11-06",
       "scope": "pool",
-      "sha256": "ccb43b75f1ee2d4c1d2f3a48dc028e639848c2fd8cd1593eafe638d504e99f25",
+      "sha256": "8862099aa9821ad4e13ecf42ffc0e5ed800208e8c6e3aa0da260a5aca7910a7b",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3133,7 +3133,7 @@
       "pointer": "/gates/riscv64/G-B1",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "ccb43b75f1ee2d4c1d2f3a48dc028e639848c2fd8cd1593eafe638d504e99f25",
+      "sha256": "8862099aa9821ad4e13ecf42ffc0e5ed800208e8c6e3aa0da260a5aca7910a7b",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },
@@ -3142,7 +3142,7 @@
       "pointer": "/gates/loongarch64/G-B1",
       "observedAt": "2026-11-06",
       "scope": "受控B门槛，必须实际内核运行",
-      "sha256": "ccb43b75f1ee2d4c1d2f3a48dc028e639848c2fd8cd1593eafe638d504e99f25",
+      "sha256": "8862099aa9821ad4e13ecf42ffc0e5ed800208e8c6e3aa0da260a5aca7910a7b",
       "availableLocally": true,
       "availability": "REPOSITORY_FILE"
     },

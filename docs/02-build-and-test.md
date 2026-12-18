@@ -2,6 +2,23 @@
 
 需要按阶段执行验收而非查完整手册时，直接进入 [阶段时间线与复现记录](stage-records/README.md)。
 
+## Wave16c 对照
+
+环境同下节。进入本机执行区后使用对应版本的原始记录，详细指纹与分盘前置见目录内 README.md。
+
+```bash
+cd /home/gbg61/alphaos-b-udp-io-sched
+sha256sum -c --quiet tests/results/b19/ws19.sources
+make test
+cd tests/results/b19
+python3 paired.py u1 u2 v1 v2
+python3 quality-status.py u1 v1 v2 u2
+python3 ../b-main18/columns.py u v 12
+python3 libcompare.py fw1 fw2 fx1 fx2
+```
+
+预期退出 0，每次六组 508 项，libcbench 108 项。u 和 fw 是 Wave16c，v 和 fx 是候选。单看退出码无法判定得分或时长，需核对控制连接、五路接收和 TCP_STREAM 实际秒数。
+
 ## 新 B 线双架构对照
 
 WSL Bash 进入 `/home/gbg61/alphaos-b-udp-io-sched`。内核在 Docker Desktop 的 `zhouzhouyi/os-contest:20260510` 内构建。主机安装 Python 3，公开判分器取 `d1bb3a3c4b27274e196a2648518525c1a304e339`。两台虚拟机各为单核、1 GiB，QEMU 10.0.2。公开盘只读挂载，所有回放用快照。固定指令计时与真实时钟分别比较，固定计时标记不得换算成平台分。

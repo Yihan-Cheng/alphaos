@@ -69,9 +69,6 @@ impl ListenEntry {
 
 impl Drop for ListenEntry {
     fn drop(&mut self) {
-        for (server, _) in &self.loopback_queue {
-            server.abort_pending();
-        }
         for &handle in &self.syn_queue {
             SOCKET_SET.remove(handle);
         }

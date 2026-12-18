@@ -20,8 +20,6 @@ pub struct TimeRecorder {
     kernel_start: usize,
     /// user time start
     user_start: usize,
-    // Last involuntary user-mode switch (instruction address, timer ticks).
-    last_preemption: Option<(usize, usize)>,
     /// for a parent task need to record the child task's time
     /// child user time Duration
     child_user_time: Duration,
@@ -37,26 +35,10 @@ impl TimeRecorder {
             kernel_time: 0,
             kernel_start: 0,
             user_start: 0,
-            last_preemption: None,
             child_user_time: Duration::ZERO,
             child_kernel_time: Duration::ZERO,
         }
     }
-    /// A short deadline can expire while restoring the next task. If the
-    /// same instruction is interrupted twice within a normal quantum, allow
-    /// one retry. Consume the guard so even a one-instruction loop must yield.
-    pub fn preempt_on_timer(&mut self, pc: usize) -> bool {
-        // set_next_trigger just refreshed the counter for this interrupt.
-        let now = super::get_coarse_time_ticks();
-        if let Some((prev_pc, prev_ticks)) = self.last_preemption.take() {
-            if prev_pc == pc && now.wrapping_sub(prev_ticks) < Timer::get_timer_freq() / super::TICKS_PER_SEC {
-                return false;
-            }
-        }
-        self.last_preemption = Some((pc, now));
-        true
-    }
-
     /// return a pair for user and kernel time
     pub fn time_pair(&self) -> (Duration, Duration) {
         (self.user_time(), self.kernel_time())

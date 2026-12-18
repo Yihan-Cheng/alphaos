@@ -164,7 +164,7 @@ impl ShmObj {
             return Some(page);
         }
         let mut pages = self.cache.get_pages().wlock();
-        let page = pages.get_or_insert_with(offset, || {
+        let page = pages.entry(offset).or_insert_with(|| {
             let page = Page::new(offset);
             page.frame().range_ppn.get_slice_mut::<usize>().fill(0);
             page

@@ -42,27 +42,32 @@ use alloc::{format, task};
 use log::{info, warn};
 use core::sync::atomic::Ordering;
 
-hal::define_user_trap_handler!(user_trap_handler);
+hal::define_user_trap_handler!(handle_current_user_trap);
+
+// The HAL entry has no task argument. Own a reference across suspension
+// instead of borrowing the processor's replaceable current-task slot.
+async fn handle_current_user_trap() {
+    let task = current_task().unwrap().clone();
+    user_trap_handler(&task).await;
+}
 
 /// handle an interrupt, exception, or system call from user space
 /// return true if it is syscall and has been interrupted
-pub async fn user_trap_handler() -> bool {
+pub async fn user_trap_handler(task: &alloc::sync::Arc<TaskControlBlock>) -> bool {
     set_kernel_trap_entry();
     let trap_type = TrapType::get();
     unsafe { Instruction::enable_interrupt() };
     match trap_type {
         TrapType::Breakpoint => {
-            let task = current_task().unwrap();
             log::warn!(
                 "[user_trap_handler] task {} break point",
                 task.tid()
             );
-            let task = current_task().unwrap().clone();
             // task.set_stopped();
             task.recv_sigs(SigInfo { si_signo: SIGTRAP, si_code: SigInfo::KERNEL, si_pid: None });
         }
         TrapType::Syscall => {
-            let cx = current_task().unwrap().get_trap_cx();
+            let cx = task.get_trap_cx();
             let syscall_id = cx.syscall_id();
             *cx.sepc() += 4;
             let Some(id) = crate::syscall::SyscallId::from_repr(syscall_id) else {
@@ -74,7 +79,7 @@ pub async fn user_trap_handler() -> bool {
             // user pointers. Do not build a dispatch future just to seek.
             if id == crate::syscall::SyscallId::SYSCALL_LSEEK {
                 let result = crate::syscall::sys_lseek(
-                    cx.syscall_arg_nth(0), cx.syscall_arg_nth(1) as isize, cx.syscall_arg_nth(2),
+                    task, cx.syscall_arg_nth(0), cx.syscall_arg_nth(1) as isize, cx.syscall_arg_nth(2),
                 );
                 cx.set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
                 return false;
@@ -93,15 +98,15 @@ pub async fn user_trap_handler() -> bool {
                     let buf = cx.syscall_arg_nth(1);
                     let len = cx.syscall_arg_nth(2);
                     let ret = if id == SYSCALL_READ {
-                        sys_read(fd, buf, len).await
+                        sys_read(task, fd, buf, len).await
                     } else {
-                        sys_write(fd, buf, len).await
+                        sys_write(task, fd, buf, len).await
                     };
                     ret.unwrap_or_else(|err| -err.code())
                 }
                 _ => syscall(id, core::array::from_fn(|i| cx.syscall_arg_nth(i))).await,
             };
-            current_task().unwrap().get_trap_cx().set_ret_nth(0, result as usize);
+            task.get_trap_cx().set_ret_nth(0, result as usize);
 
             // Sleep and SysV send/receive return EINTR even with SA_RESTART.
             if result == -(SysError::EINTR as isize)
@@ -129,7 +134,6 @@ pub async fn user_trap_handler() -> bool {
                 _ => unreachable!(),
             };
 
-            let task = current_task().unwrap();
             let res = task.with_mut_vm_space(|vm_space| vm_space.handle_page_fault(VirtAddr::from(stval), access_type));
             match res {
                 Ok(()) => {}
@@ -146,7 +150,6 @@ pub async fn user_trap_handler() -> bool {
         TrapType::IllegalInstruction(_) => {
             println!("[trap_handler] IllegalInstruction in application, kernel killed it.");
             // illegal instruction exit code
-            let task = current_task().unwrap();
             task.recv_sigs(SigInfo { si_signo: SIGILL, si_code: SigInfo::KERNEL, si_pid: None });
         }
         TrapType::Timer => {
@@ -159,13 +162,8 @@ pub async fn user_trap_handler() -> bool {
             // The latter is checked at the common userspace return point.
             // Only yield on timer tick when another runnable task is actually waiting.
             // Avoids redundant context switch + TLB flush during single-task CPU workloads.
-            let task = current_task().unwrap();
-            if !task.is_fifo() && crate::executor::has_runnable_task() {
-                let pc = *task.get_trap_cx().sepc();
-                let preempt = task.time_recorder().preempt_on_timer(pc);
-                if preempt {
-                    yield_now().await;
-                }
+            if !current_task().unwrap().is_fifo() && crate::executor::has_runnable_task() {
+                yield_now().await;
             }
         }
         TrapType::ExternalInterrupt => {

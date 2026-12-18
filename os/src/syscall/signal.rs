@@ -184,7 +184,7 @@ pub fn sys_rt_sigaction(
             });
         let mut old_sa = k_sig_hand.sa;
         if !k_sig_hand.is_user {
-            if k_sig_hand.explicit_ignore {
+            if old_sa.sa_handler == ign_sig_handler as *const () as usize {
                 old_sa.sa_handler = SIG_IGN;
             } else {
                 old_sa.sa_handler = SIG_DFL;
@@ -238,7 +238,6 @@ pub fn sys_rt_sigaction(
                 KSigAction {
                     sa: sig_action,
                     is_user: false,
-                    explicit_ignore: true,
                 }
             }
             SIG_ERR => {
@@ -247,7 +246,6 @@ pub fn sys_rt_sigaction(
             _ => KSigAction {
                 sa: sig_action,
                 is_user: true,
-                explicit_ignore: false,
             },
         };
         task.set_sigaction(signo as usize, new_sigaction);
