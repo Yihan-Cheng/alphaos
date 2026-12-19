@@ -43,11 +43,13 @@ impl InstructionHal for Instruction {
         );
     }
 
+    #[inline]
     unsafe fn enable_interrupt() {
         core::arch::asm!("csrxchg {v}, {mask}, 0", v = inout(reg) 4usize => _,
             mask = in(reg) 4usize, options(nostack));
     }
 
+    #[inline]
     unsafe fn disable_interrupt() {
         core::arch::asm!("csrxchg {v}, {mask}, 0", v = inout(reg) 0usize => _,
             mask = in(reg) 4usize, options(nostack));
@@ -58,6 +60,7 @@ impl InstructionHal for Instruction {
         register::ecfg::set_lie(lie | LineBasedInterrupt::TIMER);
     }
     
+    #[inline]
     unsafe fn is_interrupt_enabled() -> bool {
         register::crmd::read().ie()
     }

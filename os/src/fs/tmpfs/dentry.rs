@@ -53,6 +53,16 @@ impl Dentry for TmpDentry {
         dentry
     }
 
+    fn open_with_flags(self: Arc<Self>, flags: OpenFlags) -> Option<Arc<dyn File>> {
+        if flags.contains(OpenFlags::O_TMPFILE) {
+            let file = self.open(flags)?;
+            file.set_flags(flags);
+            return Some(file);
+        }
+        assert!(self.state() == DentryState::USED);
+        Some(Arc::new(TmpFile::with_flags(self, flags)))
+    }
+
     /// tmpfs should support O_TMPFILE open flags
     /// Create an unnamed temporary regular file.  The pathname
     /// argument specifies a directory; an unnamed inode will be
@@ -71,8 +81,10 @@ impl Dentry for TmpDentry {
             return Some(Arc::new(TmpFile::new(new_dentry)));
         }
 
-        Some(Arc::new(TmpFile::new(self.clone())))
+        Some(Arc::new(TmpFile::new(self)))
     }
+
+    fn children_resident(&self) -> bool { true }
 
     fn populate_child(self: Arc<Self>, _name: &str) -> Result<(), SysError> {
         // All tmpfs children are already in memory. new_neg_dentry checks
@@ -101,7 +113,7 @@ impl Dentry for TmpDentry {
             return Err(SysError::ENOTDIR)
         }
         let neg_dentry = Arc::new(Self {
-            inner: DentryInner::new(name, Some(self.clone()))
+            inner: DentryInner::new(name, Some(self))
         });
         neg_dentry.set_state(DentryState::NEGATIVE);
         Ok(neg_dentry)

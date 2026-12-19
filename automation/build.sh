@@ -22,6 +22,9 @@ export CARGO_TARGET_DIR="$PROJECT_ROOT/target/baseline"
 export IP="${IP:-10.250.225.200}" GATEWAY="${GATEWAY:-10.250.0.1}"
 features=net
 if [[ "${ALPHAOS_SMP:-0}" == 1 ]]; then features=net,smp; fi
+# Keep diagnostics selectable. Default release kernels retain warnings/errors
+# and guest stdout, removing per-operation debug logging at compile time.
+if [[ -z "${LOG:-}" ]]; then features="$features,contest-log"; fi
 ALPHAOS_NATIVE_CC="$(python3 -c 'import json,sys; print(json.load(open(".cache/native/toolchains.json"))[sys.argv[1]]["compiler"])' "$arch")"
 export ALPHAOS_NATIVE_CC
 cargo build --locked --offline --release --target "$target" -p lwext4_rust
@@ -38,4 +41,4 @@ cargo build --locked --offline --release --target "$target" -p alphaos-kernel --
 elf="$CARGO_TARGET_DIR/$target/release/alphaos-kernel"
 cp "$elf" "$output.tmp"
 mv "$output.tmp" "$output"
-python3 automation/record_build.py "$arch"
+ALPHAOS_BUILD_FEATURES="$features" python3 automation/record_build.py "$arch"

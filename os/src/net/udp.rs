@@ -207,16 +207,17 @@ impl UdpSocket {
     }
 
     #[inline]
-    pub fn has_loopback_datagram(&self) -> bool {
-        self.local_endpoint.read().is_some() && self.loopback.has_datagram()
+    pub fn loopback_datagram_len(&self) -> Option<usize> {
+        self.local_endpoint.read().as_ref()?;
+        self.loopback.front_len()
     }
 
     #[inline]
-    pub fn try_loopback_recv(&self, data: &mut [u8]) -> Option<(usize, IpEndpoint)> {
+    pub fn try_loopback_recv(&self, data: &mut [u8], cap: usize) -> Option<(usize, IpEndpoint)> {
         if self.local_endpoint.read().is_none() {
             return None;
         }
-        self.loopback.try_receive(data)
+        self.loopback.try_direct(data, cap)
     }
 
     pub async fn recv(&self, data: &mut [u8]) -> SockResult<(usize, IpEndpoint)> {

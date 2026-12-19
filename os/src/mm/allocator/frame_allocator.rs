@@ -210,7 +210,7 @@ pub fn frames_alloc(size: usize) -> Option<FrameTracker> {
 /// allocate frames and clean
 pub fn frames_alloc_clean(size: usize) -> Option<FrameTracker> {
     frames_alloc(size).map(|f| {
-        f.range_ppn.get_slice_mut::<u8>().fill(0);
+        crate::utils::fast_zero(f.range_ppn.get_slice_mut());
         f
     })
 }

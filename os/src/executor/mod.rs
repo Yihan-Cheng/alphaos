@@ -131,10 +131,12 @@ pub fn has_runnable_task() -> bool {
     !ready.realtime.is_empty() || ready.wakeup.is_some() || !ready.normal.is_empty()
 }
 
+#[inline]
 pub fn time_slice_elapsed(task: &TaskControlBlock) -> bool {
     local_queue().deferred_tick.load(Ordering::Relaxed) && !task.is_fifo() && has_runnable_task()
 }
 
+#[inline]
 pub fn higher_priority_ready(task: &TaskControlBlock) -> bool {
     let highest = local_queue().highest_rt.load(Ordering::Acquire);
     highest > 0 && highest > task.rt_priority()

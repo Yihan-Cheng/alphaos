@@ -63,7 +63,7 @@ impl PipeInode {
         let pipe_meta = SpinLock::new(PipeMeta {
             is_write_closed: false,
             is_read_closed: false,
-            ring_buffer: RingBuffer::new(len),
+            ring_buffer: RingBuffer::stream(len, 4096),
             read_waker: PipeWaiters::default(),
             write_waker: PipeWaiters::default(),
         });
@@ -199,20 +199,10 @@ impl PollIo for PipeFile {
             return Poll::Pending;
         }
         let n = meta.ring_buffer.read(buf);
-        let first = meta.write_waker.first.take();
-        let more = if meta.write_waker.more.is_empty() {
-            None
-        } else {
-            Some(core::mem::take(&mut meta.write_waker.more))
-        };
-        drop(meta);
-        if let Some(w) = first {
-            w.wake();
-        }
-        if let Some(more) = more {
-            for w in more {
-                w.wake();
-            }
+        if meta.write_waker.first.is_some() {
+            let wake = core::mem::take(&mut meta.write_waker);
+            drop(meta);
+            wake.wake();
         }
         Poll::Ready(Ok(n))
     }
@@ -228,25 +218,15 @@ impl PollIo for PipeFile {
         if meta.is_read_closed {
             return Poll::Ready(Err(SysError::EPIPE));
         }
-        if meta.ring_buffer.is_full() {
+        let n = meta.ring_buffer.write(buf);
+        if n == 0 {
             meta.write_waker.register(cx.waker());
             return Poll::Pending;
         }
-        let n = meta.ring_buffer.write(buf);
-        let first = meta.read_waker.first.take();
-        let more = if meta.read_waker.more.is_empty() {
-            None
-        } else {
-            Some(core::mem::take(&mut meta.read_waker.more))
-        };
-        drop(meta);
-        if let Some(w) = first {
-            w.wake();
-        }
-        if let Some(more) = more {
-            for w in more {
-                w.wake();
-            }
+        if meta.read_waker.first.is_some() {
+            let wake = core::mem::take(&mut meta.read_waker);
+            drop(meta);
+            wake.wake();
         }
         Poll::Ready(Ok(n))
     }

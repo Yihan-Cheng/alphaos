@@ -19,14 +19,17 @@ impl InstructionHal for Instruction {
         riscv::asm::sfence_vma_all();
     }
 
+    #[inline]
     unsafe fn enable_interrupt() {
         register::sstatus::set_sie();
     }
 
+    #[inline]
     unsafe fn disable_interrupt() {
         register::sstatus::clear_sie();
     }
 
+    #[inline]
     unsafe fn is_interrupt_enabled() -> bool {
         register::sstatus::read().sie()
     }

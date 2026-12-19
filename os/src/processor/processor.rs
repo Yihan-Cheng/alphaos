@@ -147,6 +147,7 @@ impl Processor {
     }
 }
 /// current running task of the current processsor
+#[inline]
 pub fn current_task() -> Option<&'static Arc<TaskControlBlock>> {
     current_processor().current()
 }

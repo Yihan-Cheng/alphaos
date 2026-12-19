@@ -191,6 +191,7 @@ impl From<MapPerm> for PTEFlags {
 }
 
 impl PageTableEntryHal for PageTableEntry {
+    #[inline]
     fn new(ppn: PhysPageNum, map_perm: super::MapPerm) -> Self {
         let pte: PTEFlags = map_perm.into();
         Self {
@@ -198,6 +199,7 @@ impl PageTableEntryHal for PageTableEntry {
         }
     }
     
+    #[inline]
     fn flags(&self) -> super::MapPerm {
         let pte = self.pteflags();
         let mut ret = MapPerm::empty();
@@ -217,6 +219,7 @@ impl PageTableEntryHal for PageTableEntry {
         ret
     }
     
+    #[inline]
     fn set_flags(&mut self, map_flags: MapPerm) -> &mut Self {
         let pte: PTEFlags = map_flags.into();
         self.bits &= !Self::FLAGS_MASK;
@@ -224,6 +227,7 @@ impl PageTableEntryHal for PageTableEntry {
         self
     }
     
+    #[inline]
     fn ppn(&self) -> PhysPageNum {
         PhysPageNum((self.bits & Self::PPN_MASK) >> 12)
     }
@@ -234,10 +238,27 @@ impl PageTableEntryHal for PageTableEntry {
         self
     }
 
+    #[inline]
+    fn is_writable(&self) -> bool {
+        self.bits & (PTEFlags::W.bits as usize) != 0
+    }
+
+    #[inline]
+    fn set_writable(&mut self, writable: bool) -> &mut Self {
+        if writable {
+            self.bits |= PTEFlags::W.bits as usize;
+        } else {
+            self.bits &= !(PTEFlags::W.bits as usize);
+        }
+        self
+    }
+
+    #[inline]
     fn is_dirty(&self) -> bool {
         self.pteflags().contains(PTEFlags::D)
     }
     
+    #[inline]
     fn set_dirty(&mut self, val: bool) -> &mut Self {
         if val {
             self.bits |= PTEFlags::D.bits as usize;
@@ -247,6 +268,7 @@ impl PageTableEntryHal for PageTableEntry {
         self
     }
 
+    #[inline]
     fn is_valid(&self) -> bool {
         self.pteflags().contains(PTEFlags::V)
     }
@@ -260,6 +282,7 @@ impl PageTableEntryHal for PageTableEntry {
         self
     }
 
+    #[inline]
     fn is_access(&self) -> bool {
         return true;
     }
@@ -281,6 +304,7 @@ impl PageTableEntryHal for PageTableEntry {
         self
     }
     
+    #[inline]
     fn is_leaf(&self) -> bool {
         false 
     }

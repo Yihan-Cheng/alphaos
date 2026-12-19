@@ -20,7 +20,13 @@ pub use round::*;
 #[inline]
 pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
     let mut len = dst.len();
-    debug_assert_eq!(len, src.len());
+    assert_eq!(len, src.len());
+    match len {
+        1 => { dst[0] = src[0]; return; }
+        4 => { dst[..4].copy_from_slice(&src[..4]); return; }
+        8 => { dst[..8].copy_from_slice(&src[..8]); return; }
+        _ => {}
+    }
     let mut d = dst.as_mut_ptr();
     let mut s = src.as_ptr();
     if len >= 72 && ((d as usize) & 7) == ((s as usize) & 7) {

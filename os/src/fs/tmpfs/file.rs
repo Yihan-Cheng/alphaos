@@ -19,6 +19,10 @@ unsafe impl Sync for TmpFile {}
 impl TmpFile {
     /// Construct an TmpFile from a dentry
     pub fn new(dentry: Arc<dyn Dentry>) -> Self {
+        Self::with_flags(dentry, OpenFlags::empty())
+    }
+
+    pub(super) fn with_flags(dentry: Arc<dyn Dentry>, flags: OpenFlags) -> Self {
         let inode = dentry.inode();
         let mount = inode.as_ref().and_then(|inode| {
             inode.inode_inner().super_block.as_ref().and_then(|sb| sb.upgrade())
@@ -29,7 +33,7 @@ impl TmpFile {
             inner: UPSafeCell::new(FileInner { 
                 offset: AtomicUsize::new(0), 
                 dentry, 
-                flags: crate::fs::vfs::file::FileFlags::new(OpenFlags::empty()),
+                flags: crate::fs::vfs::file::FileFlags::new(flags),
             }),
         }
     }

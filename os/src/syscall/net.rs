@@ -366,35 +366,19 @@ pub async fn sys_sendto(
             }
         }
     }
-    task.set_interruptable();
-    let bytes=  match socket_file.sk_type {
-        SocketType::DGRAM => {
-            if len > 65507 {
-                return Err(SysError::EMSGSIZE);
-            }
-            let remote_addr = if addr != 0 {  Some(sockaddr_reader(addr, addr_len, &task)?
-            .into_endpoint()?)}else {
-                None
-            };
-            socket_file.sk.send(&buf_slice, remote_addr).await?    
+    let remote = match socket_file.sk_type {
+        SocketType::DGRAM if len > 65507 => return Err(SysError::EMSGSIZE),
+        SocketType::DGRAM | SocketType::RAW if addr != 0 => {
+            Some(sockaddr_reader(addr, addr_len, &task)?.into_endpoint()?)
         }
-        SocketType::STREAM => {
-            if addr != 0 {
-                return Err(SysError::EISCONN);
-            }
-            socket_file.sk.send(&buf_slice, None).await?
-        },
-        SocketType::RAW => {
-            let remote_addr = if addr != 0 {  Some(sockaddr_reader(addr, addr_len, &task)?
-            .into_endpoint()?)}else {
-                None
-            };
-            socket_file.sk.send(&buf_slice, remote_addr).await?
-        }
+        SocketType::STREAM if addr != 0 => return Err(SysError::EISCONN),
+        SocketType::DGRAM | SocketType::RAW | SocketType::STREAM => None,
         _ => return Err(SysError::EAFNOSUPPORT),
     };
+    task.set_interruptable();
+    let result = socket_file.sk.send(buf_slice, remote).await;
     task.set_running();
-    Ok(bytes as isize)
+    result.map(|bytes| bytes as isize)
 }
 
 /// The recvfrom() function shall receive a message from a connection-
@@ -450,11 +434,11 @@ pub async fn sys_recvfrom(
     }
     // Fast-path 2: direct zero-copy recv for loopback UDP when datagram is already queued.
     if let Sock::UDP(udp) = &socket_file.sk {
-        if cap > 256 && buf != 0 && udp.has_loopback_datagram() {
-            let out = UserSliceRaw::new(buf as *mut u8, cap)
+        if let Some(size) = udp.loopback_datagram_len().filter(|&n| n > 0 && cap > 0 && buf != 0) {
+            let out = UserSliceRaw::new(buf as *mut u8, cap.min(size))
                 .ensure_write(&mut task.get_vm_space().lock());
             if let Some(out) = out {
-                if let Some((bytes, remote_endpoint)) = udp.try_loopback_recv(out.to_mut()) {
+                if let Some((bytes, remote_endpoint)) = udp.try_loopback_recv(out.to_mut(), cap) {
                     if addr != 0 {
                         sockaddr_writer(&task, addr, addrlen, SockAddr::from_endpoint(remote_endpoint))?;
                     }

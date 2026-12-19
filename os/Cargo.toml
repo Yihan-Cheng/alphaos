@@ -48,5 +48,6 @@ hal = { path = "../hal" }
 smp = []
 fat32 = []
 net = []
+contest-log = ["log/release_max_level_warn"]
 autotest = []
 vf2 = ["hal/vf2"]

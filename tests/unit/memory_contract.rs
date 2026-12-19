@@ -21,3 +21,58 @@ fn alignment_is_minimal_and_idempotent() {
         assert_eq!(align_up(aligned, 4096), Some(aligned));
     }
 }
+
+extern crate alloc;
+mod utils {
+    pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
+        dst.copy_from_slice(src);
+    }
+}
+#[path = "../../os/src/utils/ring_buffer.rs"]
+mod ring_buffer;
+
+#[test]
+fn wrapped_stream_growth_preserves_fifo_and_limit() {
+    let mut ring = ring_buffer::RingBuffer::stream(13, 4);
+    assert_eq!(ring.write(b"abcd"), 4);
+    assert!(!ring.is_full());
+    assert_eq!(ring.dequeue(), Some(b'a'));
+    assert_eq!(ring.enqueue(b'e'), Some(()));
+    assert_eq!(ring.write(b"fgh"), 3);
+    assert_eq!(ring.write(b"ijklmnopq"), 6);
+    assert!(ring.is_full());
+    assert_eq!(ring.enqueue(0), None);
+    let mut dst = [0xaa; 15];
+    assert_eq!(ring.read(&mut dst), 13);
+    assert_eq!(&dst[..13], b"bcdefghijklmn");
+    assert_eq!(&dst[13..], &[0xaa; 2]);
+    assert!(ring.is_empty());
+}
+
+#[test]
+fn fixed_and_growing_rings_match_a_bounded_queue() {
+    for mut ring in [
+        ring_buffer::RingBuffer::new(4097),
+        ring_buffer::RingBuffer::stream(4097, 16),
+    ] {
+        let mut expected = std::collections::VecDeque::<u8>::new();
+        let mut seed = 23u32;
+        for i in 0..3000 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let size = (seed as usize >> 16) % 1100;
+            if seed & 4 == 0 {
+                let src: Vec<_> = (0..size).map(|j| (i + j) as u8).collect();
+                let n = size.min(4097 - expected.len());
+                assert_eq!(ring.write(&src), n);
+                expected.extend(&src[..n]);
+            } else {
+                let mut dst = vec![0; size];
+                let n = size.min(expected.len());
+                assert_eq!(ring.read(&mut dst), n);
+                assert!(dst[..n].iter().copied().eq(expected.drain(..n)));
+            }
+            assert_eq!(ring.len(), expected.len());
+            assert_eq!(ring.is_full(), expected.len() == 4097);
+        }
+    }
+}

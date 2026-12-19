@@ -75,13 +75,18 @@ pub async fn user_trap_handler() -> bool {
                 return false;
             }
             let _sum = SumGuard::new();
-            if let Some(result) = crate::syscall::sync_syscall(id, cx) {
-                current_task().unwrap().get_trap_cx().set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
-                return false;
+            use crate::syscall::{SyscallId::*, sys_pread, sys_pwrite, sys_read, sys_write};
+            // Stream calls never complete in sync_syscall. Skip its argument
+            // extraction and switch, retaining signal arming in sys_read.
+            if !matches!(id, SYSCALL_READ | SYSCALL_WRITE | SYSCALL_SENDTO | SYSCALL_RECVFROM) {
+                if let Some(result) = crate::syscall::sync_syscall(id, cx) {
+                    current_task().unwrap().get_trap_cx()
+                        .set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
+                    return false;
+                }
             }
             // Keep stream I/O out of the large general dispatch future.
             // Both paths still use the same EINTR and signal handling below.
-            use crate::syscall::{SyscallId::*, sys_pread, sys_pwrite, sys_read, sys_write};
             let result = match id {
                 SYSCALL_READ | SYSCALL_WRITE => {
                     let [fd, buf, len] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
@@ -185,6 +190,7 @@ pub async fn user_trap_handler() -> bool {
 /// set the new addr of __restore asm function in TRAMPOLINE page,
 /// set the reg a0 = trap_cx_ptr, reg a1 = phy addr of usr page table,
 /// finally, jump to new addr of __restore asm function
+#[inline]
 pub fn trap_return(task: &Arc<TaskControlBlock>, _is_intr: bool) {
     unsafe {
         Instruction::disable_interrupt();  

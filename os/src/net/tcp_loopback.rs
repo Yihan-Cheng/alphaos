@@ -41,8 +41,8 @@ pub struct LoopbackEnd {
 impl LoopbackEnd {
     pub fn new_pair() -> (Self, Self) {
         let pair = Arc::new(SpinLock::new(LoopbackPair {
-            c2s: RingBuffer::new(LOOPBACK_TCP_BUF_LEN),
-            s2c: RingBuffer::new(LOOPBACK_TCP_BUF_LEN),
+            c2s: RingBuffer::stream(LOOPBACK_TCP_BUF_LEN, 256),
+            s2c: RingBuffer::stream(LOOPBACK_TCP_BUF_LEN, 256),
             c_wr_closed: false,
             s_wr_closed: false,
             c_rd_closed: false,
@@ -85,9 +85,8 @@ impl LoopbackEnd {
                 (Err(SysError::EPIPE), None)
             } else if data.is_empty() {
                 (Ok(0), None)
-            } else if !tx.is_full() {
-                let n = tx.write(data);
-                (Ok(n), peer_r_waker.take())
+            } else if let Some(n) = core::num::NonZeroUsize::new(tx.write(data)) {
+                (Ok(n.get()), peer_r_waker.take())
             } else {
                 if let Some(w) = waker {
                     *self_w_waker = Some(w.clone());

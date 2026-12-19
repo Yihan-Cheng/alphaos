@@ -1,7 +1,6 @@
 //! IPv4 loopback UDP delivery. A connected endpoint wins over a wildcard listener.
 
 use alloc::{
-    boxed::Box,
     collections::{btree_map::BTreeMap, VecDeque},
     sync::{Arc, Weak},
     vec::Vec,
@@ -37,24 +36,35 @@ struct Binding {
 }
 
 const INLINE_DGRAM_CAP: usize = 64;
+// Bound retained payload storage per active inbox to 64 KiB.
+const RECYCLE_SIZE: usize = 2048;
+const RECYCLE_COUNT: usize = 32;
 
 enum DatagramData {
     Inline { len: u8, buf: [u8; INLINE_DGRAM_CAP] },
-    Heap(Box<[u8]>),
+    Heap(Vec<u8>),
 }
 
 impl DatagramData {
     #[inline]
-    fn from_slice(src: &[u8]) -> Self {
+    fn from_slice(src: &[u8], spare: &mut Vec<Vec<u8>>) -> Self {
         if src.len() <= INLINE_DGRAM_CAP {
             let mut buf = [0u8; INLINE_DGRAM_CAP];
             buf[..src.len()].copy_from_slice(src);
             Self::Inline { len: src.len() as u8, buf }
         } else {
-            let mut v = Vec::with_capacity(src.len());
-            unsafe { v.set_len(src.len()); }
-            crate::utils::fast_copy(&mut v, src);
-            Self::Heap(v.into_boxed_slice())
+            let mut v = if src.len() <= RECYCLE_SIZE {
+                spare.pop().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if v.len() == src.len() {
+                crate::utils::fast_copy(&mut v, src);
+            } else {
+                v.clear();
+                v.extend_from_slice(src);
+            }
+            Self::Heap(v)
         }
     }
 
@@ -83,6 +93,7 @@ struct Datagram {
 #[derive(Default)]
 struct InboxState {
     datagrams: VecDeque<Datagram>,
+    spare: Vec<Vec<u8>>,
     bytes: usize,
     reader: Option<Waker>,
 }
@@ -217,33 +228,58 @@ impl Inbox {
     }
 
     #[inline]
-    pub(super) fn has_datagram(&self) -> bool {
-        !self.state.lock().datagrams.is_empty()
+    pub(super) fn front_len(&self) -> Option<usize> {
+        self.state.lock().datagrams.front().map(|packet| packet.data.len())
     }
 
-    #[inline]
     pub(super) fn try_receive(&self, dst: &mut [u8]) -> Option<(usize, IpEndpoint)> {
+        self.pop(dst, None, dst.len())
+    }
+
+    // A concurrent receiver may change the head during user address checks.
+    // Do not truncate a different packet to the previous packet's length.
+    pub(super) fn try_direct(&self, dst: &mut [u8], cap: usize) -> Option<(usize, IpEndpoint)> {
+        self.pop(dst, None, cap)
+    }
+
+    fn pop(&self, dst: &mut [u8], reader: Option<&Waker>, cap: usize) -> Option<(usize, IpEndpoint)> {
         let datagram = {
             let mut state = self.state.lock();
-            let datagram = state.datagrams.pop_front()?;
+            let Some(front) = state.datagrams.front() else {
+                if let Some(waker) = reader {
+                    state.reader = Some(waker.clone());
+                }
+                return None;
+            };
+            if front.data.len().min(cap) > dst.len() {
+                return None;
+            }
+            let datagram = state.datagrams.pop_front().unwrap();
             state.bytes -= datagram.data.len();
             datagram
         };
         let src = datagram.data.as_slice();
         let size = src.len().min(dst.len());
         crate::utils::fast_copy(&mut dst[..size], &src[..size]);
+        if let DatagramData::Heap(data) = datagram.data {
+            if data.capacity() <= RECYCLE_SIZE {
+                let mut state = self.state.lock();
+                if state.spare.len() < RECYCLE_COUNT {
+                    state.spare.push(data);
+                }
+            }
+        }
         Some((size, datagram.source))
     }
+
     fn enqueue(&self, source: IpEndpoint, data: &[u8]) -> usize {
         let (queued, reader) = {
             let mut state = self.state.lock();
             if state.datagrams.len() == RX_DATAGRAMS || data.len() > RX_BYTES - state.bytes {
                 return RX_BYTES;
             }
-            state.datagrams.push_back(Datagram {
-                source,
-                data: DatagramData::from_slice(data),
-            });
+            let payload = DatagramData::from_slice(data, &mut state.spare);
+            state.datagrams.push_back(Datagram { source, data: payload });
             state.bytes += data.len();
             (state.bytes, state.reader.take())
         };
@@ -254,19 +290,7 @@ impl Inbox {
     }
 
     pub(super) fn receive(&self, dst: &mut [u8], reader: &Waker) -> Option<(usize, IpEndpoint)> {
-        let datagram = {
-            let mut state = self.state.lock();
-            let Some(datagram) = state.datagrams.pop_front() else {
-                state.reader = Some(reader.clone());
-                return None;
-            };
-            state.bytes -= datagram.data.len();
-            datagram
-        };
-        let src = datagram.data.as_slice();
-        let size = src.len().min(dst.len());
-        crate::utils::fast_copy(&mut dst[..size], &src[..size]);
-        Some((size, datagram.source))
+        self.pop(dst, Some(reader), dst.len())
     }
 
     pub(super) fn readable(&self, reader: &Waker) -> bool {
@@ -283,6 +307,7 @@ impl Inbox {
         let reader = {
             let mut state = self.state.lock();
             state.datagrams.clear();
+            state.spare.clear();
             state.bytes = 0;
             state.reader.take()
         };

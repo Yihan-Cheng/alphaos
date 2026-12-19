@@ -2,7 +2,7 @@
 
 use core::{default, mem::MaybeUninit, sync::atomic::{AtomicBool, AtomicU8, Ordering}};
 
-use crate::{fs::{vfs::{dentry, inode::InodeMode}, AtFlags, OpenFlags}, sync::mutex::SpinLock, syscall::{at_helper1, SysError}, task::task::TaskControlBlock, utils::rel_path_to_abs};
+use crate::{fs::{vfs::{dentry, inode::InodeMode}, OpenFlags}, sync::mutex::SpinLock, syscall::SysError, utils::rel_path_to_abs};
 
 use super::{superblock, File, Inode, SuperBlock};
 
@@ -10,6 +10,7 @@ use alloc::{
     collections::btree_map::BTreeMap, format, string::{String, ToString}, sync::{Arc, Weak}, vec::Vec
 };
 use log::{info, warn};
+use hashbrown::HashMap;
 
 
 /// basic dentry object
@@ -22,7 +23,7 @@ pub struct DentryInner {
     /// in the case of mount a fs under another fs
     /// we cannot get the child using inode
     /// thats why we need children field
-    pub children: SpinLock<BTreeMap<String, Arc<dyn Dentry>>>,
+    pub children: SpinLock<HashMap<String, Arc<dyn Dentry>>>,
     /// state (0 = USED, 1 = UNUSED, 2 = NEGATIVE)
     pub state: AtomicU8,
     /// Fast atomic flag indicating whether `mounted` is `Some`
@@ -43,7 +44,7 @@ impl DentryInner {
         Self {
             location: SpinLock::new((name.to_string(), parent.map(|p| Arc::downgrade(&p)))),
             inode,
-            children: SpinLock::new(BTreeMap::new()),
+            children: SpinLock::new(HashMap::new()),
             state: AtomicU8::new(DentryState::UNUSED as u8),
             has_mount: AtomicBool::new(false),
             is_mount_root_flag: AtomicBool::new(false),
@@ -70,6 +71,13 @@ impl DentryInner {
 
 /// dentry method that all fs need to implement
 pub trait Dentry: Send + Sync {
+    /// Install open flags before publishing the descriptor. Backends that
+    /// create a fresh object can set the flags in its constructor.
+    fn open_with_flags(self: Arc<Self>, flags: OpenFlags) -> Option<Arc<dyn File>> {
+        let file = self.open(flags)?;
+        file.set_flags(flags);
+        Some(file)
+    }
     /// get the inner dentry
     fn dentry_inner(&self) -> &DentryInner;
     fn bind_backing(&self) -> Option<Arc<dyn Dentry>> { None }
@@ -111,7 +119,10 @@ pub trait Dentry: Send + Sync {
     }
     /// get all children
     fn children(&self) -> BTreeMap<String, Arc<dyn Dentry>> {
-        self.dentry_inner().children.lock().clone()
+        // Keep directory enumeration deterministic, without tree walks on
+        // every path lookup, insertion and removal.
+        self.dentry_inner().children.lock().iter()
+            .map(|(name, entry)| (name.clone(), entry.clone())).collect()
     }
     /// get a child
     fn get_child(&self, name: &str) -> Option<Arc<dyn Dentry>> {
@@ -128,7 +139,11 @@ pub trait Dentry: Send + Sync {
     }
     /// remove a child
     fn remove_child(&self, name: &str) {
-        self.dentry_inner().children.lock().remove(name);
+        let mut children = self.dentry_inner().children.lock();
+        children.remove(name);
+        if children.is_empty() && children.capacity() > 128 {
+            *children = HashMap::new();
+        }
     }
     /// tider way to get name
     fn name(&self) -> String {
@@ -183,6 +198,9 @@ pub trait Dentry: Send + Sync {
     fn lookup_uncached_child(self: Arc<Self>, _name: &str) -> Option<Arc<dyn Dentry>> {
         None
     }
+
+    /// A complete in-memory directory needs no second search after a miss.
+    fn children_resident(&self) -> bool { false }
 
     /// Resolve a name missing from the child map. Backends with a direct
     /// lookup can avoid building a directory listing just to test one name.
@@ -276,9 +294,15 @@ impl dyn Dentry {
     pub fn walk(self: Arc<Self>, path: &str) -> Result<Arc<dyn Dentry>, SysError> {
         let mut current = self;
         for name in path.split('/').filter(|s| !s.is_empty() && *s != ".") {
-            let child = current.get_child(name)
-                .or_else(|| current.clone().lookup_uncached_child(name));
-            if let Some(child) = child {
+            if let Some(child) = current.get_child(name) {
+                current = child.mounted_view();
+                continue;
+            }
+            #[cfg(not(feature = "smp"))]
+            if current.children_resident() {
+                return current.new_neg_dentry(name);
+            }
+            if let Some(child) = current.clone().lookup_uncached_child(name) {
                 current = child.mounted_view();
                 continue;
             }
@@ -295,7 +319,7 @@ impl dyn Dentry {
 
     /// follow the link and jump until reach the first NOT link Inode or reach the max depth
     /// need to translate runtime
-    pub fn follow(self: Arc<Self>, _task: Arc<TaskControlBlock>, _dirfd: isize, _flags: AtFlags) -> Result<Arc<dyn Dentry>, SysError> {
+    pub fn follow(self: Arc<Self>) -> Result<Arc<dyn Dentry>, SysError> {
         const MAX_LINK_DEPTH: usize = 40;
         let mut current = self;
 
@@ -315,10 +339,6 @@ impl dyn Dentry {
                 // follow to the next
                 let path =  current.inode().unwrap().readlink()?;
                 log::debug!("path: {}", path);
-                // let mut no_follow_flags = flags;
-                // no_follow_flags.remove(AtFlags::AT_SYMLINK_FOLLOW);
-                // no_follow_flags |= AtFlags::AT_SYMLINK_NOFOLLOW;
-                // let new_dentry = at_helper1(task.clone(), dirfd, &path, no_follow_flags)?;
                 let new_path;
                 if path.starts_with("/") {
                     new_path = path;

@@ -29,7 +29,7 @@ impl Drop for MemfdMapping {
 
 pub struct TmpInode {
     inner: InodeInner,
-    cache: Arc<PageCache>,
+    cache: spin::Once<Arc<PageCache>>,
     memfd: Option<SpinLock<MemfdState>>,
     symlink_path: SpinLock<String>,
     pub(crate) user_xattrs: SpinLock<BTreeMap<Vec<u8>, Vec<u8>>>,
@@ -39,6 +39,16 @@ unsafe impl Send for TmpInode {}
 unsafe impl Sync for TmpInode {}
 
 impl TmpInode {
+    // Empty files and directories need no page map. All users of an
+    // initialized inode, including shared mappings, see the same Arc.
+    fn page_cache(&self) -> &Arc<PageCache> {
+        self.cache.call_once(|| Arc::new(PageCache::new()))
+    }
+
+    fn allocated_pages(&self) -> usize {
+        self.cache.get().map_or(0, |cache| cache.get_pages().rlock().len())
+    }
+
     /// create a new tmp inode
     pub fn new(super_block: Weak<dyn SuperBlock>, mode: InodeMode) -> Arc<Self> {
         Self::new_with_seals(super_block, mode, None)
@@ -51,7 +61,7 @@ impl TmpInode {
 
     fn new_with_seals(super_block: Weak<dyn SuperBlock>, mode: InodeMode, seals: Option<u32>) -> Arc<Self> {
         let inner = InodeInner::new(Some(super_block), mode, 0);
-        let cache = Arc::new(PageCache::new());
+        let cache = spin::Once::new();
         let symlink_path = SpinLock::new(String::new());
         Arc::new(Self {
             inner, cache, symlink_path,
@@ -99,7 +109,7 @@ impl TmpInode {
         if self.inode_type() != InodeMode::FILE {
             return Err(SysError::EINVAL);
         }
-        let pages = self.cache.get_pages().rlock();
+        let pages = self.page_cache().get_pages().rlock();
         let size = self.inner.size();
         if offset >= size {
             return Err(SysError::ENXIO);
@@ -147,7 +157,7 @@ impl TmpInode {
             self.preallocate_pages(offset, end)?;
             if zero {
                 static ZEROES: [u8; PAGE_SIZE] = [0; PAGE_SIZE];
-                let pages = self.cache.get_pages().rlock();
+                let pages = self.page_cache().get_pages().rlock();
                 let start = offset / PAGE_SIZE * PAGE_SIZE;
                 for (&page_start, page) in pages.range(start..end) {
                     let first = offset.saturating_sub(page_start);
@@ -157,7 +167,7 @@ impl TmpInode {
                 }
             }
             if mode & KEEP_SIZE == 0 && end > size {
-                self.cache.update_end(end);
+                self.page_cache().update_end(end);
                 self.inner.set_size(end);
             }
         } else {
@@ -169,7 +179,7 @@ impl TmpInode {
 
     fn preallocate_pages(&self, offset: usize, end: usize) -> Result<(), SysError> {
         let start = offset / PAGE_SIZE * PAGE_SIZE;
-        let mut pages = self.cache.get_pages().wlock();
+        let mut pages = self.page_cache().get_pages().wlock();
         let missing = (end - start).div_ceil(PAGE_SIZE) - pages.range(start..end).count();
         let (_, free) = crate::mm::allocator::frame_counts();
         // Preallocation must leave enough frames for page tables and device buffers.
@@ -203,7 +213,7 @@ impl TmpInode {
         if offset >= end {
             return;
         }
-        let mut pages = self.cache.get_pages().wlock();
+        let mut pages = self.page_cache().get_pages().wlock();
         let first_page = offset / PAGE_SIZE * PAGE_SIZE;
         let last_page = (end - 1) / PAGE_SIZE * PAGE_SIZE;
         static ZEROES: [u8; PAGE_SIZE] = [0; PAGE_SIZE];
@@ -223,10 +233,10 @@ impl TmpInode {
     }
 
     fn resident_page(&self, offset: usize) -> Result<Arc<Page>, SysError> {
-        if let Some(page) = self.cache.get_page(offset) {
+        if let Some(page) = self.page_cache().get_page(offset) {
             return Ok(page);
         }
-        let mut pages = self.cache.get_pages().wlock();
+        let mut pages = self.page_cache().get_pages().wlock();
         if let Some(page) = pages.get(&offset) {
             return Ok(page.clone());
         }
@@ -246,6 +256,9 @@ impl TmpInode {
     }
 
     fn release_pages(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
         if let Some(sb) = self.inner.super_block.as_ref().and_then(Weak::upgrade) {
             if let Some(quota) = &sb.inner().page_quota {
                 quota.release(count);
@@ -261,7 +274,16 @@ impl TmpInode {
         let max_read = cmp::min(buf.len(), size - offset);
         let end_pos = offset + max_read;
         let start_page = offset & !(PAGE_SIZE - 1);
-        let pages = self.cache.get_pages().rlock();
+        let pages = self.page_cache().get_pages().rlock();
+        if end_pos - start_page <= PAGE_SIZE {
+            let dst = &mut buf[..max_read];
+            if let Some(page) = pages.get(&start_page) {
+                page.read_at(offset - start_page, dst);
+            } else {
+                crate::utils::fast_zero(dst);
+            }
+            return max_read;
+        }
         let mut cur_pos = offset;
         for (&page_off, page) in pages.range(start_page..end_pos) {
             if page_off > cur_pos {
@@ -284,7 +306,12 @@ impl TmpInode {
     }
 
     pub fn write_cached(&self, offset: usize, buf: &[u8]) -> Result<usize, SysError> {
-        self.check_write_mount()?;
+        let sb = self.inner.super_block.as_ref().and_then(Weak::upgrade);
+        if sb.as_ref().is_some_and(|sb| sb.inner().mount_flags()
+            .contains(crate::fs::vfs::fstype::MountFlags::MS_RDONLY))
+        {
+            return Err(SysError::EROFS);
+        }
         offset.checked_add(buf.len()).ok_or(SysError::EFBIG)?;
         let state = self.memfd.as_ref().map(|memfd| memfd.lock());
         let seals = state.as_ref().map_or(0, |state| state.seals);
@@ -303,58 +330,60 @@ impl TmpInode {
         if buf.is_empty() {
             return Ok(0);
         }
-        let sb = self.inner.super_block.as_ref().and_then(Weak::upgrade);
         let quota = sb.as_ref().and_then(|sb| sb.inner().page_quota.as_ref());
-        let mut pages = self.cache.get_pages().wlock();
+        let cache = self.page_cache();
+        let mut pages = cache.get_pages().wlock();
         let mut written = 0;
         while written < buf.len() {
             let pos = offset + written;
             let within_page = pos & (PAGE_SIZE - 1);
             let page_offset = pos - within_page;
-            let page = if let Some(page) = pages.get(&page_offset) {
-                page
-            } else {
-                if quota.is_some_and(|q| !q.reserve(1)) {
-                    if written == 0 {
-                        return Err(SysError::ENOSPC);
+            let page = match pages.entry(page_offset) {
+                alloc::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                alloc::collections::btree_map::Entry::Vacant(entry) => {
+                    if quota.is_some_and(|q| !q.reserve(1)) {
+                        if written == 0 {
+                            return Err(SysError::ENOSPC);
+                        }
+                        break;
                     }
-                    break;
-                }
-                let Some(new_page) = Page::try_new_uninit(page_offset) else {
-                    if let Some(q) = quota {
-                        q.release(1);
+                    let Some(new_page) = Page::try_new_uninit(page_offset) else {
+                        if let Some(q) = quota {
+                            q.release(1);
+                        }
+                        if written == 0 {
+                            return Err(SysError::ENOMEM);
+                        }
+                        break;
+                    };
+                    // Only zero unwritten prefix/suffix of this brand-new page.
+                    let write_len = cmp::min(PAGE_SIZE - within_page, buf.len() - written);
+                    let page_slice = new_page.frame.range_ppn.get_slice_mut::<u8>();
+                    if within_page > 0 {
+                        crate::utils::fast_zero(&mut page_slice[..within_page]);
                     }
-                    if written == 0 {
-                        return Err(SysError::ENOMEM);
+                    if within_page + write_len < PAGE_SIZE {
+                        crate::utils::fast_zero(&mut page_slice[within_page + write_len..]);
                     }
-                    break;
-                };
-                // Only zero unwritten prefix/suffix of this brand-new page.
-                let write_len = cmp::min(PAGE_SIZE - within_page, buf.len() - written);
-                let page_slice = new_page.frame.range_ppn.get_slice_mut::<u8>();
-                if within_page > 0 {
-                    crate::utils::fast_zero(&mut page_slice[..within_page]);
+                    entry.insert(new_page)
                 }
-                if within_page + write_len < PAGE_SIZE {
-                    crate::utils::fast_zero(&mut page_slice[within_page + write_len..]);
-                }
-                pages.entry(page_offset).or_insert(new_page)
             };
             written += page.write_at(within_page, &buf[written..]);
             page.set_dirty();
         }
-        drop(pages);
-        if written > 0 {
-            self.cache.update_end(offset + written);
+        // A rewrite within EOF needs no atomic read-modify-write.
+        if written > 0 && offset + written > self.inner.size() {
+            cache.update_end(offset + written);
             self.inner.size.fetch_max(offset + written, core::sync::atomic::Ordering::AcqRel);
         }
+        drop(pages);
         Ok(written)
     }
 }
 
 impl Drop for TmpInode {
     fn drop(&mut self) {
-        self.release_pages(self.cache.get_pages().rlock().len());
+        self.release_pages(self.allocated_pages());
     }
 }
 
@@ -369,7 +398,7 @@ impl Inode for TmpInode {
     }
 
     fn cache(&self) -> Option<Arc<PageCache>> {
-        Some(self.cache.clone())
+        Some(self.page_cache().clone())
     }
 
     fn read_page_at(self: Arc<Self>, offset: usize) -> Option<Arc<Page>> {
@@ -409,22 +438,25 @@ impl Inode for TmpInode {
         if (size < old_size && seals & SEAL_SHRINK != 0) || (size > old_size && seals & SEAL_GROW != 0) {
             return Err(SysError::EPERM);
         }
+        if size == old_size && size == 0 && self.cache.get().is_none() {
+            return Ok(0);
+        }
         if size < old_size {
-            let mut pages = self.cache.get_pages().wlock();
+            let mut pages = self.page_cache().get_pages().wlock();
             let before = pages.len();
             pages.retain(|offset, _| *offset < size);
             self.release_pages(before - pages.len());
             drop(pages);
-            self.cache.truncate(size);
+            self.page_cache().truncate(size);
             let tail = size % PAGE_SIZE;
             if tail != 0 {
-                if let Some(page) = self.cache.get_page(size - tail) {
+                if let Some(page) = self.page_cache().get_page(size - tail) {
                     static ZEROES: [u8; PAGE_SIZE] = [0; PAGE_SIZE];
                     page.write_at(tail, &ZEROES[..PAGE_SIZE - tail]);
                 }
             }
         } else {
-            self.cache.update_end(size);
+            self.page_cache().update_end(size);
         }
         self.inner.set_size(size);
         Ok(size)
@@ -445,7 +477,7 @@ impl Inode for TmpInode {
             st_size: size as _,
             _pad1: 0,
             st_blksize: BLOCK_SIZE as _,
-            st_blocks: (self.cache.get_pages().rlock().len() * (PAGE_SIZE / 512)) as _,
+            st_blocks: (self.allocated_pages() * (PAGE_SIZE / 512)) as _,
             st_atime_sec: inner.atime().tv_sec as _,
             st_atime_nsec: inner.atime().tv_nsec as _,
             st_mtime_sec: inner.mtime().tv_sec as _,
@@ -479,7 +511,7 @@ impl Inode for TmpInode {
             stx_mode: inner.mode().bits() as _,
             stx_ino: inner.ino as u64,
             stx_size: size as _,
-            stx_blocks: (self.cache.get_pages().rlock().len() * (PAGE_SIZE / 512)) as _,
+            stx_blocks: (self.allocated_pages() * (PAGE_SIZE / 512)) as _,
             stx_attributes_mask: 0,
             stx_atime: StatxTimestamp {
                 tv_sec: inner.atime().tv_sec as _,
