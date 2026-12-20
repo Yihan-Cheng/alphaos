@@ -165,6 +165,12 @@ impl TimerManager {
         }
     }
 
+    // A realtime sleeper must yield to an earlier callback even if its
+    // own deadline falls within the final short polling window.
+    pub(super) fn due_by(&self, deadline: Duration) -> bool {
+        self.earliest_us.load(Ordering::Acquire) as u128 <= deadline.as_micros()
+    }
+
     pub fn check_idle(&self, now_us: u64) {
         if now_us >= self.earliest_us.load(Ordering::Acquire) {
             if self.check() {

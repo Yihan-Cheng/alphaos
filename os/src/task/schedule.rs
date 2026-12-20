@@ -137,8 +137,11 @@ pub async fn run_tasks(task: Arc<TaskControlBlock>) {
             Some(work) => crate::trap::handle_pending_trap(work).await,
         };
 
-        // check current task status after return
-        // task status maybe already change
+        // Without pending signals, the status check at the head of the
+        // loop handles stop and exit before returning to user mode.
+        if !task.signal_work.load(core::sync::atomic::Ordering::Acquire) {
+            continue;
+        }
         match task.get_status() {
             TaskStatus::Zombie => break,
             TaskStatus::Stopped => suspend_now().await,

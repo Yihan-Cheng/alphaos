@@ -101,8 +101,23 @@ pub async fn suspend_until(task: &Arc<TaskControlBlock>, expire: Duration) -> Du
 
 /// Wait until a clock sleep expires or an unblocked, non-ignored signal arrives.
 pub async fn suspend_clock_sleep(task: &Arc<TaskControlBlock>, expire: Duration) -> Duration {
-    if expire <= get_current_time_duration() {
+    let now = get_current_time_duration();
+    if expire <= now {
         return Duration::ZERO;
+    }
+    // For very short residual waits, programming and cancelling a hardware
+    // timer can take longer than the wait. Keep IRQs enabled and stop on
+    // pending work, including signals that arrived before sleep was armed.
+    if expire - now <= Duration::from_micros(40) && task.is_rt() {
+        while !crate::executor::has_runnable_task()
+            && !task.signal_work.load(core::sync::atomic::Ordering::Acquire)
+            && !TIMER_MANAGER.due_by(expire)
+        {
+            if get_current_time_duration() >= expire {
+                return Duration::ZERO;
+            }
+            core::hint::spin_loop();
+        }
     }
     // Publish the wake mask and state together, under the signal queue lock.
     let wake_sigs = task.with_mut_sig_manager(|manager| {

@@ -75,7 +75,8 @@ pub(crate) fn enter_user_trap() -> Option<PendingTrap> {
     use crate::syscall::SyscallId::*;
     // Stream calls never complete in sync_syscall. Skip its argument
     // extraction and switch, retaining signal arming in sys_read.
-    if !matches!(id, SYSCALL_READ | SYSCALL_WRITE | SYSCALL_SENDTO | SYSCALL_RECVFROM | SYSCALL_PREAD | SYSCALL_PWRITE) {
+    if !matches!(id, SYSCALL_READ | SYSCALL_WRITE | SYSCALL_SENDTO | SYSCALL_RECVFROM | SYSCALL_PREAD | SYSCALL_PWRITE
+        | SYSCALL_CLOCK_NANOSLEEP | SYSCALL_NANOSLEEP) {
         if let Some(result) = crate::syscall::sync_syscall(id, cx) {
             current_task().unwrap().get_trap_cx()
                 .set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
@@ -110,6 +111,15 @@ pub(crate) async fn handle_pending_trap(work: PendingTrap) -> bool {
                         sys_write(fd, buf, len).await
                     };
                     ret.unwrap_or_else(|err| -err.code())
+                }
+                SYSCALL_CLOCK_NANOSLEEP => {
+                    let [clock, flags, req, rem] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
+                    crate::syscall::sys_clock_nanosleep(clock, flags, req, rem).await
+                        .unwrap_or_else(|err| -err.code())
+                }
+                SYSCALL_NANOSLEEP => {
+                    let [req, rem] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
+                    crate::syscall::sys_nanosleep(req, rem).await.unwrap_or_else(|err| -err.code())
                 }
                 SYSCALL_SENDTO | SYSCALL_RECVFROM => {
                     use crate::syscall::net::{sys_recvfrom, sys_sendto};

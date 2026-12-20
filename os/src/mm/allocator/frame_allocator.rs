@@ -25,7 +25,9 @@ trait FrameAllocatorTrait {
     fn dealloc_contiguous(&mut self, range_ppn: Range<PhysPageNum>);
 }
 
-const FRAME_CACHE_CAP: usize = 1024;
+// Keep the page numbers of recently returned single frames. No frames
+// are pinned: a failed contiguous request drains the cache to the bitmap.
+const FRAME_CACHE_CAP: usize = 8192;
 
 /// Bitmap Frame Allocator, the supported maximum memory space is 64GiB
 struct BitMapFrameAllocator {

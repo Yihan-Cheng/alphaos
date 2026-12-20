@@ -239,6 +239,9 @@ impl dyn Dentry {
     }
 
     pub fn has_active_children(&self) -> bool {
+        if self.bind_backing().is_none() {
+            return self.dentry_inner().children.lock().values().any(|child| !child.is_negative());
+        }
         self.children().values().any(|child| !child.is_negative())
     }
 

@@ -29,6 +29,9 @@ impl Drop for MemfdMapping {
 
 pub struct TmpInode {
     inner: InodeInner,
+    // A small ordinary file needs just the frame. Once a mapping or a
+    // second page needs the cache, transfer that same frame exactly once.
+    first: SpinLock<Option<crate::mm::FrameTracker>>,
     cache: spin::Once<Arc<PageCache>>,
     memfd: Option<SpinLock<MemfdState>>,
     symlink_path: SpinLock<String>,
@@ -39,14 +42,32 @@ unsafe impl Send for TmpInode {}
 unsafe impl Sync for TmpInode {}
 
 impl TmpInode {
-    // Empty files and directories need no page map. All users of an
-    // initialized inode, including shared mappings, see the same Arc.
     fn page_cache(&self) -> &Arc<PageCache> {
-        self.cache.call_once(|| Arc::new(PageCache::new()))
+        if let Some(cache) = self.cache.get() {
+            return cache;
+        }
+        // Serialize promotion with short reads and writes. Publish only
+        // after both the page and the length are visible in the cache.
+        let mut first = self.first.lock();
+        self.cache.call_once(|| {
+            let cache = Arc::new(PageCache::new());
+            if let Some(frame) = first.take() {
+                let page = Page::from_frame(0, frame);
+                page.set_dirty();
+                cache.insert_page(0, page);
+                cache.update_end(self.inner.size());
+            }
+            cache
+        })
     }
 
     fn allocated_pages(&self) -> usize {
-        self.cache.get().map_or(0, |cache| cache.get_pages().rlock().len())
+        if let Some(cache) = self.cache.get() {
+            return cache.get_pages().rlock().len();
+        }
+        let first = self.first.lock();
+        self.cache.get().map_or_else(|| usize::from(first.is_some()),
+            |cache| cache.get_pages().rlock().len())
     }
 
     /// create a new tmp inode
@@ -64,7 +85,7 @@ impl TmpInode {
         let cache = spin::Once::new();
         let symlink_path = SpinLock::new(String::new());
         Arc::new(Self {
-            inner, cache, symlink_path,
+            inner, cache, first: SpinLock::new(None), symlink_path,
             memfd: seals.map(|seals| SpinLock::new(MemfdState { seals, shared_writers: 0 })),
             user_xattrs: SpinLock::new(BTreeMap::new()) })
     }
@@ -274,6 +295,14 @@ impl TmpInode {
         let max_read = cmp::min(buf.len(), size - offset);
         let end_pos = offset + max_read;
         let start_page = offset & !(PAGE_SIZE - 1);
+        if end_pos <= PAGE_SIZE && self.cache.get().is_none() {
+            let first = self.first.lock();
+            if let Some(frame) = first.as_ref() {
+                let src = frame.range_ppn.get_slice::<u8>();
+                crate::utils::fast_copy(&mut buf[..max_read], &src[offset..end_pos]);
+                return max_read;
+            }
+        }
         let pages = self.page_cache().get_pages().rlock();
         if end_pos - start_page <= PAGE_SIZE {
             let dst = &mut buf[..max_read];
@@ -331,6 +360,33 @@ impl TmpInode {
             return Ok(0);
         }
         let quota = sb.as_ref().and_then(|sb| sb.inner().page_quota.as_ref());
+        let end = offset + buf.len();
+        if end <= PAGE_SIZE && self.cache.get().is_none() {
+            let mut first = self.first.lock();
+            if self.cache.get().is_none() {
+                if first.is_none() {
+                    if quota.is_some_and(|q| !q.reserve(1)) {
+                        return Err(SysError::ENOSPC);
+                    }
+                    let Some(frame) = crate::mm::allocator::frames_alloc(1) else {
+                        if let Some(q) = quota {
+                            q.release(1);
+                        }
+                        return Err(SysError::ENOMEM);
+                    };
+                    let bytes = frame.range_ppn.get_slice_mut::<u8>();
+                    crate::utils::fast_zero(&mut bytes[..offset]);
+                    crate::utils::fast_zero(&mut bytes[end..]);
+                    *first = Some(frame);
+                }
+                let dst = first.as_ref().unwrap().range_ppn.get_slice_mut::<u8>();
+                crate::utils::fast_copy(&mut dst[offset..end], buf);
+                if end > self.inner.size() {
+                    self.inner.set_size(end);
+                }
+                return Ok(buf.len());
+            }
+        }
         let cache = self.page_cache();
         let mut pages = cache.get_pages().wlock();
         let mut written = 0;
@@ -383,7 +439,11 @@ impl TmpInode {
 
 impl Drop for TmpInode {
     fn drop(&mut self) {
-        self.release_pages(self.allocated_pages());
+        if let Some(sb) = self.inner.super_block.as_ref().and_then(Weak::upgrade) {
+            if let Some(quota) = &sb.inner().page_quota {
+                quota.release(self.allocated_pages());
+            }
+        }
     }
 }
 

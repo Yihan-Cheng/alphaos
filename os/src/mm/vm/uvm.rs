@@ -244,7 +244,7 @@ impl UserVmSpace {
     }
 
     pub fn reset_heap_break(&mut self, new_brk: VirtAddr) -> VirtAddr {
-        if new_brk.0 == 0 {
+        if new_brk.0 == 0 || new_brk == self.brk.end {
             return self.brk.end;
         }
         if new_brk < self.brk.start
@@ -521,6 +521,12 @@ impl UserVmSpace {
                 // Eager ELF segments without a backing file cannot be refaulted.
                 if area.vma_type == UserVmAreaType::Data {
                     return Err(SysError::EINVAL);
+                }
+                if (start..end) == area.range_vpn() {
+                    area.unmap(&mut self.page_table, self.asid);
+                    area.frames.clear();
+                    start = end;
+                    continue;
                 }
                 // A large reserved thread stack often has only one resident
                 // page. Iterate the populated keys instead of the reservation.
@@ -806,6 +812,15 @@ impl UserVmSpace {
                 cur = VirtPageNum(fault_vpn.0 + 1);
             }
             let slot = if write { &mut self.verified_write } else { &mut self.verified_read };
+            // Sequential I/O often validates adjacent slices of the same
+            // buffer. Merge only touching or overlapping verified ranges.
+            for range in slot.iter_mut() {
+                if range.start <= end.0 && first <= range.end {
+                    range.start = range.start.min(first);
+                    range.end = range.end.max(end.0);
+                    return Ok(());
+                }
+            }
             slot[1] = core::mem::replace(&mut slot[0], first..end.0);
             return Ok(());
         }
@@ -1049,8 +1064,11 @@ impl UserVmArea {
     }
 
     fn unmap(&self, page_table: &mut PageTable, asid: usize) {
+        if self.frames.is_empty() {
+            return;
+        }
         // Keep frames pinned until all stale translations have been removed.
-        let batch = !cfg!(feature = "smp") && self.frames.len() >= 8;
+        let batch = !cfg!(feature = "smp") && self.frames.len() >= 4;
         if !batch {
             for &vpn in self.frames.keys() {
                 let _ = page_table.unmap(vpn);
@@ -1538,8 +1556,12 @@ fn map_anon_fault(
     vpn: VirtPageNum,
     access: PageFaultAccessType,
 ) -> Result<(), ()> {
-    const MAX_RUN: usize = 16;
-    let count = (vma.range_va.end.ceil().0 - vpn.0).min(MAX_RUN).min(512 - (vpn.0 & 511));
+    // A large run is only worthwhile on an established sequential stream.
+    // Preserve demand paging for sparse allocations.
+    const MAX_RUN: usize = 32;
+    let limit = if vma.frames.len() >= 16 && vma.frames.last_key_value()
+        .is_some_and(|(last, _)| last.0 + 1 == vpn.0) { MAX_RUN } else { 8 };
+    let count = (vma.range_va.end.ceil().0 - vpn.0).min(limit).min(512 - (vpn.0 & 511));
     if count > 1 && vpn > vma.range_va.start.floor()
         && !vma.map_flags.contains(MapFlags::SHARED)
         && vma.frames.contains_key(&(vpn - 1))
