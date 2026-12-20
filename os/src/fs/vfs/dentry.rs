@@ -7,11 +7,29 @@ use crate::{fs::{vfs::{dentry, inode::InodeMode}, OpenFlags}, sync::mutex::SpinL
 use super::{superblock, File, Inode, SuperBlock};
 
 use alloc::{
+    boxed::Box,
     collections::btree_map::BTreeMap, format, string::{String, ToString}, sync::{Arc, Weak}, vec::Vec
 };
 use log::{info, warn};
 use hashbrown::HashMap;
 
+
+type ChildMap = HashMap<Arc<str>, Arc<dyn Dentry>>;
+
+// A leaf has no children. Keep the hash table outside its allocation.
+pub struct Children(SpinLock<Option<Box<ChildMap>>>);
+
+impl Children {
+    fn new() -> Self { Self(SpinLock::new(None)) }
+
+    pub(super) fn lock(&self) -> impl core::ops::DerefMut<Target = Option<Box<ChildMap>>> + '_ {
+        self.0.lock()
+    }
+
+    fn any(&self, test: impl FnMut(&Arc<dyn Dentry>) -> bool) -> bool {
+        self.lock().as_ref().is_some_and(|map| map.values().any(test))
+    }
+}
 
 /// basic dentry object
 pub struct DentryInner {
@@ -23,7 +41,7 @@ pub struct DentryInner {
     /// in the case of mount a fs under another fs
     /// we cannot get the child using inode
     /// thats why we need children field
-    pub children: SpinLock<HashMap<Arc<str>, Arc<dyn Dentry>>>,
+    pub children: Children,
     /// state (0 = USED, 1 = UNUSED, 2 = NEGATIVE)
     pub state: AtomicU8,
     /// Fast atomic flag indicating whether `mounted` is `Some`
@@ -44,7 +62,7 @@ impl DentryInner {
         Self {
             location: SpinLock::new((Arc::from(name), parent.map(|p| Arc::downgrade(&p)))),
             inode,
-            children: SpinLock::new(HashMap::new()),
+            children: Children::new(),
             state: AtomicU8::new(DentryState::UNUSED as u8),
             has_mount: AtomicBool::new(false),
             is_mount_root_flag: AtomicBool::new(false),
@@ -122,26 +140,36 @@ pub trait Dentry: Send + Sync {
     fn children(&self) -> BTreeMap<String, Arc<dyn Dentry>> {
         // Keep directory enumeration deterministic, without tree walks on
         // every path lookup, insertion and removal.
-        self.dentry_inner().children.lock().iter()
+        self.dentry_inner().children.lock().iter().flat_map(|map| map.iter())
             .map(|(name, entry)| (name.to_string(), entry.clone())).collect()
     }
     /// get a child
     fn get_child(&self, name: &str) -> Option<Arc<dyn Dentry>> {
-        self.dentry_inner().children.lock().get(name).cloned()
+        self.dentry_inner().children.lock().as_ref()?.get(name).cloned()
+    }
+    /// Reserve before publishing a new tmpfs inode. Do not allow table
+    /// growth to turn a recoverable allocation failure into a kernel panic.
+    fn reserve_child(&self) -> Result<(), SysError> {
+        let mut slot = self.dentry_inner().children.lock();
+        if slot.is_none() {
+            *slot = Some(Box::try_new(HashMap::new()).map_err(|_| SysError::ENOMEM)?);
+        }
+        slot.as_mut().unwrap().try_reserve(1).map_err(|_| SysError::ENOMEM)
     }
     /// add a child
     fn add_child(&self, child: Arc<dyn Dentry>) {
         let name = child.name_key();
-        if self.dentry_inner().children.lock().insert(name, child).is_some() {
+        if self.dentry_inner().children.lock().get_or_insert_with(Default::default).insert(name, child).is_some() {
             invalidate_parent();
         }
     }
     /// Remove the published name from this directory.
     fn remove_child(&self, name: &str) {
-        let mut children = self.dentry_inner().children.lock();
+        let mut slot = self.dentry_inner().children.lock();
+        let Some(children) = slot.as_mut() else { return };
         children.remove(name);
         if children.is_empty() && children.capacity() > 128 {
-            *children = HashMap::new();
+            *slot = None;
         }
     }
     fn name_key(&self) -> Arc<str> {
@@ -246,7 +274,7 @@ impl dyn Dentry {
 
     pub fn has_active_children(&self) -> bool {
         if self.bind_backing().is_none() {
-            return self.dentry_inner().children.lock().values().any(|child| !child.is_negative());
+            return self.dentry_inner().children.any(|child| !child.is_negative());
         }
         self.children().values().any(|child| !child.is_negative())
     }
@@ -256,14 +284,14 @@ impl dyn Dentry {
     }
 
     fn children_contain_mount(&self) -> bool {
-        self.dentry_inner().children.lock().values().any(|child| {
+        self.dentry_inner().children.any(|child| {
             child.dentry_inner().mounted.lock().is_some()
                 || super::bind::mounted_at(child.as_ref()).is_some() || child.children_contain_mount()
         })
     }
 
     pub fn mount_tree_busy(&self) -> bool {
-        self.dentry_inner().children.lock().values().any(|child| {
+        self.dentry_inner().children.any(|child| {
             Arc::strong_count(child) > 1
                 || child.dentry_inner().mounted.lock().is_some()
                 || super::bind::mounted_at(child.as_ref()).is_some()

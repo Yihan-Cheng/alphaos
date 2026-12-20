@@ -97,6 +97,14 @@ impl CachedHeap {
         self.buddy.alloc(needed)
     }
 
+    pub(super) fn live_bytes(&self) -> usize {
+        let allocated = self.buddy.stats_alloc_actual();
+        if allocated < 128 * 1024 * 1024 { return allocated; }
+        let cached: usize = self.counts.iter().enumerate()
+            .map(|(i, n)| n << (i + MIN_ORDER)).sum();
+        allocated.saturating_sub(cached)
+    }
+
     pub(super) fn alloc(&mut self, mut layout: Layout) -> Result<NonNull<u8>, ()> {
         if let Some(class) = Self::class(layout) {
             if let Some(ptr) = self.pop(class) {

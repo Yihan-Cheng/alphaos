@@ -3,7 +3,7 @@
 use core::cmp;
 use hal::addr::RangePPNHal;
 
-use alloc::{collections::BTreeMap, string::{String, ToString}, sync::{Arc, Weak}, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, string::{String, ToString}, sync::{Arc, Weak}, vec::Vec};
 
 use crate::{config::{BLOCK_SIZE, PAGE_SIZE}, fs::{page::{cache::PageCache, page::Page}, vfs::{inode::InodeMode, Inode, InodeInner}, Kstat, StatxTimestamp, SuperBlock, Xstat, XstatMask}, sync::mutex::SpinLock, syscall::SysError};
 
@@ -27,16 +27,22 @@ impl Drop for MemfdMapping {
     }
 }
 
+struct TmpExtras {
+    symlink_path: SpinLock<String>,
+    user_xattrs: SpinLock<BTreeMap<Vec<u8>, Vec<u8>>>,
+}
+
 pub struct TmpInode {
     inner: InodeInner,
     // A small ordinary file needs just the frame. Once a mapping or a
     // second page needs the cache, transfer that same frame exactly once.
     first: SpinLock<Option<crate::mm::FrameTracker>>,
     cache: spin::Once<Arc<PageCache>>,
-    memfd: Option<SpinLock<MemfdState>>,
-    symlink_path: SpinLock<String>,
-    pub(crate) user_xattrs: SpinLock<BTreeMap<Vec<u8>, Vec<u8>>>,
+    memfd: Option<Box<SpinLock<MemfdState>>>,
+    extras: spin::Once<Box<TmpExtras>>,
 }
+
+const _: () = assert!(size_of::<TmpInode>() + 2 * size_of::<usize>() <= 256);
 
 unsafe impl Send for TmpInode {}
 unsafe impl Sync for TmpInode {}
@@ -72,22 +78,33 @@ impl TmpInode {
 
     /// create a new tmp inode
     pub fn new(super_block: Weak<dyn SuperBlock>, mode: InodeMode) -> Arc<Self> {
-        Self::new_with_seals(super_block, mode, None)
+        Arc::new(Self::with_seals(super_block, mode, None))
     }
 
     pub fn new_memfd(super_block: Weak<dyn SuperBlock>, sealing: bool) -> Arc<Self> {
-        Self::new_with_seals(super_block, InodeMode::FILE | InodeMode::from_bits_truncate(0o777),
-            Some(if sealing { 0 } else { SEAL_SEAL }))
+        Arc::new(Self::with_seals(super_block, InodeMode::FILE | InodeMode::from_bits_truncate(0o777),
+            Some(if sealing { 0 } else { SEAL_SEAL })))
     }
 
-    fn new_with_seals(super_block: Weak<dyn SuperBlock>, mode: InodeMode, seals: Option<u32>) -> Arc<Self> {
-        let inner = InodeInner::new(Some(super_block), mode, 0);
-        let cache = spin::Once::new();
-        let symlink_path = SpinLock::new(String::new());
-        Arc::new(Self {
-            inner, cache, first: SpinLock::new(None), symlink_path,
-            memfd: seals.map(|seals| SpinLock::new(MemfdState { seals, shared_writers: 0 })),
-            user_xattrs: SpinLock::new(BTreeMap::new()) })
+    fn with_seals(super_block: Weak<dyn SuperBlock>, mode: InodeMode, seals: Option<u32>) -> Self {
+        Self {
+            inner: InodeInner::new(Some(super_block), mode, 0),
+            cache: spin::Once::new(),
+            first: SpinLock::new(None),
+            memfd: seals.map(|seals| Box::new(SpinLock::new(MemfdState { seals, shared_writers: 0 }))),
+            extras: spin::Once::new(),
+        }
+    }
+
+    fn extras(&self) -> &TmpExtras {
+        self.extras.call_once(|| Box::new(TmpExtras {
+            symlink_path: SpinLock::new(String::new()),
+            user_xattrs: SpinLock::new(BTreeMap::new()),
+        }))
+    }
+
+    pub(crate) fn user_xattrs(&self) -> &SpinLock<BTreeMap<Vec<u8>, Vec<u8>>> {
+        &self.extras().user_xattrs
     }
 
     pub fn seals(&self) -> Result<u32, SysError> {
@@ -481,7 +498,7 @@ impl Inode for TmpInode {
     fn create(&self, _name: &str, mode: InodeMode) -> Result<Arc<dyn Inode>, SysError> {
         self.check_write_mount()?;
         let sb = self.inode_inner().super_block.clone().unwrap();
-        Ok(TmpInode::new(sb, mode))
+        Ok(Arc::try_new(Self::with_seals(sb, mode, None)).map_err(|_| SysError::ENOMEM)?)
     }
 
     fn remove(&self, _name: &str, _mode: InodeMode) -> Result<usize, i32> {
@@ -609,13 +626,13 @@ impl Inode for TmpInode {
         self.check_write_mount()?;
         let sb = self.inode_inner().super_block.clone().unwrap();
         let inode = TmpInode::new(sb, InodeMode::LINK);
-        inode.symlink_path.lock().push_str(target_path);
+        inode.extras().symlink_path.lock().push_str(target_path);
         Ok(inode)
     }
 
     fn readlink(&self) -> Result<String, SysError> {
         assert_eq!(self.inode_type(), InodeMode::LINK);
-        Ok(self.symlink_path.lock().to_string())
+        Ok(self.extras().symlink_path.lock().to_string())
     }
 
     fn link(&self, _target: &str) -> Result<usize, SysError> {

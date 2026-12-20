@@ -404,6 +404,12 @@ fn create_entry(
     let parent = dentry.parent().ok_or(SysError::ENOENT)?;
     let parent_inode = parent.inode().ok_or(SysError::ENOENT)?;
     let (mode, gid) = creation_attrs(task, mode, kind, parent_inode.as_ref());
+    if parent.children_resident() {
+        if !crate::mm::allocator::heap_allocator::metadata_headroom() {
+            return Err(SysError::ENOMEM);
+        }
+        parent.reserve_child()?;
+    }
     let inode = parent_inode.create(name, mode)?;
     inode.inode_inner().set_mode(mode);
     inode.inode_inner().set_uid(task.euid() as u32);
@@ -2125,7 +2131,7 @@ pub fn sys_xattr(id: super::SyscallId, args: [usize; 6]) -> SysResult {
             value.try_reserve_exact(args[3]).map_err(|_| SysError::ENOMEM)?;
             value.extend_from_slice(buf.to_ref());
         }
-        let mut attrs = tmp.user_xattrs.lock();
+        let mut attrs = tmp.user_xattrs().lock();
         match (attrs.get(&name), flags) {
             (Some(_), XATTR_CREATE) => return Err(SysError::EEXIST),
             (None, XATTR_REPLACE) => return Err(SysError::ENODATA),
@@ -2140,11 +2146,11 @@ pub fn sys_xattr(id: super::SyscallId, args: [usize; 6]) -> SysResult {
         return Ok(0);
     }
     if removing {
-        tmp.user_xattrs.lock().remove(&name).ok_or(SysError::ENODATA)?;
+        tmp.user_xattrs().lock().remove(&name).ok_or(SysError::ENODATA)?;
         return Ok(0);
     }
 
-    let attrs = tmp.user_xattrs.lock();
+    let attrs = tmp.user_xattrs().lock();
     let (ptr, size) = if listing { (args[1], args[2]) } else { (args[2], args[3]) };
     let bytes = if listing {
         let length: usize = attrs.keys().map(|key| key.len() + 1).sum();
