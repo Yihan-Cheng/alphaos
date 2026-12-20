@@ -263,6 +263,13 @@ impl FloatContextHal for FloatContext {
         if self.need_restore == 0 {
             return;
         }
+        #[cfg(not(feature = "smp"))]
+        let cpuid = 0;
+        #[cfg(feature = "smp")]
+        let cpuid = register::cpuid::read().core_id();
+        if !unsafe { FP_REG_DIRTY[cpuid] } {
+            return;
+        }
         self.need_restore = 0;
         //warn!("FP restore");
         let last_fpe = register::euen::read().fpe();
@@ -313,6 +320,11 @@ impl FloatContextHal for FloatContext {
     }
 
     fn yield_task(&mut self) {
+        #[cfg(not(feature = "smp"))]
+        let cpuid = 0;
+        #[cfg(feature = "smp")]
+        let cpuid = register::cpuid::read().core_id();
+        unsafe { FP_REG_DIRTY[cpuid] = false; }
         if self.need_save != 0 {
             self.save();
             self.need_restore = 1;

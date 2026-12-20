@@ -529,11 +529,24 @@ impl UserVmSpace {
                     continue;
                 }
                 // A large reserved thread stack often has only one resident
-                // page. Iterate the populated keys instead of the reservation.
+                // page. Iterate the populated keys instead of the reservation,
+                // batching TLB invalidation when discarding many pages.
+                let mut flushed_pages = [VirtPageNum(0); 8];
+                let mut unmapped = 0usize;
                 while let Some((&vpn, _)) = area.frames.range(start..end).next() {
                     self.page_table.unmap(vpn).map_err(|_| SysError::EFAULT)?;
-                    unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
+                    if unmapped < flushed_pages.len() {
+                        flushed_pages[unmapped] = vpn;
+                    }
+                    unmapped += 1;
                     area.frames.remove(&vpn);
+                }
+                if unmapped >= flushed_pages.len() {
+                    unsafe { Instruction::tlb_flush_asid(self.asid); }
+                } else {
+                    for &vpn in &flushed_pages[..unmapped] {
+                        unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
+                    }
                 }
             }
             start = end;
@@ -1413,6 +1426,7 @@ impl PageFaultProcessor {
                 frames.insert(vpn, page.frame());
             }
         }
+        #[cfg(target_arch = "loongarch64")]
         unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
         Ok(())
     }
@@ -1445,6 +1459,7 @@ impl PageFaultProcessor {
             page.set_dirty();
         }
         frames.insert(vpn, page.frame());
+        #[cfg(target_arch = "loongarch64")]
         unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
         Ok(())
     }
@@ -1475,6 +1490,7 @@ impl PageFaultProcessor {
             page.set_dirty();
         }
         frames.insert(vpn, page.frame());
+        #[cfg(target_arch = "loongarch64")]
         unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
         Ok(())
     }

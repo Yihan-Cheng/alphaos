@@ -502,16 +502,9 @@ pub fn sys_fork() -> isize {
     new_pid as isize
 }
 
-/// clone a new process/thread/ using clone flags
+/// Synchronous clone body for non-CLONE_VFORK calls (fork, pthread_create).
 #[cfg(target_arch="riscv64")]
-pub async fn sys_clone(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, tls: VirtAddr, child_tid: VirtAddr) -> SysResult {
-    // info!("[sys_clone]: into clone, stack addr: {:#x}, parent tid: {:?}", stack.0, parent_tid);
-    let exit_signal = (flags & 0xff) as u32;
-    let _signo = if exit_signal > 0 && exit_signal <= 64 {
-        SigSet::from_bits_truncate(1 << (exit_signal - 1))
-    } else {
-        SigSet::empty()
-    };
+pub fn sys_clone_sync(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, tls: VirtAddr, child_tid: VirtAddr) -> SysResult {
     let flags = CloneFlags::from_bits_truncate(flags & !0xff);
     let task = current_task().unwrap();
     let new_task = task.fork(flags);
@@ -531,12 +524,7 @@ pub async fn sys_clone(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, tls: V
         user_ptr.write(new_tid as u32);
     }
     if flags.contains(CloneFlags::CHILD_SETTID) {
-        // If a thread is started using clone(2) with the
-        // CLONE_CHILD_SETTID flag, set_child_tid is set to the value
-        // passed in the ctid argument of that system call.
         new_task.tid_address().set_child_tid = Some(child_tid.0);
-        // When set_child_tid is set, the very first thing the new
-        // thread does is to write its thread ID at this address.
         let user_ptr = UserPtrRaw::new(child_tid.0 as *mut u32)
             .ensure_write(&mut task.get_vm_space().lock())
             .ok_or(SysError::EFAULT)?;
@@ -545,69 +533,69 @@ pub async fn sys_clone(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, tls: V
     if flags.contains(CloneFlags::CHILD_CLEARTID) {
         new_task.tid_address().clear_child_tid = Some(child_tid.0);
     }
-    // todo: more flags...
     if flags.contains(CloneFlags::SETTLS) {
         *new_task.get_trap_cx().tp() = tls.0;
     }
     spawn_user_task(new_task);
-    if flags.contains(CloneFlags::VFORK) {
+    Ok(new_tid as isize)
+}
+
+/// clone a new process/thread/ using clone flags
+#[cfg(target_arch="riscv64")]
+pub async fn sys_clone(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, tls: VirtAddr, child_tid: VirtAddr) -> SysResult {
+    let res = sys_clone_sync(flags, stack, parent_tid, tls, child_tid)?;
+    if CloneFlags::from_bits_truncate(flags & !0xff).contains(CloneFlags::VFORK) {
         suspend_now().await;
     }
+    Ok(res)
+}
+
+/// Synchronous clone body for non-CLONE_VFORK calls (fork, pthread_create).
+#[cfg(target_arch="loongarch64")]
+pub fn sys_clone_sync(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, child_tid: VirtAddr, tls: VirtAddr) -> SysResult {
+    let flags = CloneFlags::from_bits_truncate(flags & !0xff);
+    let task = current_task().unwrap();
+    let new_task = task.fork(flags);
+    new_task.get_trap_cx().set_ret_nth(0, 0);
+    let new_tid = new_task.tid();
+    task.get_trap_cx().set_ret_nth(0, new_tid);
+    // set new stack
+    if stack.0 != 0 {
+        *new_task.get_trap_cx().sp() = stack.0;
+    }
+
+    // set parent tid and child tid
+    if flags.contains(CloneFlags::PARENT_SETTID) {
+        let user_ptr = UserPtrRaw::new(parent_tid.0 as *mut u32)
+            .ensure_write(&mut task.get_vm_space().lock())
+            .ok_or(SysError::EFAULT)?;
+        user_ptr.write(new_tid as u32);
+    }
+    if flags.contains(CloneFlags::CHILD_SETTID) {
+        new_task.tid_address().set_child_tid = Some(child_tid.0);
+        let user_ptr = UserPtrRaw::new(child_tid.0 as *mut u32)
+            .ensure_write(&mut task.get_vm_space().lock())
+            .ok_or(SysError::EFAULT)?;
+        user_ptr.write(new_tid as u32);
+    }
+    if flags.contains(CloneFlags::CHILD_CLEARTID) {
+        new_task.tid_address().clear_child_tid = Some(child_tid.0);
+    }
+    if flags.contains(CloneFlags::SETTLS) {
+        *new_task.get_trap_cx().tp() = tls.0;
+    }
+    spawn_user_task(new_task);
     Ok(new_tid as isize)
 }
 
 /// clone a new process/thread/ using clone flags
 #[cfg(target_arch="loongarch64")]
 pub async fn sys_clone(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, child_tid: VirtAddr, tls: VirtAddr) -> SysResult {
-    // info!("[sys_clone]: into clone, stack addr: {:#x}, parent tid: {:?}", stack.0, parent_tid);
-    let exit_signal = (flags & 0xff) as u32;
-    let _signo = if exit_signal > 0 && exit_signal <= 64 {
-        SigSet::from_bits_truncate(1 << (exit_signal - 1))
-    } else {
-        SigSet::empty()
-    };
-    let flags = CloneFlags::from_bits_truncate(flags & !0xff);
-    let task = current_task().unwrap();
-    let new_task = task.fork(flags);
-    new_task.get_trap_cx().set_ret_nth(0, 0);
-    let new_tid = new_task.tid();
-    task.get_trap_cx().set_ret_nth(0, new_tid);
-    // set new stack
-    if stack.0 != 0 {
-        *new_task.get_trap_cx().sp() = stack.0;
-    }
-
-    // set parent tid and child tid
-    if flags.contains(CloneFlags::PARENT_SETTID) {
-        let user_ptr = UserPtrRaw::new(parent_tid.0 as *mut u32)
-            .ensure_write(&mut task.get_vm_space().lock())
-            .ok_or(SysError::EFAULT)?;
-        user_ptr.write(new_tid as u32);
-    }
-    if flags.contains(CloneFlags::CHILD_SETTID) {
-        // If a thread is started using clone(2) with the
-        // CLONE_CHILD_SETTID flag, set_child_tid is set to the value
-        // passed in the ctid argument of that system call.
-        new_task.tid_address().set_child_tid = Some(child_tid.0);
-        // When set_child_tid is set, the very first thing the new
-        // thread does is to write its thread ID at this address.
-        let user_ptr = UserPtrRaw::new(child_tid.0 as *mut u32)
-            .ensure_write(&mut task.get_vm_space().lock())
-            .ok_or(SysError::EFAULT)?;
-        user_ptr.write(new_tid as u32);
-    }
-    if flags.contains(CloneFlags::CHILD_CLEARTID) {
-        new_task.tid_address().clear_child_tid = Some(child_tid.0);
-    }
-    // todo: more flags...
-    if flags.contains(CloneFlags::SETTLS) {
-        *new_task.get_trap_cx().tp() = tls.0;
-    }
-    spawn_user_task(new_task);
-    if flags.contains(CloneFlags::VFORK) {
+    let res = sys_clone_sync(flags, stack, parent_tid, child_tid, tls)?;
+    if CloneFlags::from_bits_truncate(flags & !0xff).contains(CloneFlags::VFORK) {
         suspend_now().await;
     }
-    Ok(new_tid as isize)
+    Ok(res)
 }
 
 /// execve() executes the program referred to by pathname.  This

@@ -31,10 +31,14 @@ pub(crate) fn may_have_waiters() -> bool {
 }
 
 fn add_awaiter(fm: &mut FutexManager, task: &Arc<TaskControlBlock>, key: FutexHashKey, mask: u32) {
-    task.with_mut_sig_manager(|s| {
-        s.wake_sigs = !s.blocked_sigs | crate::signal::SigSet::SIGKILL | crate::signal::SigSet::SIGSTOP;
+    if task.signal_work.load(Ordering::Acquire) {
+        task.with_mut_sig_manager(|s| {
+            s.wake_sigs = !s.blocked_sigs | crate::signal::SigSet::SIGKILL | crate::signal::SigSet::SIGSTOP;
+            task.set_interruptable();
+        });
+    } else {
         task.set_interruptable();
-    });
+    }
     fm.add_waiter(
         &key,
         FutexWaiter { 
@@ -535,8 +539,8 @@ impl BuildHasher for FutexHashKeyBuilder {
 #[allow(missing_docs, unused)]
 pub struct FutexManager {
     futexs: HashMap<FutexHashKey, VecDeque<FutexWaiter>, FutexHashKeyBuilder>,
-    // Keep at most one small, empty allocation across wait/wake pairs.
-    spare: VecDeque<FutexWaiter>,
+    // Recycle small empty waiter queues across contended wait/wake cycles.
+    spare: Vec<VecDeque<FutexWaiter>>,
 }
 
 #[allow(missing_docs, unused)]
@@ -544,13 +548,14 @@ impl FutexManager {
     pub const fn new() -> Self {
         Self {
             futexs: HashMap::with_hasher(FutexHashKeyBuilder),
-            spare: VecDeque::new(),
+            spare: Vec::new(),
         }
     }
 
     pub fn add_waiter(&mut self, key: &FutexHashKey, waiter: FutexWaiter) {
+        let spare = &mut self.spare;
         self.futexs.entry(*key)
-            .or_insert_with(|| core::mem::take(&mut self.spare))
+            .or_insert_with(|| spare.pop().unwrap_or_default())
             .push_back(waiter);
         ACTIVE_FUTEX_WAITERS.fetch_add(1, Ordering::Release);
     }
@@ -558,8 +563,8 @@ impl FutexManager {
     fn remove_empty_queue(&mut self, key: &FutexHashKey) {
         if let Some(queue) = self.futexs.remove(key) {
             debug_assert!(queue.is_empty());
-            if queue.capacity() <= 4 && self.spare.capacity() == 0 {
-                self.spare = queue;
+            if queue.capacity() > 0 && queue.capacity() <= 16 && self.spare.len() < 16 {
+                self.spare.push(queue);
             }
         }
     }
