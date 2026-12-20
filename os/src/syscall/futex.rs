@@ -77,17 +77,31 @@ fn wake_key(key: &FutexHashKey, val: u32) -> SysResult {
     futex_manager().wake(key, val)
 }
 
-/// Only a plain WAKE can complete synchronously here. Still validate the
-/// futex address before checking the empty-queue hint.
-pub(super) fn try_wake(addr: usize, op: i32, count: u32) -> Option<SysResult> {
-    if op & !FUTEX_PRIVATE_FLAG_BITMASK != FutexOp::Wake as i32 {
-        return None;
+/// Fast synchronous futex path for plain WAKE and non-sleeping WAIT
+/// (`*uaddr != val` with no timeout), avoiding the async `sys_futex` future.
+pub(super) fn try_fast(addr: usize, op: i32, val: u32, timeout_ptr: usize) -> Option<SysResult> {
+    let base = op & !(FUTEX_PRIVATE_FLAG_BITMASK | FUTEX_CLOCK_REALTIME_BITMASK);
+    let is_private = op & FUTEX_PRIVATE_FLAG_BITMASK != 0;
+    let is_realtime = op & FUTEX_CLOCK_REALTIME_BITMASK != 0;
+    if base == FutexOp::Wake as i32 && !is_realtime {
+        if addr == 0 || addr & 3 != 0 {
+            return Some(Err(SysError::EINVAL));
+        }
+        return Some(resolve_key(addr, is_private).and_then(|key| wake_key(&key, val)));
     }
-    if addr == 0 || addr & 3 != 0 {
-        return Some(Err(SysError::EINVAL));
+    if (base == FutexOp::Wait as i32 || base == FutexOp::WaitBitset as i32) && timeout_ptr == 0 {
+        if addr == 0 || addr & 3 != 0 {
+            return Some(Err(SysError::EINVAL));
+        }
+        if let Err(e) = resolve_key(addr, is_private) {
+            return Some(Err(e));
+        }
+        let uaddr = unsafe { &*(addr as *const AtomicU32) };
+        if uaddr.load(Ordering::Acquire) != val {
+            return Some(Err(SysError::EAGAIN));
+        }
     }
-    Some(resolve_key(addr, op & FUTEX_PRIVATE_FLAG_BITMASK != 0)
-        .and_then(|key| wake_key(&key, count)))
+    None
 }
 
 /// get futex

@@ -40,6 +40,16 @@ async fn read_with_signals<T>(
             return Poll::Ready(result);
         }
         let task = current_task().unwrap();
+        // Fast-path: wake_sigs is kept synced with !blocked_sigs across normal
+        // syscalls, so when no signal is pending we can avoid locking sig_manager
+        // (SpinNoIrqLock = 2 CSR ops) on every blocking pipe/socket read.
+        if !task.signal_work.load(core::sync::atomic::Ordering::Acquire) {
+            if !armed {
+                task.set_interruptable();
+                armed = true;
+            }
+            return Poll::Pending;
+        }
         let mut manager = task.sig_manager.lock();
         let deliverable = !manager.get_sigmask();
         if !armed {
@@ -61,8 +71,8 @@ async fn read_with_signals<T>(
 // Resolve the descriptor once. A blocked operation keeps the same file
 // and verified slice even if another thread closes and reuses this fd.
 pub(crate) enum StreamIo {
-    Read(Arc<dyn File>, crate::mm::UserSlice<u8, crate::mm::WriteMark>),
-    Write(Arc<dyn File>, crate::mm::UserSlice<u8, crate::mm::ReadMark>),
+    Read(Arc<dyn File>, crate::mm::UserSlice<u8, crate::mm::WriteMark>, bool),
+    Write(Arc<dyn File>, crate::mm::UserSlice<u8, crate::mm::ReadMark>, bool),
 }
 
 impl StreamIo {
@@ -71,8 +81,8 @@ impl StreamIo {
         let n = result?;
         if n != 0 && fanotify::has_groups() {
             match self {
-                Self::Read(file, _) => fanotify::emit(file, fanotify::ACCESS),
-                Self::Write(file, _) => fanotify::emit(file, fanotify::MODIFY),
+                Self::Read(file, _, _) => fanotify::emit(file, fanotify::ACCESS),
+                Self::Write(file, _, _) => fanotify::emit(file, fanotify::MODIFY),
             }
         }
         Ok(n as isize)
@@ -81,33 +91,52 @@ impl StreamIo {
     // PollIo retains only a waker on Pending. The same waker can be
     // registered again when the ordinary interruptible wait is armed.
     #[inline]
-    fn try_now(&self, cx: &mut core::task::Context<'_>) -> Option<SysResult> {
-        let poll = match self {
-            Self::Read(file, user) => file.poll_io()?.poll_read(cx, user.to_mut()),
-            Self::Write(file, user) => file.poll_io()?.poll_write(cx, user.to_ref()),
+    fn try_now(&mut self, cx: &mut core::task::Context<'_>) -> Option<SysResult> {
+        let (poll, polled_flag) = match self {
+            Self::Read(file, user, polled) => (file.poll_io()?.poll_read(cx, user.to_mut()), polled),
+            Self::Write(file, user, polled) => (file.poll_io()?.poll_write(cx, user.to_ref()), polled),
         };
         match poll {
             Poll::Ready(result) => Some(self.complete(result)),
-            Poll::Pending => None,
+            Poll::Pending => {
+                *polled_flag = true;
+                None
+            }
         }
     }
 
     pub(crate) async fn resume(mut self) -> SysResult {
         let result = match &mut self {
-            Self::Read(file, user) => {
+            Self::Read(file, user, already_polled) => {
                 let buf = user.to_mut();
                 if let Some(io) = file.poll_io() {
-                    read_with_signals(poll_fn(|cx| io.poll_read(cx, buf))).await
+                    // On single-core, start_stream() just registered this task's real
+                    // waker and saw Pending; skip the redundant immediate second poll.
+                    let mut skip_first = !cfg!(feature = "smp") && *already_polled;
+                    read_with_signals(poll_fn(|cx| {
+                        if skip_first {
+                            skip_first = false;
+                            return Poll::Pending;
+                        }
+                        io.poll_read(cx, buf)
+                    })).await
                 } else if let Some(udp) = udp_file(file.as_ref()) {
                     read_with_signals(udp.recv(buf)).await.map(|r| r.0)
                 } else {
                     read_with_signals(file.read(buf)).await
                 }
             }
-            Self::Write(file, user) => {
+            Self::Write(file, user, already_polled) => {
                 let buf = user.to_ref();
                 if let Some(io) = file.poll_io() {
-                    poll_fn(|cx| io.poll_write(cx, buf)).await
+                    let mut skip_first = !cfg!(feature = "smp") && *already_polled;
+                    poll_fn(|cx| {
+                        if skip_first {
+                            skip_first = false;
+                            return Poll::Pending;
+                        }
+                        io.poll_write(cx, buf)
+                    }).await
                 } else if let Some(udp) = udp_file(file.as_ref()) {
                     udp.send(buf).await
                 } else {
@@ -129,12 +158,12 @@ pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: 
         return Ok(core::ops::ControlFlow::Break(0));
     }
     let raw = UserSliceRaw::new(ptr as *mut u8, len);
-    let op = {
+    let mut op = {
         let mut vm = task.get_vm_space().lock();
         if write {
-            StreamIo::Write(file, raw.ensure_read(&mut vm).ok_or(SysError::EFAULT)?)
+            StreamIo::Write(file, raw.ensure_read(&mut vm).ok_or(SysError::EFAULT)?, false)
         } else {
-            StreamIo::Read(file, raw.ensure_write(&mut vm).ok_or(SysError::EFAULT)?)
+            StreamIo::Read(file, raw.ensure_write(&mut vm).ok_or(SysError::EFAULT)?, false)
         }
     };
     if let Some(waker) = task.waker_ref().as_ref() {
@@ -171,7 +200,7 @@ pub fn sys_lseek(fd: usize, offset: isize, whence: usize) -> SysResult {
         SeekData = 3,
         SeekHole = 4,
     }
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     let file = task.with_fd_table(|t| t.get_file(fd))?;
     let whence = Whence::from_repr(whence).ok_or(SysError::EINVAL)?;
     let ret = match whence {
@@ -2469,7 +2498,7 @@ pub fn sys_truncate(pathname: *const u8, length: usize) -> SysResult {
 
 /// Flush supported regular files/directories, propagating invalid FD and I/O errors.
 pub fn sys_fsync(fd: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     let file = task.with_fd_table(|t| t.get_file(fd))?;
     let inode = file.inode()?;
     let kind = inode.inode_type();
@@ -2627,7 +2656,7 @@ fn creation_attrs(
 }
 
 pub fn sys_fadvise(fd: usize, _offset: usize, _len: usize, advice: i32) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     let file = task.with_fd_table(|t| t.get_file(fd))?;
     let inode = file.inode()?;
     match advice {

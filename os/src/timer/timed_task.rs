@@ -143,6 +143,9 @@ pub async fn suspend_clock_sleep(task: &Arc<TaskControlBlock>, expire: Duration)
         Poll::Pending
     }).await;
     drop(waiter);
+    task.with_mut_sig_manager(|manager| {
+        manager.wake_sigs = !manager.blocked_sigs;
+    });
     task.set_running();
     remaining
 }
