@@ -58,56 +58,91 @@ async fn read_with_signals<T>(
     result
 }
 
-/// syscall: write
-pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
-    let task = current_task().unwrap();
-    log::debug!("task {} trying to write fd {}", task.gettid(), fd);
-    let file = task.with_fd_table(|table| table.get_writable_file(fd))?;
-    if len == 0 {
-        return Ok(0);
-    }
-    let user_buf = 
-        UserSliceRaw::new(buf as *mut u8, len)
-            .ensure_read(&mut task.get_vm_space().lock())
-            .ok_or(SysError::EFAULT)?;
-    let buf = user_buf.to_ref();
-    let ret = match file.poll_io() {
-        Some(io) => poll_fn(|cx| io.poll_write(cx, buf)).await?,
-        None => match udp_file(file.as_ref()) {
-            Some(udp) => udp.send(buf).await?,
-            None => file.write(buf).await?,
-        },
-    };
-    if ret != 0 && fanotify::has_groups() { fanotify::emit(&file, fanotify::MODIFY); }
-
-    return Ok(ret as isize);
+// Resolve the descriptor once. A blocked operation keeps the same file
+// and verified slice even if another thread closes and reuses this fd.
+pub(crate) enum StreamIo {
+    Read(Arc<dyn File>, crate::mm::UserSlice<u8, crate::mm::WriteMark>),
+    Write(Arc<dyn File>, crate::mm::UserSlice<u8, crate::mm::ReadMark>),
 }
 
+impl StreamIo {
+    #[inline]
+    fn complete(&self, result: Result<usize, SysError>) -> SysResult {
+        let n = result?;
+        if n != 0 && fanotify::has_groups() {
+            match self {
+                Self::Read(file, _) => fanotify::emit(file, fanotify::ACCESS),
+                Self::Write(file, _) => fanotify::emit(file, fanotify::MODIFY),
+            }
+        }
+        Ok(n as isize)
+    }
 
-/// syscall: read
-pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
-    let task = current_task().unwrap();
-    // log::info!("task {} trying to read fd {} to buf {:#x} with len {:#x}", task.gettid(), fd, buf, len);
-    let file = task.with_fd_table(|table| table.get_readable_file(fd))?;
+    // PollIo retains only a waker on Pending. The same waker can be
+    // registered again when the ordinary interruptible wait is armed.
+    #[inline]
+    fn try_now(&self, cx: &mut core::task::Context<'_>) -> Option<SysResult> {
+        let poll = match self {
+            Self::Read(file, user) => file.poll_io()?.poll_read(cx, user.to_mut()),
+            Self::Write(file, user) => file.poll_io()?.poll_write(cx, user.to_ref()),
+        };
+        match poll {
+            Poll::Ready(result) => Some(self.complete(result)),
+            Poll::Pending => None,
+        }
+    }
+
+    pub(crate) async fn resume(mut self) -> SysResult {
+        let result = match &mut self {
+            Self::Read(file, user) => {
+                let buf = user.to_mut();
+                if let Some(io) = file.poll_io() {
+                    read_with_signals(poll_fn(|cx| io.poll_read(cx, buf))).await
+                } else if let Some(udp) = udp_file(file.as_ref()) {
+                    read_with_signals(udp.recv(buf)).await.map(|r| r.0)
+                } else {
+                    read_with_signals(file.read(buf)).await
+                }
+            }
+            Self::Write(file, user) => {
+                let buf = user.to_ref();
+                if let Some(io) = file.poll_io() {
+                    poll_fn(|cx| io.poll_write(cx, buf)).await
+                } else if let Some(udp) = udp_file(file.as_ref()) {
+                    udp.send(buf).await
+                } else {
+                    file.write(buf).await
+                }
+            }
+        };
+        self.complete(result)
+    }
+}
+
+#[inline]
+pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: usize,
+    write: bool) -> Result<core::ops::ControlFlow<isize, StreamIo>, SysError> {
+    let file = task.with_fd_table(|table| {
+        if write { table.get_writable_file(fd) } else { table.get_readable_file(fd) }
+    })?;
     if len == 0 {
-        return Ok(0);
+        return Ok(core::ops::ControlFlow::Break(0));
     }
-    let user_buf = 
-        UserSliceRaw::new(buf as *mut u8, len)
-            .ensure_write(&mut task.get_vm_space().lock())
-            .ok_or(SysError::EFAULT)?;
-    let buf = user_buf.to_mut();
-    let read_size = if let Some(io) = file.poll_io() {
-        read_with_signals(poll_fn(|cx| io.poll_read(cx, buf))).await?
-    } else if let Some(udp) = udp_file(file.as_ref()) {
-        read_with_signals(udp.recv(buf)).await?.0
-    } else {
-        read_with_signals(file.read(buf)).await?
+    let raw = UserSliceRaw::new(ptr as *mut u8, len);
+    let op = {
+        let mut vm = task.get_vm_space().lock();
+        if write {
+            StreamIo::Write(file, raw.ensure_read(&mut vm).ok_or(SysError::EFAULT)?)
+        } else {
+            StreamIo::Read(file, raw.ensure_write(&mut vm).ok_or(SysError::EFAULT)?)
+        }
     };
-    if read_size != 0 && fanotify::has_groups() {
-        fanotify::emit(&file, fanotify::ACCESS);
+    if let Some(waker) = task.waker_ref().as_ref() {
+        if let Some(result) = op.try_now(&mut core::task::Context::from_waker(waker)) {
+            return result.map(core::ops::ControlFlow::Break);
+        }
     }
-    Ok(read_size as isize)
+    Ok(core::ops::ControlFlow::Continue(op))
 }
 
 /// syscall: close
@@ -701,6 +736,9 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
         directory.remove(name, inode_mode)
             .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
     }
+    if is_dir {
+        dentry::invalidate_parent();
+    }
     dentry.clear_inode();
     parent.remove_child(name);
     fanotify::entry(&dentry, &inode, fanotify::DELETE);
@@ -1184,6 +1222,7 @@ pub fn sys_umount2(target: *const u8, flags: u32) -> SysResult {
     let mut mounted = covered.dentry_inner().mounted.lock();
     check_mount_idle(&root, mounted.as_ref().ok_or(SysError::EINVAL)?)?;
     let sb = mounted.take().ok_or(SysError::EINVAL)?;
+    dentry::invalidate_parent();
     covered.dentry_inner().has_mount.store(false, core::sync::atomic::Ordering::Release);
     sb.root().dentry_inner().is_mount_root_flag.store(false, core::sync::atomic::Ordering::Release);
     crate::fs::procfs::mounts::unmounted(&sb);
@@ -2263,6 +2302,7 @@ pub fn sys_renameat2(old_dirfd: isize, old_path: *const u8, new_dirfd: isize, ne
     {
         return rename_entry(&old_dentry, &new_dentry, &parent, flags, loop_inode);
     }
+    dentry::invalidate_parent();
     let new_inode = new_dentry.inode();
     log::debug!("old inode size {}", old_inode.getattr().st_size);
     old_inode.rename(&new_dentry.path(), new_inode)?;

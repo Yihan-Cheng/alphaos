@@ -26,6 +26,7 @@ impl Ext4Dentry {
 }
 
 impl Dentry for Ext4Dentry {
+    fn stable_children(&self) -> bool { true }
     fn dentry_inner(&self) -> &DentryInner {
         &self.inner
     }

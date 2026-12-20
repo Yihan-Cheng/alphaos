@@ -53,6 +53,7 @@ impl DentryInner {
     }
 
     pub fn set_mounted(&self, sb: Option<Arc<dyn SuperBlock>>) {
+        invalidate_parent();
         let is_some = sb.is_some();
         if let Some(ref new_sb) = sb {
             new_sb.root().dentry_inner().is_mount_root_flag.store(true, Ordering::Release);
@@ -131,7 +132,9 @@ pub trait Dentry: Send + Sync {
     /// add a child
     fn add_child(&self, child: Arc<dyn Dentry>) {
         let name = child.name_key();
-        self.dentry_inner().children.lock().insert(name, child);
+        if self.dentry_inner().children.lock().insert(name, child).is_some() {
+            invalidate_parent();
+        }
     }
     /// Remove the published name from this directory.
     fn remove_child(&self, name: &str) {
@@ -156,6 +159,7 @@ pub trait Dentry: Send + Sync {
         (location.0.to_string(), location.1.as_ref().and_then(Weak::upgrade))
     }
     fn relocate(&self, parent: &Arc<dyn Dentry>, name: String) {
+        invalidate_parent();
         *self.dentry_inner().location.lock() = (name.into(), Some(Arc::downgrade(parent)));
     }
     /// get the state
@@ -199,6 +203,8 @@ pub trait Dentry: Send + Sync {
 
     /// A complete in-memory directory needs no second search after a miss.
     fn children_resident(&self) -> bool { false }
+    // Only directories with persistent child identities can form a prefix.
+    fn stable_children(&self) -> bool { false }
 
     /// Resolve a name missing from the child map. Backends with a direct
     /// lookup can avoid building a directory listing just to test one name.
@@ -391,18 +397,62 @@ pub static DCACHE: SpinLock<BTreeMap<String, Arc<dyn Dentry>>> =
     SpinLock::new(BTreeMap::new());
 
 
+// One weak hint for consecutive absolute lookups in the same directory.
+// Never hold a mount busy. Single-core directory walks do not suspend.
+#[cfg(not(feature = "smp"))]
+static LAST_PARENT: SpinLock<Option<(String, Weak<dyn Dentry>)>> = SpinLock::new(None);
+
+pub(crate) fn invalidate_parent() {
+    #[cfg(not(feature = "smp"))]
+    { *LAST_PARENT.lock() = None; }
+}
+
+#[cfg(not(feature = "smp"))]
+fn resident_parent(prefix: &str) -> Option<Arc<dyn Dentry>> {
+    if let Some((key, weak)) = LAST_PARENT.lock().as_ref() {
+        if key == prefix {
+            if let Some(parent) = weak.upgrade().filter(|p| !p.is_negative()) {
+                return Some(parent);
+            }
+        }
+    }
+    let mut dir = DCACHE.lock().get("/")?.clone();
+    for part in prefix.split('/').filter(|part| !part.is_empty()) {
+        if part == "." || part == ".." || !dir.stable_children() {
+            return None;
+        }
+        let next = dir.get_child(part)?;
+        if next.is_negative() || next.dentry_inner().has_mount.load(Ordering::Acquire)
+            || super::bind::mounted_at(next.as_ref()).is_some() {
+            return None;
+        }
+        dir = next;
+    }
+    if !dir.children_resident() || !dir.inode()?.inode_type().is_dir() {
+        return None;
+    }
+    *LAST_PARENT.lock() = Some((prefix.to_string(), Arc::downgrade(&dir)));
+    Some(dir)
+}
+
 /// helper function: Search from root using absolute path,
 /// return the target dentry: maybe negative
 /// first lookup in the dcache
 /// if not found, search from root
 pub fn global_find_dentry(path: &str) -> Result<Arc<dyn Dentry>, SysError> {
     log::debug!("global find dentry: {}", path);
-    // {
-    //     let cache = DCACHE.lock();
-    //     if let Some(dentry) = cache.get(path) {
-    //         return Ok(dentry.clone());
-    //     }
-    // }
+    #[cfg(not(feature = "smp"))]
+    if let Some((prefix, name)) = path.rsplit_once('/') {
+        if prefix.starts_with('/') && prefix.len() <= 128 && !name.is_empty()
+            && name != "." && name != ".." {
+            if let Some(dir) = resident_parent(prefix) {
+                return match dir.get_child(name) {
+                    Some(child) => Ok(child.mounted_view()),
+                    None => dir.new_neg_dentry(name),
+                };
+            }
+        }
+    }
     // get the root dentry
     let root_dentry = {
         let dcache = DCACHE.lock();

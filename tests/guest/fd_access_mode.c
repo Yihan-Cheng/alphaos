@@ -118,8 +118,27 @@ static void check_tmpfs_growth(int second_page) {
     close(fd);
 }
 
+static void check_parent_lookup(void) {
+    check(mkdir("/tmp/lookup-a", 0700) == 0, "create parent");
+    int old = open("/tmp/lookup-a/x", O_CREAT | O_RDWR, 0600);
+    check(old >= 0 && write(old, "Q", 1) == 1, "seed child");
+    check(rename("/tmp/lookup-a", "/tmp/lookup-b") == 0, "rename parent");
+    errno = 0;
+    check(open("/tmp/lookup-a/x", O_RDONLY) == -1 && errno == ENOENT, "old path gone");
+    check(mkdir("/tmp/lookup-a", 0700) == 0, "new parent with same name");
+    int fresh = open("/tmp/lookup-a/x", O_CREAT | O_EXCL | O_RDWR, 0600);
+    char c;
+    check(fresh >= 0 && read(fresh, &c, 1) == 0 && pread(old, &c, 1, 0) == 1 && c == 'Q',
+          "new and renamed parents distinct");
+    close(old);
+    close(fresh);
+    check(unlink("/tmp/lookup-a/x") == 0 && rmdir("/tmp/lookup-a") == 0, "drop parent");
+    check(unlink("/tmp/lookup-b/x") == 0 && rmdir("/tmp/lookup-b") == 0, "drop renamed parent");
+}
+
 int main(void) {
     alarm(20);
+    check_parent_lookup();
     check_tmpfs_growth(0);
     check_tmpfs_growth(1);
     exercise("/tmp/fd-access-mode");

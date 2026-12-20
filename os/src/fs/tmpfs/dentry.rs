@@ -25,6 +25,7 @@ impl TmpDentry {
 }
 
 impl Dentry for TmpDentry {
+    fn stable_children(&self) -> bool { true }
     fn dentry_inner(&self) -> &DentryInner {
         &self.inner
     }

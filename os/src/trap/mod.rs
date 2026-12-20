@@ -46,6 +46,8 @@ hal::define_user_trap_handler!(user_trap_handler);
 
 pub(crate) enum PendingTrap {
     Syscall(crate::syscall::SyscallId),
+    Stream(crate::syscall::StreamIo),
+    Interrupted,
     Other(TrapType),
 }
 
@@ -73,9 +75,18 @@ pub(crate) fn enter_user_trap() -> Option<PendingTrap> {
     }
     let _sum = SumGuard::new();
     use crate::syscall::SyscallId::*;
-    // Stream calls never complete in sync_syscall. Skip its argument
-    // extraction and switch, retaining signal arming in sys_read.
-    if !matches!(id, SYSCALL_READ | SYSCALL_WRITE | SYSCALL_SENDTO | SYSCALL_RECVFROM | SYSCALL_PREAD | SYSCALL_PWRITE
+    if matches!(id, SYSCALL_READ | SYSCALL_WRITE) {
+        use core::ops::ControlFlow;
+        let [fd, ptr, len] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
+        let result = match crate::syscall::start_stream(current_task().unwrap(), fd, ptr, len, id == SYSCALL_WRITE) {
+            Ok(ControlFlow::Continue(op)) => return Some(PendingTrap::Stream(op)),
+            Ok(ControlFlow::Break(n)) => n,
+            Err(e) => -e.code(),
+        };
+        cx.set_ret_nth(0, result as usize);
+        return (result == -SysError::EINTR.code()).then_some(PendingTrap::Interrupted);
+    }
+    if !matches!(id, SYSCALL_SENDTO | SYSCALL_RECVFROM | SYSCALL_PREAD | SYSCALL_PWRITE
         | SYSCALL_CLOCK_NANOSLEEP | SYSCALL_NANOSLEEP) {
         if let Some(result) = crate::syscall::sync_syscall(id, cx) {
             current_task().unwrap().get_trap_cx()
@@ -95,23 +106,20 @@ pub async fn user_trap_handler() -> bool {
 
 pub(crate) async fn handle_pending_trap(work: PendingTrap) -> bool {
     let trap_type = match work {
+        PendingTrap::Interrupted => return true,
+        PendingTrap::Stream(op) => {
+            let result = op.resume().await.unwrap_or_else(|err| -err.code());
+            current_task().unwrap().get_trap_cx().set_ret_nth(0, result as usize);
+            return result == -SysError::EINTR.code();
+        }
         PendingTrap::Syscall(id) => {
-            use crate::syscall::{SyscallId::*, sys_pread, sys_pwrite, sys_read, sys_write};
+            use crate::syscall::{SyscallId::*, sys_pread, sys_pwrite};
             let syscall_id = id as usize;
             let _sum = SumGuard::new();
             let cx = current_task().unwrap().get_trap_cx();
             // Keep stream I/O out of the large general dispatch future.
             // Both paths still use the same EINTR and signal handling below.
             let result = match id {
-                SYSCALL_READ | SYSCALL_WRITE => {
-                    let [fd, buf, len] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
-                    let ret = if id == SYSCALL_READ {
-                        sys_read(fd, buf, len).await
-                    } else {
-                        sys_write(fd, buf, len).await
-                    };
-                    ret.unwrap_or_else(|err| -err.code())
-                }
                 SYSCALL_CLOCK_NANOSLEEP => {
                     let [clock, flags, req, rem] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
                     crate::syscall::sys_clock_nanosleep(clock, flags, req, rem).await

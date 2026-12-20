@@ -57,6 +57,7 @@ pub fn attach(source: Arc<dyn Dentry>, cover: Arc<dyn Dentry>) -> SysResult {
     let root = Alias::new(backing, &cover.name(), cover.parent());
     let mut mounts = BINDINGS.lock();
     mounts.insert(key(cover.as_ref()), Binding { cover, root, _source_fs: source_fs });
+    super::dentry::invalidate_parent();
     HAS_BINDINGS.store(true, Ordering::Release);
     Ok(0)
 }
