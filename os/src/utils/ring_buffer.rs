@@ -62,6 +62,11 @@ impl RingBuffer {
         if n == 0 {
             return 0;
         }
+        if self.head == 0 && n == self.used {
+            fast_copy(&mut buf[..n], &self.arr[..n]);
+            self.used = 0;
+            return n;
+        }
         let first = n.min(self.arr.len() - self.head);
         fast_copy(&mut buf[..first], &self.arr[self.head..self.head + first]);
         if first < n {
@@ -86,6 +91,12 @@ impl RingBuffer {
         }
         if n == 0 {
             return 0;
+        }
+        if self.used == 0 {
+            fast_copy(&mut self.arr[..n], &buf[..n]);
+            self.head = 0;
+            self.used = n;
+            return n;
         }
         let mut tail = self.head + self.used;
         if tail >= self.arr.len() {

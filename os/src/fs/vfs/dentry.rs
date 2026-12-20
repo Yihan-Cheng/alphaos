@@ -7,23 +7,41 @@ use crate::{fs::{vfs::{dentry, inode::InodeMode}, OpenFlags}, sync::mutex::SpinL
 use super::{superblock, File, Inode, SuperBlock};
 
 use alloc::{
+    boxed::Box,
     collections::btree_map::BTreeMap, format, string::{String, ToString}, sync::{Arc, Weak}, vec::Vec
 };
 use log::{info, warn};
 use hashbrown::HashMap;
 
 
+type ChildMap = HashMap<Arc<str>, Arc<dyn Dentry>>;
+
+// A leaf has no children. Keep the hash table outside its allocation.
+pub struct Children(SpinLock<Option<Box<ChildMap>>>);
+
+impl Children {
+    fn new() -> Self { Self(SpinLock::new(None)) }
+
+    pub(super) fn lock(&self) -> impl core::ops::DerefMut<Target = Option<Box<ChildMap>>> + '_ {
+        self.0.lock()
+    }
+
+    fn any(&self, test: impl FnMut(&Arc<dyn Dentry>) -> bool) -> bool {
+        self.lock().as_ref().is_some_and(|map| map.values().any(test))
+    }
+}
+
 /// basic dentry object
 pub struct DentryInner {
     /// Name and parent change together when a tmpfs entry is renamed.
-    location: SpinLock<(String, Option<Weak<dyn Dentry>>)>,
+    location: SpinLock<(Arc<str>, Option<Weak<dyn Dentry>>)>,
     /// inode it points to
     pub inode: SpinLock<Option<Arc<dyn Inode>>>,
     /// children
     /// in the case of mount a fs under another fs
     /// we cannot get the child using inode
     /// thats why we need children field
-    pub children: SpinLock<HashMap<String, Arc<dyn Dentry>>>,
+    pub children: Children,
     /// state (0 = USED, 1 = UNUSED, 2 = NEGATIVE)
     pub state: AtomicU8,
     /// Fast atomic flag indicating whether `mounted` is `Some`
@@ -42,9 +60,9 @@ impl DentryInner {
     ) -> Self {
         let inode = SpinLock::new(None);
         Self {
-            location: SpinLock::new((name.to_string(), parent.map(|p| Arc::downgrade(&p)))),
+            location: SpinLock::new((Arc::from(name), parent.map(|p| Arc::downgrade(&p)))),
             inode,
-            children: SpinLock::new(HashMap::new()),
+            children: Children::new(),
             state: AtomicU8::new(DentryState::UNUSED as u8),
             has_mount: AtomicBool::new(false),
             is_mount_root_flag: AtomicBool::new(false),
@@ -53,6 +71,7 @@ impl DentryInner {
     }
 
     pub fn set_mounted(&self, sb: Option<Arc<dyn SuperBlock>>) {
+        invalidate_parent();
         let is_some = sb.is_some();
         if let Some(ref new_sb) = sb {
             new_sb.root().dentry_inner().is_mount_root_flag.store(true, Ordering::Release);
@@ -121,44 +140,55 @@ pub trait Dentry: Send + Sync {
     fn children(&self) -> BTreeMap<String, Arc<dyn Dentry>> {
         // Keep directory enumeration deterministic, without tree walks on
         // every path lookup, insertion and removal.
-        self.dentry_inner().children.lock().iter()
-            .map(|(name, entry)| (name.clone(), entry.clone())).collect()
+        self.dentry_inner().children.lock().iter().flat_map(|map| map.iter())
+            .map(|(name, entry)| (name.to_string(), entry.clone())).collect()
     }
     /// get a child
     fn get_child(&self, name: &str) -> Option<Arc<dyn Dentry>> {
-        self.dentry_inner().children.lock().get(name).cloned()
+        self.dentry_inner().children.lock().as_ref()?.get(name).cloned()
+    }
+    /// Reserve before publishing a new tmpfs inode. Do not allow table
+    /// growth to turn a recoverable allocation failure into a kernel panic.
+    fn reserve_child(&self) -> Result<(), SysError> {
+        let mut slot = self.dentry_inner().children.lock();
+        if slot.is_none() {
+            *slot = Some(Box::try_new(HashMap::new()).map_err(|_| SysError::ENOMEM)?);
+        }
+        slot.as_mut().unwrap().try_reserve(1).map_err(|_| SysError::ENOMEM)
     }
     /// add a child
     fn add_child(&self, child: Arc<dyn Dentry>) {
-        let name = child.name();
-        self.dentry_inner().children.lock().insert(name, child);
-    }
-    /// add a child when name is already known (avoids locking child.location)
-    fn add_child_named(&self, name: &str, child: Arc<dyn Dentry>) {
-        self.dentry_inner().children.lock().insert(name.to_string(), child);
-    }
-    /// remove a child
-    fn remove_child(&self, name: &str) {
-        let mut children = self.dentry_inner().children.lock();
-        children.remove(name);
-        if children.is_empty() && children.capacity() > 128 {
-            *children = HashMap::new();
+        let name = child.name_key();
+        if self.dentry_inner().children.lock().get_or_insert_with(Default::default).insert(name, child).is_some() {
+            invalidate_parent();
         }
     }
-    /// tider way to get name
-    fn name(&self) -> String {
+    /// Remove the published name from this directory.
+    fn remove_child(&self, name: &str) {
+        let mut slot = self.dentry_inner().children.lock();
+        let Some(children) = slot.as_mut() else { return };
+        children.remove(name);
+        if children.is_empty() && children.capacity() > 128 {
+            *slot = None;
+        }
+    }
+    fn name_key(&self) -> Arc<str> {
         self.dentry_inner().location.lock().0.clone()
+    }
+    fn name(&self) -> String {
+        self.name_key().to_string()
     }
     /// compare name without cloning a heap String
     fn name_eq(&self, expected: &str) -> bool {
-        self.dentry_inner().location.lock().0 == expected
+        self.dentry_inner().location.lock().0.as_ref() == expected
     }
     fn location(&self) -> (String, Option<Arc<dyn Dentry>>) {
         let location = self.dentry_inner().location.lock();
-        (location.0.clone(), location.1.as_ref().and_then(Weak::upgrade))
+        (location.0.to_string(), location.1.as_ref().and_then(Weak::upgrade))
     }
     fn relocate(&self, parent: &Arc<dyn Dentry>, name: String) {
-        *self.dentry_inner().location.lock() = (name, Some(Arc::downgrade(parent)));
+        invalidate_parent();
+        *self.dentry_inner().location.lock() = (name.into(), Some(Arc::downgrade(parent)));
     }
     /// get the state
     #[inline]
@@ -201,6 +231,8 @@ pub trait Dentry: Send + Sync {
 
     /// A complete in-memory directory needs no second search after a miss.
     fn children_resident(&self) -> bool { false }
+    // Only directories with persistent child identities can form a prefix.
+    fn stable_children(&self) -> bool { false }
 
     /// Resolve a name missing from the child map. Backends with a direct
     /// lookup can avoid building a directory listing just to test one name.
@@ -241,6 +273,9 @@ impl dyn Dentry {
     }
 
     pub fn has_active_children(&self) -> bool {
+        if self.bind_backing().is_none() {
+            return self.dentry_inner().children.any(|child| !child.is_negative());
+        }
         self.children().values().any(|child| !child.is_negative())
     }
 
@@ -249,14 +284,14 @@ impl dyn Dentry {
     }
 
     fn children_contain_mount(&self) -> bool {
-        self.dentry_inner().children.lock().values().any(|child| {
+        self.dentry_inner().children.any(|child| {
             child.dentry_inner().mounted.lock().is_some()
                 || super::bind::mounted_at(child.as_ref()).is_some() || child.children_contain_mount()
         })
     }
 
     pub fn mount_tree_busy(&self) -> bool {
-        self.dentry_inner().children.lock().values().any(|child| {
+        self.dentry_inner().children.any(|child| {
             Arc::strong_count(child) > 1
                 || child.dentry_inner().mounted.lock().is_some()
                 || super::bind::mounted_at(child.as_ref()).is_some()
@@ -276,12 +311,17 @@ impl dyn Dentry {
         if path.is_empty() {
             return Ok(Some(current))
         }
-        let dentry = current.walk(path)?;
+        // A missing parent and a missing final component are both a
+        // negative lookup for callers probing optional files (e.g. init).
+        let dentry = match current.walk(path) {
+            Err(SysError::ENOENT) => return Ok(None),
+            result => result?,
+        };
         if dentry.state() == DentryState::NEGATIVE {
             info!("[DENTRY] invalid path! {}", dentry.path());
             Ok(None)
         } else {
-            Ok(Some(dentry.clone()))
+            Ok(Some(dentry))
         }
     }
 
@@ -293,13 +333,16 @@ impl dyn Dentry {
     /// if not find, should return a NEGATIVE dentry
     pub fn walk(self: Arc<Self>, path: &str) -> Result<Arc<dyn Dentry>, SysError> {
         let mut current = self;
-        for name in path.split('/').filter(|s| !s.is_empty() && *s != ".") {
+        let mut parts = path.split('/').filter(|s| !s.is_empty() && *s != ".").peekable();
+        while let Some(name) = parts.next() {
             if let Some(child) = current.get_child(name) {
                 current = child.mounted_view();
                 continue;
             }
             #[cfg(not(feature = "smp"))]
             if current.children_resident() {
+                // Creation may materialize only the final component.
+                if parts.peek().is_some() { return Err(SysError::ENOENT); }
                 return current.new_neg_dentry(name);
             }
             if let Some(child) = current.clone().lookup_uncached_child(name) {
@@ -310,8 +353,8 @@ impl dyn Dentry {
             if let Some(child) = current.get_child(name) {
                 current = child.mounted_view();
             } else {
-                let negative = current.new_neg_dentry(name)?;
-                return Ok(negative);
+                if parts.peek().is_some() { return Err(SysError::ENOENT); }
+                return current.new_neg_dentry(name);
             }
         }
         Ok(current)
@@ -382,18 +425,62 @@ pub static DCACHE: SpinLock<BTreeMap<String, Arc<dyn Dentry>>> =
     SpinLock::new(BTreeMap::new());
 
 
+// One weak hint for consecutive absolute lookups in the same directory.
+// Never hold a mount busy. Single-core directory walks do not suspend.
+#[cfg(not(feature = "smp"))]
+static LAST_PARENT: SpinLock<Option<(String, Weak<dyn Dentry>)>> = SpinLock::new(None);
+
+pub(crate) fn invalidate_parent() {
+    #[cfg(not(feature = "smp"))]
+    { *LAST_PARENT.lock() = None; }
+}
+
+#[cfg(not(feature = "smp"))]
+fn resident_parent(prefix: &str) -> Option<Arc<dyn Dentry>> {
+    if let Some((key, weak)) = LAST_PARENT.lock().as_ref() {
+        if key == prefix {
+            if let Some(parent) = weak.upgrade().filter(|p| !p.is_negative()) {
+                return Some(parent);
+            }
+        }
+    }
+    let mut dir = DCACHE.lock().get("/")?.clone();
+    for part in prefix.split('/').filter(|part| !part.is_empty()) {
+        if part == "." || part == ".." || !dir.stable_children() {
+            return None;
+        }
+        let next = dir.get_child(part)?;
+        if next.is_negative() || next.dentry_inner().has_mount.load(Ordering::Acquire)
+            || super::bind::mounted_at(next.as_ref()).is_some() {
+            return None;
+        }
+        dir = next;
+    }
+    if !dir.children_resident() || !dir.inode()?.inode_type().is_dir() {
+        return None;
+    }
+    *LAST_PARENT.lock() = Some((prefix.to_string(), Arc::downgrade(&dir)));
+    Some(dir)
+}
+
 /// helper function: Search from root using absolute path,
 /// return the target dentry: maybe negative
 /// first lookup in the dcache
 /// if not found, search from root
 pub fn global_find_dentry(path: &str) -> Result<Arc<dyn Dentry>, SysError> {
     log::debug!("global find dentry: {}", path);
-    // {
-    //     let cache = DCACHE.lock();
-    //     if let Some(dentry) = cache.get(path) {
-    //         return Ok(dentry.clone());
-    //     }
-    // }
+    #[cfg(not(feature = "smp"))]
+    if let Some((prefix, name)) = path.rsplit_once('/') {
+        if prefix.starts_with('/') && prefix.len() <= 128 && !name.is_empty()
+            && name != "." && name != ".." {
+            if let Some(dir) = resident_parent(prefix) {
+                return match dir.get_child(name) {
+                    Some(child) => Ok(child.mounted_view()),
+                    None => dir.new_neg_dentry(name),
+                };
+            }
+        }
+    }
     // get the root dentry
     let root_dentry = {
         let dcache = DCACHE.lock();

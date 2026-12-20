@@ -40,11 +40,15 @@ impl Page {
     /// Allocate a page without zeroing; caller MUST initialize all unwritten regions.
     pub fn try_new_uninit(index: usize) -> Option<Arc<Self>> {
         let frame = FrameAllocator.alloc_tracker(1)?;
-        Some(Arc::new(Self {
+        Some(Self::from_frame(index, frame))
+    }
+
+    pub(crate) fn from_frame(index: usize, frame: FrameTracker) -> Arc<Self> {
+        Arc::new(Self {
             is_dirty: AtomicBool::new(false),
             index,
             frame: StrongArc::new(frame),
-        }))
+        })
     }
     /// return the mutable slice of the raw data the page points to
     pub fn get_slice_mut<T>(&mut self) -> &mut [T] {

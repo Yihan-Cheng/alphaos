@@ -863,6 +863,14 @@ impl TcpSocket {
             } 
         })
     }
+    pub(super) fn poll_local_stream(&self, waker: &core::task::Waker) -> Option<PollState> {
+        if matches!(self.state(), SocketState::Connected) {
+            self.loopback_ref().map(|lb| lb.poll_state(waker))
+        } else {
+            None
+        }
+    }
+
     async fn poll_stream(&self) -> PollState {
         let waker = get_waker().await;
         if let Some(lb) = self.loopback_ref() {

@@ -132,6 +132,11 @@ pub trait File: Send + Sync + DowncastSync {
     fn ioctl(&self, _cmd: usize, _arg: usize) -> SysResult {
         Err(SysError::ENOTTY)
     }
+    /// Inline readiness with the caller's waker, or defer to async base_poll.
+    fn poll_now(&self, _waker: &core::task::Waker, _events: PollEvents) -> Option<PollEvents> {
+        None
+    }
+
     /// Whether this file uses the default readiness without registering a waker.
     fn uses_default_poll(&self) -> bool {
         false
@@ -223,7 +228,13 @@ impl dyn File {
         if self.uses_default_poll() {
             events & (PollEvents::IN | PollEvents::OUT)
         } else {
-            self.base_poll(events).await
+            let ready = core::future::poll_fn(|cx| {
+                core::task::Poll::Ready(self.poll_now(cx.waker(), events))
+            }).await;
+            match ready {
+                Some(result) => result,
+                None => self.base_poll(events).await,
+            }
         }
     }
     // translate base poll into epoll
@@ -259,7 +270,7 @@ pub fn open_file(path: &str, flags: OpenFlags) -> Option<Arc<dyn File>> {
     };
     
     if flags.contains(OpenFlags::O_CREAT) {
-        if let Some(dentry) = root_dentry.find(path).expect("failed") {
+        if let Some(dentry) = root_dentry.find(path).ok()? {
             // clear size
             let inode = dentry.inode().unwrap();
             inode.truncate(0).expect("Error when truncating inode");
@@ -268,8 +279,7 @@ pub fn open_file(path: &str, flags: OpenFlags) -> Option<Arc<dyn File>> {
             // create file (todo: now only support root create)
             let name = abs_path_to_name(&path).unwrap();
             let parent_path = abs_path_to_parent(&path).unwrap();
-            let parent_dentry = global_find_dentry(&parent_path).expect("no parent");
-            assert!(parent_dentry.state() == DentryState::USED);
+            let parent_dentry = root_dentry.find(&parent_path).ok()??;
             let inode = parent_dentry.inode().unwrap().create(&name, InodeMode::FILE).unwrap();
             let dentry = parent_dentry.new(&name, Some(parent_dentry.clone()));
             dentry.set_state(DentryState::USED);
@@ -277,7 +287,7 @@ pub fn open_file(path: &str, flags: OpenFlags) -> Option<Arc<dyn File>> {
             dentry.open(flags)
         }
     } else {
-        if let Some(dentry) = root_dentry.find(path).expect("failed") {
+        if let Some(dentry) = root_dentry.find(path).ok()? {
             // get the dentry and it is valid (see dentry::find)
             let inode = dentry.inode().unwrap();
             if flags.contains(OpenFlags::O_TRUNC) {
