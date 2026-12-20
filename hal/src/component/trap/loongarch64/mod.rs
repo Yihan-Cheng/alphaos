@@ -12,6 +12,7 @@ core::arch::global_asm!(include_str!("trap.S"));
 pub(crate) static mut FP_REG_DIRTY: [bool; MAX_PROCESSORS] = [false; MAX_PROCESSORS];
 
 impl TrapTypeHal for TrapType {
+    #[inline]
     fn get() -> Self {
         get_trap_type()
     }
@@ -76,10 +77,12 @@ pub struct FloatContext {
 }
 
 impl TrapContextHal for TrapContext {
+    #[inline]
     fn syscall_id(&self) -> usize {
         self.r[11]
     }
 
+    #[inline]
     fn syscall_arg_nth(&self, n: usize) -> usize {
         assert!(n < 6);
         self.r[4 + n]
@@ -101,6 +104,7 @@ impl TrapContextHal for TrapContext {
         }
     }
 
+    #[inline]
     fn ret_nth(&self, n: usize) -> usize {
         if n < 2 {
             self.r[4 + n]
@@ -109,6 +113,7 @@ impl TrapContextHal for TrapContext {
         }
     }
 
+    #[inline]
     fn set_ret_nth(&mut self, n: usize, ret: usize) {
         if n < 2 {
             self.r[4 + n] = ret;
@@ -129,6 +134,7 @@ impl TrapContextHal for TrapContext {
         &mut self.r[2]
     }
 
+    #[inline]
     fn sepc(&mut self) -> &mut usize {
         &mut self.era
     }
@@ -164,12 +170,14 @@ impl TrapContextHal for TrapContext {
         self.stored
     }
 
+    #[inline]
     fn mark_fx_save(&mut self) {
         let enabled = register::euen::read().fpe() as u8;
         self.user_fx.need_save |= enabled;
         self.user_fx.signal_dirty |= enabled;
     }
 
+    #[inline]
     fn fx_yield_task(&mut self) {
         self.user_fx.yield_task();
     }
@@ -178,6 +186,7 @@ impl TrapContextHal for TrapContext {
         self.user_fx.encounter_signal();
     }
 
+    #[inline]
     fn fx_restore(&mut self) {
         self.user_fx.restore();
     }
@@ -249,6 +258,7 @@ impl FloatContextHal for FloatContext {
         register::euen::set_fpe(last_fpe);
     }
 
+    #[inline]
     fn restore(&mut self) {
         if self.need_restore == 0 {
             return;
@@ -329,6 +339,7 @@ pub fn init() {
 }
 
 
+#[inline]
 pub fn set_kernel_trap_entry() {
     unsafe extern "C" {
         fn __trap_from_kernel();
@@ -336,6 +347,7 @@ pub fn set_kernel_trap_entry() {
     register::eentry::set_eentry(__trap_from_kernel as usize);
 }
 
+#[inline]
 pub fn set_user_trap_entry() {
     unsafe extern "C" {
         fn __trap_from_user();
@@ -535,6 +547,7 @@ fn get_trap_type() -> TrapType {
     }
 }
 
+#[inline]
 pub fn restore(cx: &mut TrapContext) {
     unsafe extern "C" {
         fn __restore(cx: usize);

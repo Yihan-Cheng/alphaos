@@ -1,5 +1,6 @@
 pub trait InstructionHal {
     unsafe fn tlb_flush_addr(vaddr: usize);
+    unsafe fn tlb_flush_asid(asid: usize);
     unsafe fn tlb_flush_all();
     unsafe fn enable_interrupt();
     unsafe fn disable_interrupt();

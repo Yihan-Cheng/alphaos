@@ -20,7 +20,7 @@ impl TimerHal for Timer {
         register::ticlr::clear_timer_interrupt();
         let cur = Timer::read();
         // Bound rapid retriggers while allowing short real-time sleeps.
-        let min_delta = (Timer::get_timer_freq() / 10_000).max(5_000);
+        let min_delta = (Timer::get_timer_freq() / 40_000).max(2_500);
         let delta = if timer > cur && timer - cur >= min_delta {
             timer - cur
         } else {

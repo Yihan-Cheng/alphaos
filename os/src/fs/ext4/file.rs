@@ -44,6 +44,7 @@ use log::*;
 pub struct Ext4File {
     readable: bool,
     writable: bool,
+    inode: Option<Arc<dyn Inode>>,
     inner: UPSafeCell<FileInner>,
 }
 
@@ -53,9 +54,11 @@ unsafe impl Sync for Ext4File {}
 impl Ext4File {
     /// Construct an Ext4File from a dentry
     pub fn new(readable: bool, writable: bool, dentry: Arc<dyn Dentry>) -> Self {
+        let inode = dentry.inode();
         Self {
             readable,
             writable,
+            inode,
             inner: UPSafeCell::new(FileInner { 
                 offset: AtomicUsize::new(0), 
                 dentry, 
@@ -85,7 +88,7 @@ use crate::fs::vfs::file::PollIo;
 
 impl PollIo for Ext4File {
     fn poll_read(&self, _cx: &mut core::task::Context<'_>, buf: &mut [u8]) -> core::task::Poll<Result<usize, SysError>> {
-        let inode = self.dentry().unwrap().inode().unwrap();
+        let inode = self.inode.clone().unwrap_or_else(|| self.dentry().unwrap().inode().unwrap());
 
         let offset = self.pos();
         let size = inode.cache_read_at(offset, buf).map_err(SysError::from_i32)?;
@@ -98,7 +101,7 @@ impl PollIo for Ext4File {
             self.set_pos(self.size());
         }
         let pos = self.pos();
-        let inode = self.dentry().unwrap().inode().unwrap();
+        let inode = self.inode.clone().unwrap_or_else(|| self.dentry().unwrap().inode().unwrap());
         let size = inode.cache_write_at(pos, buf).unwrap();
         self.set_pos(pos + size);
         core::task::Poll::Ready(Ok(size))
@@ -109,12 +112,25 @@ impl PollIo for Ext4File {
 impl File for Ext4File {
     fn poll_io(&self) -> Option<&dyn PollIo> { Some(self) }
 
+    fn sync_read_at(&self, offset: usize, buf: &mut [u8]) -> Option<Result<usize, SysError>> {
+        let inode = self.inode.clone().unwrap_or_else(|| self.dentry().unwrap().inode().unwrap());
+        Some(inode.cache_read_at(offset, buf).map_err(SysError::from_i32))
+    }
+
+    fn sync_write_at(&self, offset: usize, buf: &[u8]) -> Option<Result<usize, SysError>> {
+        let inode = self.inode.clone().unwrap_or_else(|| self.dentry().unwrap().inode().unwrap());
+        Some(inode.cache_write_at(offset, buf).map_err(SysError::from_i32))
+    }
+
     fn uses_default_poll(&self) -> bool {
         true
     }
 
     fn file_inner(&self) -> &FileInner {
         self.inner.exclusive_access()
+    }
+    fn inode(&self) -> Result<Arc<dyn Inode>, SysError> {
+        self.inode.clone().ok_or(SysError::ENOENT)
     }
     fn readable(&self) -> bool {
         self.readable

@@ -34,7 +34,7 @@ pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
         Some(io) => poll_fn(|cx| io.poll_write(cx, buf)).await?,
         None => file.write(buf).await?,
     };
-    if ret != 0 { fanotify::emit(&file, fanotify::MODIFY); }
+    if ret != 0 && fanotify::has_groups() { fanotify::emit(&file, fanotify::MODIFY); }
 
     return Ok(ret as isize);
 }
@@ -101,7 +101,7 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
         }
         result?
     };
-    if read_size != 0 {
+    if read_size != 0 && fanotify::has_groups() {
         fanotify::emit(&file, fanotify::ACCESS);
     }
     Ok(read_size as isize)
@@ -115,7 +115,7 @@ pub fn sys_close(fd: usize) -> SysResult {
         table.fd_table.get_mut(fd).and_then(Option::take)
             .map(|info| info.file).ok_or(SysError::EBADF)
     })?;
-    if Arc::strong_count(&file) == 1 {
+    if fanotify::has_groups() && Arc::strong_count(&file) == 1 {
         let event = if file.writable() { fanotify::CLOSE_WRITE } else { fanotify::CLOSE_NOWRITE };
         fanotify::emit(&file, event);
     }
@@ -266,13 +266,13 @@ pub fn sys_memfd_create(name: *const u8, flags: u32) -> SysResult {
 pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> SysResult {
     let open_flags = OpenFlags::from_bits_truncate(flags as i32);
     let at_flags = AtFlags::from_bits_truncate(flags as i32);
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     let path = user_path_to_stack(
             UserPtrRaw::new(pathname), 
             &mut task.get_vm_space().lock()
     )?;
     let path_str = path.as_str();
-    let dentry = at_helper1(task.clone(), dirfd, path_str, at_flags)?;
+    let dentry = lookup_path(task, dirfd, path_str, at_flags)?;
     let mut created = false;
     if open_flags.contains(OpenFlags::O_CREAT) {
         if open_flags.contains(OpenFlags::O_EXCL) && dentry.state() != DentryState::NEGATIVE {
@@ -302,8 +302,7 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> S
     } else if open_flags.contains(OpenFlags::O_DIRECTORY) {
         return Err(SysError::ENOTDIR);
     }
-    let file = dentry.open(open_flags).ok_or(SysError::ENOENT)?;
-    file.set_flags(open_flags);
+    let file = dentry.open_with_flags(open_flags).ok_or(SysError::ENOENT)?;
     let need_fanotify = !open_flags.contains(OpenFlags::O_PATH) && fanotify::has_groups();
     let fanotify_file = if need_fanotify { Some(file.clone()) } else { None };
     let fd = task.with_mut_fd_table(|table| {
@@ -328,16 +327,13 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> S
 /// If pathname is absolute, then dirfd is ignored.
 pub fn sys_mkdirat(dirfd: isize, pathname: *const u8, mode: usize) -> SysResult {
     let task = current_task().unwrap();
-    let path = user_path_to_string(
-            UserPtrRaw::new(pathname), 
-            &mut task.get_vm_space().lock()
-    )?;
-    let dentry = at_helper(task.clone(), dirfd, pathname, AtFlags::AT_SYMLINK_NOFOLLOW)?;
-    if dentry.state() != DentryState::NEGATIVE {
+    let path = user_path_to_stack(UserPtrRaw::new(pathname), &mut task.get_vm_space().lock())?;
+    let dentry = lookup_path(task, dirfd, &path, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+    if !dentry.is_negative() {
         return Err(SysError::EEXIST);
     }
-    let name = abs_path_to_name(&path).ok_or(SysError::EINVAL)?;
-    create_entry(&task, &dentry, &name, mode as u32, InodeMode::DIR)
+    let name = path_basename(&path).ok_or(SysError::EINVAL)?;
+    create_entry(task, &dentry, name, mode as u32, InodeMode::DIR)
 }
 
 pub fn sys_mknodat(dirfd: isize, pathname: *const u8, mode: u32) -> SysResult {
@@ -374,9 +370,12 @@ fn create_entry(
     inode.inode_inner().set_mode(mode);
     inode.inode_inner().set_uid(task.euid() as u32);
     inode.inode_inner().set_gid(gid);
-    dentry.set_inode(inode.clone());
+    let watched = fanotify::has_groups().then(|| inode.clone());
+    dentry.set_inode(inode);
     parent.add_child_named(name, dentry.clone());
-    fanotify::entry(dentry, &inode, fanotify::CREATE);
+    if let Some(inode) = watched {
+        fanotify::entry(dentry, &inode, fanotify::CREATE);
+    }
     Ok(0)
 }
 
@@ -385,7 +384,7 @@ pub fn sys_fstatat(dirfd: isize, pathname: *const u8, stat_buf: usize, flags: i3
     let _sum_guard= SumGuard::new();
     let at_flags = AtFlags::from_bits_truncate(flags);
     let o_flags = OpenFlags::from_bits_truncate(flags);
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     let dentry = at_helper(task.clone(), dirfd, pathname, at_flags)?;
     log::debug!("fstatat dirfd {}, path {}, at_flags {:?}, oflags {:?}", dirfd, dentry.path(), at_flags, o_flags);
     let inode = dentry.inode().ok_or(SysError::ENOENT)?;
@@ -454,10 +453,21 @@ pub fn sys_pipe2(pipe: *mut i32, flags: u32) -> SysResult {
         .ensure_write(&mut task.get_vm_space().lock())
         .ok_or(SysError::EFAULT)?;
     let (read_file, write_file) = make_pipe(PIPE_BUF_LEN);
-    let read_fd = task.with_mut_fd_table(|t| t.alloc_fd())?;
-    task.with_mut_fd_table(|t| t.put_file(read_fd, FdInfo { file: read_file, flags: open_flags.into() }))?;
-    let write_fd = task.with_mut_fd_table(|t| t.alloc_fd())?;
-    task.with_mut_fd_table(|t| t.put_file(write_fd, FdInfo { file: write_file, flags: open_flags.into() }))?;
+    let (read_fd, write_fd) = task.with_mut_fd_table(|table| {
+        let read_fd = table.alloc_fd()?;
+        table.put_file(read_fd, FdInfo { file: read_file, flags: open_flags.into() })?;
+        let write_fd = table.alloc_fd().and_then(|fd| {
+            table.put_file(fd, FdInfo { file: write_file, flags: open_flags.into() })?;
+            Ok(fd)
+        });
+        match write_fd {
+            Ok(fd) => Ok((read_fd, fd)),
+            Err(err) => {
+                table.remove(read_fd)?;
+                Err(err)
+            }
+        }
+    })?;
 
     log::debug!("read fd: {}, write fd: {}", read_fd, write_fd);
     pipefd.to_mut()[0] = read_fd as i32;
@@ -468,7 +478,7 @@ pub fn sys_pipe2(pipe: *mut i32, flags: u32) -> SysResult {
 /// syscall fstat
 pub fn sys_fstat(fd: usize, stat_buf: usize) -> SysResult {
     let _sum_guard = SumGuard::new();
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     let file = task.with_fd_table(|t| t.get_file(fd))?;
     let inode = file.inode()?;
     let stat = inode.getattr();
@@ -627,7 +637,7 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     if flags & !AT_REMOVEDIR != 0 {
         return Err(SysError::EINVAL);
     }
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     let path = user_path_to_stack(
             UserPtrRaw::new(pathname), 
             &mut task.get_vm_space().lock()
@@ -638,14 +648,24 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     }
     let _topology = MOUNT_TOPOLOGY.lock();
     log::debug!("[sys_unlinkat]: task {} unlink {}", task.tid(), path_str);
-    let dentry = at_helper1(task.clone(), dirfd, path_str, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+    let dentry = lookup_path(task, dirfd, path_str, AtFlags::AT_SYMLINK_NOFOLLOW)?;
     if dentry.is_mount_root() {
         return Err(SysError::EBUSY);
     }
     if dentry.is_negative() {
         return Err(SysError::ENOENT);
     }
-    let (name, parent) = dentry.location();
+    // Under the mount topology lock, borrow the last component only
+    // when it is the resolved entry name. Keep the original for aliases.
+    let basename = path_basename(path_str).unwrap_or("");
+    let owned;
+    let (name, parent) = if !basename.is_empty() && dentry.name_eq(basename) {
+        (basename, dentry.parent())
+    } else {
+        let location = dentry.location();
+        owned = location.0;
+        (owned.as_str(), location.1)
+    };
     let Some(parent) = parent else {
         warn!("cannot unlink root!");
         return Err(SysError::ENOENT);
@@ -675,11 +695,11 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     if !is_tmpfs {
         let directory = parent.inode().ok_or(SysError::ENOENT)?;
         inode.clean_cached();
-        directory.remove(&name, inode_mode)
+        directory.remove(name, inode_mode)
             .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
     }
     dentry.clear_inode();
-    parent.remove_child(&name);
+    parent.remove_child(name);
     fanotify::entry(&dentry, &inode, fanotify::DELETE);
     notify_unlink(&dentry, &inode);
     if !is_tmpfs {
@@ -1403,7 +1423,7 @@ pub async fn sys_writev(fd: usize, iov: usize, iovcnt: usize) -> SysResult {
 /// TODOS: now mostly copy from sys_read; need to deal with file offset under multi-thread
 /// UGLY: now reset file offset, try to add a read_at method for file?
 pub async fn sys_pread(fd: usize, buf: usize, count: usize, offset: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     log::debug!("[sys_pread] task {} try to read fd {} to buf {:#x} at offset {}, len {}", task.tid(), fd, buf, offset, count);
     let file = task.with_fd_table(|t| t.get_readable_file(fd))?;
     if (offset as isize) < 0 {
@@ -1416,7 +1436,10 @@ pub async fn sys_pread(fd: usize, buf: usize, count: usize, offset: usize) -> Sy
         UserSliceRaw::new(buf as *mut u8, count)
                 .ensure_write(&mut task.get_vm_space().lock())
                 .ok_or(SysError::EFAULT)?;
-    let ret = file.read_at(offset, user_buf.to_mut()).await?;
+    let ret = match file.sync_read_at(offset, user_buf.to_mut()) {
+        Some(res) => res?,
+        None => file.read_at(offset, user_buf.to_mut()).await?,
+    };
     Ok(ret as isize)
 }
 
@@ -1425,14 +1448,17 @@ pub async fn sys_pread(fd: usize, buf: usize, count: usize, offset: usize) -> Sy
 /// The file offset is not changed.
 /// NOTICE: see pread
 pub async fn sys_pwrite(fd: usize, buf: usize, count: usize, offset: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     log::debug!("[sys_pwrite] task {} try to read fd {} to buf {:#x} at offset {}, len {}", task.tid(), fd, buf, offset, count);
     let file = task.with_fd_table(|t| t.get_writable_file(fd))?;
     let user_buf = 
         UserSliceRaw::new(buf as *mut u8, count)
             .ensure_read(&mut task.get_vm_space().lock())
             .ok_or(SysError::EINVAL)?;
-    let ret = file.write_at(offset, user_buf.to_ref()).await?;
+    let ret = match file.sync_write_at(offset, user_buf.to_ref()) {
+        Some(res) => res?,
+        None => file.write_at(offset, user_buf.to_ref()).await?,
+    };
     log::debug!("finish pwrite return {}", ret);
     Ok(ret as isize)
 }
@@ -1487,13 +1513,19 @@ pub async fn sys_preadv2(fd: usize, iov: usize, iovcnt: usize, offset: usize, fl
                 .ok_or(SysError::EFAULT)?;
         let ret = if flags.contains(RwfFlags::RWF_APPEND) {
             let old_pos = file.pos();
-            let read_size = file.read_at(old_pos, iov_buf.to_mut()).await?;
+            let read_size = match file.sync_read_at(old_pos, iov_buf.to_mut()) {
+                Some(res) => res?,
+                None => file.read_at(old_pos, iov_buf.to_mut()).await?,
+            };
             if (offset as isize) == -1 {
                 file.set_pos(old_pos + read_size);
             }
             read_size
         } else {
-            file.read_at(current_offset, iov_buf.to_mut()).await?
+            match file.sync_read_at(current_offset, iov_buf.to_mut()) {
+                Some(res) => res?,
+                None => file.read_at(current_offset, iov_buf.to_mut()).await?,
+            }
         };
         if ret == 0 {
             break;
@@ -1546,13 +1578,19 @@ pub async fn sys_pwritev2(fd: usize, iov: usize, iovcnt: usize, offset: usize, f
 
         let ret = if flags.contains(RwfFlags::RWF_APPEND) {
             let old_pos = file.pos();
-            let write_size = file.write_at(old_pos, iov_buf.to_ref()).await?;
+            let write_size = match file.sync_write_at(old_pos, iov_buf.to_ref()) {
+                Some(res) => res?,
+                None => file.write_at(old_pos, iov_buf.to_ref()).await?,
+            };
             if (offset as isize) == -1 {
                 file.set_pos(old_pos + write_size);
             }
             write_size
         } else {
-            file.write_at(current_offset, iov_buf.to_ref()).await?
+            match file.sync_write_at(current_offset, iov_buf.to_ref()) {
+                Some(res) => res?,
+                None => file.write_at(current_offset, iov_buf.to_ref()).await?,
+            }
         };
         total_len += ret;
         current_offset += ret;
@@ -2428,6 +2466,10 @@ pub fn at_helper(task: Arc<TaskControlBlock>, dirfd: isize, pathname: *const u8,
 }
 
 pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: AtFlags) -> Result<Arc<dyn Dentry>, SysError> {
+    lookup_path(&task, dirfd, path, flags)
+}
+
+fn lookup_path(task: &TaskControlBlock, dirfd: isize, path: &str, flags: AtFlags) -> Result<Arc<dyn Dentry>, SysError> {
     let dentry = if path != "" {
         if path.starts_with("/") {
             // walk already skips empty components and ".".
@@ -2497,8 +2539,7 @@ pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: 
     if flags.contains(AtFlags::AT_SYMLINK_NOFOLLOW) {
         Ok(dentry)
     } else {
-        let dentry = dentry.follow(task, dirfd, flags)?;
-        Ok(dentry)
+        dentry.follow()
     }
 }
 

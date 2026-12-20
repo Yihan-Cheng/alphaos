@@ -310,6 +310,7 @@ impl TaskControlBlock {
         self.tid.0
     }
     /// get trap_cx of the task
+    #[inline]
     pub fn get_trap_cx(&self) -> &mut TrapContext {
         self.trap_context.exclusive_access()
     }
@@ -319,6 +320,7 @@ impl TaskControlBlock {
         self.pt_token.load(Ordering::Relaxed)
     }
     /// get task_status of the task
+    #[inline]
     pub fn get_status(&self) -> TaskStatus {
         TaskStatus::from_repr(self.task_status.load(Ordering::Acquire)).unwrap()
     }
@@ -400,7 +402,10 @@ impl TaskControlBlock {
     }
 
     pub fn take_fifo_preemption(&self) -> bool {
-        self.fifo_preempted.swap(false, Ordering::AcqRel)
+        // Ordinary wakeups have no pending FIFO handoff. Avoid a write
+        // to the task's cache line on every enqueue in that case.
+        self.fifo_preempted.load(Ordering::Acquire)
+            && self.fifo_preempted.swap(false, Ordering::AcqRel)
     }
 
     pub fn set_scheduling(&self, policy: Option<i32>, priority: i32) -> Result<(), SysError> {

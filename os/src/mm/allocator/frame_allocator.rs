@@ -1,7 +1,7 @@
 //! Implementation of [`FrameAllocator`] which
 //! controls all the frames in the operating system.
 use crate::sync::mutex::spin_mutex::SpinMutex;
-use crate::sync::mutex::{Spin, SpinNoIrqLock};
+use crate::sync::mutex::{Spin, SpinLock};
 use crate::sync::UPSafeCell;
 use alloc::alloc::Allocator;
 use alloc::vec::Vec;
@@ -130,8 +130,8 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
     
 }
 
-/// frame allocator
-static FRAME_ALLOCATOR: SpinNoIrqLock<BitMapFrameAllocator> = SpinNoIrqLock::new(BitMapFrameAllocator::DEFAULT);
+/// frame allocator (never called from IRQ handlers)
+static FRAME_ALLOCATOR: SpinLock<BitMapFrameAllocator> = SpinLock::new(BitMapFrameAllocator::DEFAULT);
 
 
 #[allow(missing_docs)]
@@ -154,7 +154,7 @@ impl FrameAllocatorHal for FrameAllocator {
                 return Some(range);
             }
         }
-        log::warn!("cannot alloc size: {cnt}, align_log2: {align_log2}");
+        log::debug!("cannot alloc size: {cnt}, align_log2: {align_log2}");
         None
     }
 
@@ -210,7 +210,7 @@ pub fn frames_alloc(size: usize) -> Option<FrameTracker> {
 /// allocate frames and clean
 pub fn frames_alloc_clean(size: usize) -> Option<FrameTracker> {
     frames_alloc(size).map(|f| {
-        f.range_ppn.get_slice_mut::<u8>().fill(0);
+        crate::utils::fast_zero(f.range_ppn.get_slice_mut());
         f
     })
 }

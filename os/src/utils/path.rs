@@ -20,9 +20,9 @@ pub fn user_path_to_string(cpath: UserPtrRaw<u8>, vm: &mut crate::mm::vm::UserVm
     Ok(path.to_string())
 }
 
-/// Zero-heap-allocation user path reader into a caller-provided stack buffer (falls back to heap if > 256B).
+/// Zero-heap-allocation user path reader into a caller-provided stack buffer (falls back to heap if > 64B).
 pub enum StackPath {
-    Inline { buf: [u8; 256], len: usize },
+    Inline { buf: [u8; 64], len: usize },
     Heap(String),
 }
 
@@ -51,8 +51,8 @@ pub fn user_path_to_stack(cpath: UserPtrRaw<u8>, vm: &mut crate::mm::vm::UserVmS
     let slice = cpath.cstr_slice(vm)?;
     let path = slice.to_str().map_err(|_| SysError::EINVAL)?;
     let bytes = path.as_bytes();
-    if bytes.len() <= 256 {
-        let mut buf = [0u8; 256];
+    if bytes.len() <= 64 {
+        let mut buf = [0u8; 64];
         buf[..bytes.len()].copy_from_slice(bytes);
         Ok(StackPath::Inline { buf, len: bytes.len() })
     } else {

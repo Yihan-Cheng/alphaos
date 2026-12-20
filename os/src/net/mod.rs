@@ -18,6 +18,8 @@ pub mod crypto;
 pub mod socket;
 /// TCP Module
 pub mod tcp;
+/// In-kernel IPv4 loopback TCP fast-path
+pub mod tcp_loopback;
 /// udp Module
 pub mod udp;
 mod udp_loopback;

@@ -11,18 +11,25 @@ impl InstructionHal for Instruction {
         riscv::asm::sfence_vma(0, vaddr);
     }
 
+    unsafe fn tlb_flush_asid(asid: usize) {
+        asm!("sfence.vma zero, {}", in(reg) asid, options(nostack));
+    }
+
     unsafe fn tlb_flush_all() {
         riscv::asm::sfence_vma_all();
     }
 
+    #[inline]
     unsafe fn enable_interrupt() {
         register::sstatus::set_sie();
     }
 
+    #[inline]
     unsafe fn disable_interrupt() {
         register::sstatus::clear_sie();
     }
 
+    #[inline]
     unsafe fn is_interrupt_enabled() -> bool {
         register::sstatus::read().sie()
     }

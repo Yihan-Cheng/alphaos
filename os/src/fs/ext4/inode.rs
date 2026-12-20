@@ -42,6 +42,7 @@ pub struct Ext4Inode {
     cache: Arc<PageCache>,
     persistent_id: Option<u64>,
     backend_empty: AtomicBool,
+    unlinked: AtomicBool,
 }
 
 unsafe impl Send for Ext4Inode {}
@@ -49,20 +50,20 @@ unsafe impl Sync for Ext4Inode {}
 
 impl Ext4Inode {
     fn write_dirty_pages(&self) -> Result<(), SysError> {
-        // File I/O runs after the page-map lock is released. Keep the page
-        // references alive and leave dirty bits set for concurrent writers.
+        // Coalesce contiguous dirty pages into 64 KiB batches so lwext4 allocates
+        // extents and performs VirtIO I/O in large runs instead of 4 KiB chunks.
         let mut file = self.file.lock();
         let end = self.cache.end();
-        let pages: Vec<_> = {
+        let pages: Vec<(usize, usize, Arc<Page>)> = {
             let cache = self.cache.get_pages().rlock();
             cache.iter().filter(|(_, page)| page.is_dirty())
-                .map(|(&offset, page)| (offset, page.clone())).collect()
+                .filter_map(|(&offset, page)| {
+                    let count = cmp::min(end.saturating_sub(offset), PAGE_SIZE);
+                    (count != 0).then(|| (offset, count, page.clone()))
+                })
+                .collect()
         };
-        let mut pages = pages.into_iter().filter_map(|(offset, page)| {
-            let count = cmp::min(end.saturating_sub(offset), PAGE_SIZE);
-            (count != 0).then_some((offset, count, page))
-        }).peekable();
-        if pages.peek().is_none() {
+        if pages.is_empty() {
             return Ok(());
         }
 
@@ -70,18 +71,53 @@ impl Ext4Inode {
         let path = file.get_path();
         let path = path.to_str().map_err(|_| SysError::EINVAL)?;
         file.file_open(path, O_RDWR).map_err(SysError::from_i32)?;
+        const MAX_BATCH_BYTES: usize = 64 * 1024;
+        let mut staging: Vec<u8> = Vec::new();
         let result = (|| {
-            let mut cursor = 0;
-            for (offset, count, page) in pages {
-                if offset != cursor {
-                    file.file_seek(offset as i64, SEEK_SET).map_err(SysError::from_i32)?;
+            let mut cursor = 0usize;
+            let mut i = 0usize;
+            while i < pages.len() {
+                let run_start = pages[i].0;
+                if run_start != cursor {
+                    file.file_seek(run_start as i64, SEEK_SET).map_err(SysError::from_i32)?;
                 }
-                let written = file.file_write(&page.get_slice::<u8>()[..count])
-                    .map_err(SysError::from_i32)?;
-                if written != count {
-                    return Err(SysError::EIO);
+                // Count how many contiguous pages fit in one batch (up to 64 KiB).
+                let mut run_end = i + 1;
+                let mut run_bytes = pages[i].1;
+                while run_end < pages.len()
+                    && pages[run_end].0 == run_start + run_bytes
+                    && run_bytes + pages[run_end].1 <= MAX_BATCH_BYTES
+                {
+                    run_bytes += pages[run_end].1;
+                    run_end += 1;
                 }
-                cursor = offset + count;
+                if run_end == i + 1 {
+                    let written = file.file_write(&pages[i].2.get_slice::<u8>()[..pages[i].1])
+                        .map_err(SysError::from_i32)?;
+                    if written != pages[i].1 {
+                        return Err(SysError::EIO);
+                    }
+                    pages[i].2.set_clean();
+                } else {
+                    staging.clear();
+                    if staging.capacity() < run_bytes {
+                        staging.reserve(run_bytes - staging.capacity());
+                    }
+                    for &(_, count, ref page) in &pages[i..run_end] {
+                        let base = staging.len();
+                        unsafe { staging.set_len(base + count); }
+                        crate::utils::fast_copy(&mut staging[base..base + count], &page.get_slice::<u8>()[..count]);
+                    }
+                    let written = file.file_write(&staging).map_err(SysError::from_i32)?;
+                    if written != run_bytes {
+                        return Err(SysError::EIO);
+                    }
+                    for &(_, _, ref page) in &pages[i..run_end] {
+                        page.set_clean();
+                    }
+                }
+                cursor = run_start + run_bytes;
+                i = run_end;
             }
             Ok(())
         })();
@@ -134,6 +170,7 @@ impl Ext4Inode {
             cache,
             persistent_id,
             backend_empty: AtomicBool::new(newly_created_file && !cfg!(feature = "smp")),
+            unlinked: AtomicBool::new(false),
         }
     }
 
@@ -386,50 +423,89 @@ impl Inode for Ext4Inode {
             let mut file = self.file.lock();
             let cpath = file.get_path();
             let path = cpath.to_str().unwrap();
-            file.file_open(path, O_RDWR)?;
-            file.file_size() as usize
+            file.file_open(path, O_RDONLY)?;
+            let sz = file.file_size() as usize;
+            let _ = file.file_close();
+            sz
         };
 
+        let cache = &self.cache;
+        let max_end = cmp::max(cache.end(), file_size);
+        // Bulk read-miss path: open the lwext4 file once across all missing pages
+        // instead of open+seek+read(4K)+close per page.
+        if !backend_empty && current_offset < max_end {
+            let read_end = cmp::min(max_end, offset + buf.len());
+            let mut opened = false;
+            let mut cursor = usize::MAX;
+            while buf_offset < buf.len() && current_offset < max_end {
+                let page_offset = current_offset / PAGE_SIZE * PAGE_SIZE;
+                let in_page_offset = current_offset % PAGE_SIZE;
+                let page = if let Some(page) = cache.get_page(page_offset) {
+                    page
+                } else {
+                    let mut page = Page::try_new_uninit(page_offset).expect("[Page]: allocating page failed");
+                    let mut file = self.file.lock();
+                    if !opened {
+                        let cpath = file.get_path();
+                        let path = cpath.to_str().unwrap();
+                        file.file_open(path, O_RDONLY)?;
+                        opened = true;
+                    }
+                    if cursor != page_offset {
+                        file.file_seek(page_offset as i64, SEEK_SET)?;
+                    }
+                    let read_size = {
+                        let page_mut = Arc::get_mut(&mut page).unwrap();
+                        let slice = page_mut.get_slice_mut::<u8>();
+                        let n = file.file_read(slice).unwrap_or(0);
+                        if n < PAGE_SIZE {
+                            slice[n..].fill(0);
+                        }
+                        n
+                    };
+                    cursor = page_offset + read_size;
+                    drop(file);
+                    cache.insert_page(page_offset, page.clone());
+                    cache.update_end(page_offset + read_size);
+                    page
+                };
+                let buf_read_size = cmp::min(read_end - current_offset, buf.len() - buf_offset);
+                let page_read_size = page.read_at(in_page_offset, &mut buf[buf_offset..buf_offset + buf_read_size]);
+                total_read_size += page_read_size;
+                buf_offset += page_read_size;
+                current_offset += page_read_size;
+            }
+            if opened {
+                let mut file = self.file.lock();
+                let _ = file.file_close();
+            }
+            return Ok(total_read_size);
+        }
+
         while buf_offset < buf.len() {
-            let cache = self.cache.clone();
             let max_end = cmp::max(cache.end(), file_size);
-            // info!("current offset: {:#x}, file end: {:#x}", current_offset, max_end);
             if current_offset >= max_end {
                 break;
             }
             let page_offset = current_offset / PAGE_SIZE * PAGE_SIZE;
             let in_page_offset = current_offset % PAGE_SIZE;
 
-            // get the cached page or read page using IO and store in cache
-            
             let page = if let Some(page) = cache.get_page(page_offset) {
-                // info!("[PAGE CACHE]: read hit at offset: {:#x}", page_offset);
-                page.clone()
+                page
             } else {
-                // info!("[PAGE CACHE]: read miss at offset: {:#x}", page_offset);
-                // direct read at the offset of page size
-                let mut page = Page::new(page_offset);
-                let read_size = if backend_empty {
-                    0
-                } else {
-                    Arc::get_mut(&mut page).unwrap().read_from(self.clone(), page_offset)
-                };
+                let page = Page::new(page_offset);
                 cache.insert_page(page_offset, page.clone());
-                cache.update_end(page_offset + read_size);
                 page
             };
 
-            // now use the page to fill in the buf
             let buf_read_size = cmp::min(max_end - current_offset, buf.len() - buf_offset);
             let page_read_size = page.read_at(in_page_offset, &mut buf[buf_offset..buf_offset + buf_read_size]);
-            //info!("read at offset: {}, read_size: {}", in_page_offset, page_read_size);
 
             total_read_size += page_read_size;
             buf_offset += page_read_size;
             current_offset += page_read_size;
         }
 
-        // log::info!("[cache_read_at] buf len {}, file offset {:#x}, read size {:#x}", buf.len(), offset ,total_read_size);
         Ok(total_read_size)
     }
 
@@ -464,22 +540,48 @@ impl Inode for Ext4Inode {
             }
         }
 
-        let file_size = if self.backend_empty.load(Ordering::Relaxed) {
-            // Every byte lies in the cache until the first backend write.
-            0
-        } else {
+        let backend_empty = self.backend_empty.load(Ordering::Relaxed);
+        if backend_empty {
+            // Fast batch path for newly created files (e.g. iozone initial write):
+            // hold the page-cache write lock once across the entire write.
+            let mut pages = self.cache.get_pages().wlock();
+            let mut current_offset = offset;
+            let mut buf_offset = 0usize;
+            while buf_offset < buf.len() {
+                let page_offset = current_offset / PAGE_SIZE * PAGE_SIZE;
+                let in_page_offset = current_offset % PAGE_SIZE;
+                let full_page = in_page_offset == 0 && (buf.len() - buf_offset) >= PAGE_SIZE;
+                let page = pages.entry(page_offset).or_insert_with(|| {
+                    if full_page {
+                        Page::try_new_uninit(page_offset).expect("[Page]: allocating page failed")
+                    } else {
+                        Page::new(page_offset)
+                    }
+                });
+                let written = page.write_at(in_page_offset, &buf[buf_offset..]);
+                page.set_dirty();
+                buf_offset += written;
+                current_offset += written;
+            }
+            self.cache.update_end(requested_end);
+            return Ok(buf_offset);
+        }
+
+        let file_size = {
             let mut file = self.file.lock();
             let cpath = file.get_path();
             let path = cpath.to_str().unwrap();
-            file.file_open(path, O_RDWR)?;
-            file.file_size() as usize
+            file.file_open(path, O_RDONLY)?;
+            let sz = file.file_size() as usize;
+            let _ = file.file_close();
+            sz
         };
         // get the page-aligned offset
         let mut total_write_size = 0usize;
         let mut current_offset = offset;
         let mut buf_offset = 0usize;
 
-        let cache = self.cache.clone();
+        let cache = &self.cache;
 
         while buf_offset < buf.len() {
             let page_offset = current_offset / PAGE_SIZE * PAGE_SIZE;
@@ -487,13 +589,16 @@ impl Inode for Ext4Inode {
 
             // get the cached page or read page using IO and store in cache
             let page = if let Some(page) = cache.get_page(page_offset) {
-                // info!("[PAGE CACHE]: read hit at offset: {:#x}", page_offset);
-                page.clone()
+                page
             } else {
-                // info!("[PAGE CACHE]: read miss at offset: {:#x}", page_offset);
-                let mut page = Page::new(page_offset);
-                if page_offset < file_size {
-                    // write inside the file bound, should read out the data first
+                let full_page_overwrite = in_page_offset == 0 && (buf.len() - buf_offset) >= PAGE_SIZE;
+                let mut page = if full_page_overwrite {
+                    Page::try_new_uninit(page_offset).expect("[Page]: allocating page failed")
+                } else {
+                    Page::new(page_offset)
+                };
+                if page_offset < file_size && !full_page_overwrite {
+                    // partial overwrite inside the file bound: read existing bytes first
                     let _ = Arc::get_mut(&mut page).unwrap().read_from(self.clone(), page_offset);
                 }
                 cache.insert_page(page_offset, page.clone());
@@ -717,6 +822,7 @@ impl Inode for Ext4Inode {
 
     /// remove the file that Ext4Inode holds
     fn unlink(&self) -> Result<usize, i32> {
+        self.unlinked.store(true, Ordering::Relaxed);
         let mut file = self.file.lock();
         let itype = file.get_type();
         let cpath = file.get_path();
@@ -804,9 +910,11 @@ impl Inode for Ext4Inode {
 impl Drop for Ext4Inode {
     fn drop(&mut self) {
         log::debug!("Drop struct Inode");
-
+        if self.unlinked.load(Ordering::Relaxed) {
+            return;
+        }
         if let Err(error) = self.write_dirty_pages() {
-            log::warn!("ext4 inode writeback on release failed: {:?}", error);
+            log::debug!("ext4 inode writeback on release failed: {:?}", error);
         }
     }
 }

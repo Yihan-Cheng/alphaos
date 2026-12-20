@@ -7,11 +7,11 @@ use rand::{rngs::SmallRng, Rng, SeedableRng};
 use smoltcp::{iface::SocketHandle, socket::{dns::GetQueryResultError, udp::{self, BindError, SendError}}, wire::{IpEndpoint, IpListenEndpoint}};
 use spin::{RwLock, Spin};
 
-use crate::{net::{LISTEN_TABLE, PORT_END, PORT_START, SOCK_RAND_SEED}, sync::mutex::SpinNoIrqLock, syscall::{SysError, SysResult}, task::current_task, utils::{get_waker, suspend_now, yield_now}};
+use crate::{net::{LISTEN_TABLE, PORT_END, PORT_START, SOCK_RAND_SEED}, sync::mutex::{SpinLock, SpinNoIrqLock}, syscall::{SysError, SysResult}, task::current_task, utils::{get_waker, suspend_now, yield_now}};
 
-use super::{addr::{LOCAL_IPV4, is_unspecified, to_endpoint, SockAddr, UNSPECIFIED_LISTEN_ENDPOINT}, socket::{PollState, SockResult}, udp_loopback::{self, Inbox, Reuse}, SocketSetWrapper, SOCKET_SET};
+use super::{addr::{LOCAL_IPV4, is_unspecified, to_endpoint, SockAddr, UNSPECIFIED_LISTEN_ENDPOINT}, socket::{PollState, SockResult}, udp_loopback::{self, Inbox, PeerCache, Reuse}, SocketSetWrapper, SOCKET_SET};
 
-const LOOPBACK_SEND_BURST: u8 = 8;
+const LOOPBACK_SEND_BURST: u8 = 32;
 
 pub struct UdpSocket {
     /// socket handle
@@ -27,6 +27,7 @@ pub struct UdpSocket {
     reuse_port_flag: AtomicBool,
     loopback: Arc<Inbox>,
     loopback_datagrams: AtomicU8,
+    peer_cache: SpinLock<Option<PeerCache>>,
 }
 
 impl UdpSocket {
@@ -43,6 +44,7 @@ impl UdpSocket {
             reuse_port_flag: AtomicBool::new(false),
             loopback: Arc::new(Inbox::new()),
             loopback_datagrams: AtomicU8::new(0),
+            peer_cache: SpinLock::new(None),
         }
     }
     /// check if the nonblock flag is nonblock
@@ -149,8 +151,13 @@ impl UdpSocket {
             self.bind(UNSPECIFIED_LISTEN_ENDPOINT)?;
         }
         let local = self.local_endpoint.read().ok_or(SysError::ENOTCONN)?;
-        if udp_loopback::deliver(local, remote_endpoint, data) {
-            self.yield_after_send(true, data.len()).await;
+        if let Some(queued_bytes) = udp_loopback::deliver_cached(local, remote_endpoint, data, &self.peer_cache) {
+            if queued_bytes >= 256 * 1024
+                || self.loopback_datagrams.fetch_add(1, Ordering::Relaxed) % LOOPBACK_SEND_BURST
+                    == LOOPBACK_SEND_BURST - 1
+            {
+                yield_now().await;
+            }
             return Ok(data.len());
         }
         let waker = get_waker().await;
@@ -199,10 +206,27 @@ impl UdpSocket {
         }
     }
 
+    #[inline]
+    pub fn loopback_datagram_len(&self) -> Option<usize> {
+        self.local_endpoint.read().as_ref()?;
+        self.loopback.front_len()
+    }
+
+    #[inline]
+    pub fn try_loopback_recv(&self, data: &mut [u8], cap: usize) -> Option<(usize, IpEndpoint)> {
+        if self.local_endpoint.read().is_none() {
+            return None;
+        }
+        self.loopback.try_direct(data, cap)
+    }
+
     pub async fn recv(&self, data: &mut [u8]) -> SockResult<(usize, IpEndpoint)> {
         if self.local_endpoint.read().is_none() {
             log::debug!("socket send failed: not bound");
             return Err(SysError::ENOTCONN);
+        }
+        if let Some(datagram) = self.loopback.try_receive(data) {
+            return Ok(datagram);
         }
         let waker = get_waker().await;
         let result = self.block_on(||{

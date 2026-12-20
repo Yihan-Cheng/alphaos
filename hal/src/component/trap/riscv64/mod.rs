@@ -11,6 +11,7 @@ core::arch::global_asm!(include_str!("trap.S"));
 
 
 impl TrapTypeHal for TrapType {
+    #[inline]
     fn get() -> Self {
         get_trap_type()
     }
@@ -57,10 +58,12 @@ pub struct TrapContext {
 }
 
 impl TrapContextHal for TrapContext {
+    #[inline]
     fn syscall_id(&self) -> usize {
         self.x[17]
     }
 
+    #[inline]
     fn syscall_arg_nth(&self, n: usize) -> usize {
         assert!(n < 6);
         self.x[10 + n]
@@ -86,6 +89,7 @@ impl TrapContextHal for TrapContext {
         &mut self.x[2]
     }
 
+    #[inline]
     fn sepc(&mut self) -> &mut usize {
         &mut self.sepc
     }
@@ -123,6 +127,7 @@ impl TrapContextHal for TrapContext {
         cx
     }
     
+    #[inline]
     fn ret_nth(&self, n: usize) -> usize {
         if n < 2 {
             self.x[10 + n]
@@ -131,6 +136,7 @@ impl TrapContextHal for TrapContext {
         }
     }
     
+    #[inline]
     fn set_ret_nth(&mut self, n: usize, ret: usize) {
         if n < 2 {
             self.x[10 + n] = ret;
@@ -157,15 +163,18 @@ impl TrapContextHal for TrapContext {
         &mut self.x[1]
     }
     
+    #[inline]
     fn mark_fx_save(&mut self) {
         self.user_fx.need_save |= (self.sstatus.fs() == FS::Dirty) as u8;
         self.user_fx.signal_dirty |= (self.sstatus.fs() == FS::Dirty) as u8;
     }
     
+    #[inline]
     fn fx_restore(&mut self) {
         self.user_fx.restore();
     }
 
+    #[inline]
     fn fx_yield_task(&mut self) {
         self.user_fx.yield_task();
     }
@@ -258,6 +267,7 @@ impl FloatContextHal for FloatContext {
         self.save();
     }
 
+    #[inline]
     fn restore(&mut self) {
         if self.need_restore == 0 {
             return;
@@ -317,6 +327,7 @@ pub fn init() {
 }
 
 
+#[inline]
 pub fn set_kernel_trap_entry() {
     unsafe extern "C" {
         fn __trap_from_kernel();
@@ -326,6 +337,7 @@ pub fn set_kernel_trap_entry() {
     }
 }
 
+#[inline]
 pub fn set_user_trap_entry() {
     unsafe extern "C" {
         fn __trap_from_user();
@@ -447,6 +459,7 @@ fn get_trap_type() -> TrapType {
     }
 }
 
+#[inline]
 pub fn restore(cx: &mut TrapContext) {
     unsafe extern "C" {
         fn __restore(cx: usize);

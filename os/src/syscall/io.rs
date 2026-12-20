@@ -170,6 +170,7 @@ pub async fn sys_pselect6(
     task.with_fd_table(|table| {
         for byte in 0..nfds.div_ceil(8) {
             let mut bits = sets[0][byte] | sets[1][byte] | sets[2][byte];
+            let mut defaults = 0u8;
             while bits != 0 {
                 let bit = bits.trailing_zeros() as usize;
                 let fd = byte * 8 + bit;
@@ -182,11 +183,7 @@ pub async fn sys_pselect6(
                 // Default polling reports read/write synchronously. Snapshot
                 // these bits under the descriptor lock and retain only dynamic files.
                 if entry.file.uses_default_poll() {
-                    for index in 0..2 {
-                        let selected = sets[index][byte] & (1 << bit);
-                        output[index][byte] |= selected;
-                        count += isize::from(selected != 0);
-                    }
+                    defaults |= 1 << bit;
                 } else {
                     let mut requested = PollEvents::empty();
                     for (set, event) in sets.iter().zip(events) {
@@ -196,6 +193,11 @@ pub async fn sys_pselect6(
                     }
                     polls.push((fd, requested, entry.file.clone()));
                 }
+            }
+            for index in 0..2 {
+                let selected = sets[index][byte] & defaults;
+                output[index][byte] = selected;
+                count += selected.count_ones() as isize;
             }
         }
         Ok::<_, SysError>(())

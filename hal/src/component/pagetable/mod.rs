@@ -148,3 +148,33 @@ mod loongarch64;
 #[allow(unused)]
 pub use loongarch64::*;
 
+impl<A: FrameAllocatorHal + Clone> PageTable<A> {
+    /// Visit resident base pages of a locked user VMA. A sparse, ordered
+    /// run needs just one upper-level walk per 2 MiB. Do not visit holes or
+    /// descend through a huge leaf. No table pointer survives the call.
+    pub fn visit_small_pages(
+        &mut self,
+        pages: impl Iterator<Item = VirtPageNum>,
+        mut apply: impl FnMut(&mut PageTableEntry),
+    ) {
+        use crate::addr::{PhysAddrHal, PhysPageNumHal, VirtPageNumHal};
+        use crate::constant::{Constant, ConstantsHal};
+
+        let mut pages = pages.peekable();
+        while let Some(&vpn) = pages.peek() {
+            let mut ppn = self.root_ppn;
+            for &index in &vpn.indexes()[..Constant::PG_LEVEL - 1] {
+                let parent = &ppn.start_addr().get_ref::<[PageTableEntry; 512]>()[index];
+                #[cfg(target_arch = "riscv64")]
+                assert!(parent.is_valid() && !parent.is_leaf());
+                #[cfg(target_arch = "loongarch64")]
+                assert_ne!(parent.bits, 0);
+                ppn = parent.ppn();
+            }
+            let leaf = ppn.start_addr().get_mut::<[PageTableEntry; 512]>();
+            while let Some(next) = pages.next_if(|v| v.0 >> 9 == vpn.0 >> 9) {
+                apply(&mut leaf[next.0 & 511]);
+            }
+        }
+    }
+}

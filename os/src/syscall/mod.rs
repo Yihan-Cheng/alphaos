@@ -322,6 +322,59 @@ pub fn identity_call(id: SyscallId) -> Option<SysResult> {
     })
 }
 
+/// Fast synchronous dispatch for hot non-blocking syscalls, avoiding
+/// construction/polling of the large async `syscall()` state machine.
+pub fn sync_syscall(id: SyscallId, cx: &hal::trap::TrapContext) -> Option<SysResult> {
+    use hal::trap::TrapContextHal;
+    use SyscallId::*;
+    let a0 = cx.syscall_arg_nth(0);
+    let res = match id {
+        SYSCALL_SOCKET => sys_socket(a0, cx.syscall_arg_nth(1) as i32, cx.syscall_arg_nth(2)),
+        SYSCALL_BIND => sys_bind(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2)),
+        SYSCALL_LISTEN => sys_listen(a0, cx.syscall_arg_nth(1)),
+        SYSCALL_GETSOCKNAME => sys_getsockname(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2)),
+        SYSCALL_GETPEERNAME => sys_getpeername(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2)),
+        SYSCALL_SETSOCKOPT => sys_setsockopt(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3), cx.syscall_arg_nth(4)),
+        SYSCALL_GETSOCKOPT => sys_getsockopt(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3), cx.syscall_arg_nth(4)),
+        SYSCALL_SHUTDOWN => sys_shutdown(a0,  cx.syscall_arg_nth(1)),
+        SYSCALL_MKDIR => sys_mkdirat(a0 as isize, cx.syscall_arg_nth(1) as *const u8, cx.syscall_arg_nth(2) as usize),
+        SYSCALL_MADVISE => mm::sys_madvise(VirtAddr(a0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2) as i32),
+        SYSCALL_MREMAP => sys_mremap(VirtAddr::from(a0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3) as i32, cx.syscall_arg_nth(4)),
+        SYSCALL_SET_TID_ADDRESS => sys_set_tid_address(a0),
+        SYSCALL_SET_ROBUST_LIST => sys_set_robust_list(a0 as _, cx.syscall_arg_nth(1)),
+        SYSCALL_CLOSE => sys_close(a0),
+        SYSCALL_FSTAT => sys_fstat(a0, cx.syscall_arg_nth(1)),
+        SYSCALL_CLOCK_GETTIME => sys_clock_gettime(a0, cx.syscall_arg_nth(1)),
+        SYSCALL_GETTIMEOFDAY => sys_gettimeofday(a0),
+        SYSCALL_BRK => sys_brk(VirtAddr::from(a0)),
+        SYSCALL_LSEEK => sys_lseek(a0, cx.syscall_arg_nth(1) as isize, cx.syscall_arg_nth(2)),
+        SYSCALL_OPENAT => sys_openat(a0 as isize, cx.syscall_arg_nth(1) as *const u8, cx.syscall_arg_nth(2) as i32, cx.syscall_arg_nth(3) as u32),
+        SYSCALL_UNLINKAT => sys_unlinkat(a0 as isize, cx.syscall_arg_nth(1) as *const u8, cx.syscall_arg_nth(2) as i32),
+        SYSCALL_FSTATAT => sys_fstatat(a0 as isize, cx.syscall_arg_nth(1) as *const u8, cx.syscall_arg_nth(2), cx.syscall_arg_nth(3) as i32),
+        SYSCALL_MMAP => sys_mmap(VirtAddr::from(a0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2) as i32, cx.syscall_arg_nth(3) as i32, cx.syscall_arg_nth(4), cx.syscall_arg_nth(5)),
+        SYSCALL_MUNMAP => sys_munmap(VirtAddr::from(a0), cx.syscall_arg_nth(1)),
+        SYSCALL_MPROTECT => sys_mprotect(VirtAddr::from(a0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2) as i32),
+        SYSCALL_RT_SIGACTION => sys_rt_sigaction(a0 as i32, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3)),
+        SYSCALL_RT_SIGPROCMASK => sys_rt_sigprocmask(a0 as i32, cx.syscall_arg_nth(1) as *const SigSet, cx.syscall_arg_nth(2) as *mut SigSet, cx.syscall_arg_nth(3)),
+        SYSCALL_RT_SIGRETURN => sys_rt_sigreturn(),
+        SYSCALL_FCNTL => sys_fnctl(a0, cx.syscall_arg_nth(1) as isize, cx.syscall_arg_nth(2)),
+        SYSCALL_IOCTL => sys_ioctl(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2)),
+        SYSCALL_FSYNC => sys_fsync(a0),
+        SYSCALL_FDATASYNC => sys_fdatasync(a0),
+        SYSCALL_PIPE => sys_pipe2(a0 as *mut i32, cx.syscall_arg_nth(1) as u32),
+        SYSCALL_DUP => sys_dup(a0),
+        SYSCALL_DUP3 => sys_dup3(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2) as u32),
+        SYSCALL_GETCWD => sys_getcwd(a0, cx.syscall_arg_nth(1)),
+        SYSCALL_KILL => sys_kill(a0 as isize, cx.syscall_arg_nth(1) as i32),
+        SYSCALL_TKILL => sys_tkill(a0 as isize, cx.syscall_arg_nth(1) as i32),
+        SYSCALL_TGKILL => sys_tgkill(a0 as isize, cx.syscall_arg_nth(1) as isize, cx.syscall_arg_nth(2) as i32),
+        SYSCALL_SCHED_GETSCHEDULER => sys_sched_getscheduler(a0 as i32),
+        SYSCALL_SCHED_GETPARAM => sys_sched_getparam(a0 as i32, cx.syscall_arg_nth(1)),
+        _ => return None,
+    };
+    Some(res)
+}
+
 /// Dispatch calls that need arguments or may suspend.
 pub async fn syscall(syscall_id: SyscallId, args: [usize; 6]) -> isize {
     use SyscallId::*;
@@ -341,6 +394,14 @@ pub async fn syscall(syscall_id: SyscallId, args: [usize; 6]) -> isize {
         SYSCALL_FSTATAT => sys_fstatat(args[0] as isize, args[1] as *const u8, args[2], args[3] as i32),
         SYSCALL_OPENAT => sys_openat(args[0] as isize , args[1] as *const u8, args[2] as i32, args[3] as u32),
         SYSCALL_PSELECT6 => sys_pselect6(args[0] as i32, args[1], args[2], args[3], args[4], args[5]).await,
+        SYSCALL_SENDTO => sys_sendto(args[0], args[1] ,  args[2], args[3], args[4], args[5]).await,
+        SYSCALL_RECVFROM => sys_recvfrom(args[0], args[1] , args[2], args[3], args[4], args[5]).await,
+        SYSCALL_FUTEX => sys_futex(args[0], args[1] as _, args[2] as _, SendWrapper(args[3] as _), args[4], args[5] as _).await,
+        SYSCALL_YIELD => sys_yield().await,
+        SYSCALL_CLONE => sys_clone(args[0] as u64, args[1].into(), args[2].into(), args[3].into(), args[4].into()).await,
+        SYSCALL_CONNECT => sys_connect(args[0], args[1], args[2]).await,
+        SYSCALL_ACCEPT => sys_accept(args[0], args[1], args[2]).await,
+        SYSCALL_CLOCK_NANOSLEEP => sys_clock_nanosleep(args[0], args[1], args[2], args[3]).await,
         other => dispatch_remaining(other, args).await,
     };
     result.unwrap_or_else(|err| -err.code())
@@ -412,7 +473,6 @@ async fn dispatch_remaining(syscall_id: SyscallId, args: [usize; 6]) -> SysResul
         SYSCALL_EXIT => sys_exit(args[0] as i32),
         SYSCALL_SET_TID_ADDRESS => sys_set_tid_address(args[0]),
         SYSCALL_EXIT_GROUP => sys_exit_group(args[0] as i32),
-        SYSCALL_FUTEX => sys_futex(args[0], args[1] as _, args[2] as _, SendWrapper(args[3] as _), args[4], args[5] as _).await,
         SYSCALL_SET_ROBUST_LIST => sys_set_robust_list(args[0] as _, args[1]),
         SYSCALL_GET_ROBUST_LIST => sys_get_robust_list(args[0] as _, args[1] as _, args[2] as _),
         SYSCALL_DELETE_MODULE => sys_temp(syscall_id),
@@ -426,7 +486,6 @@ async fn dispatch_remaining(syscall_id: SyscallId, args: [usize; 6]) -> SysResul
         SYSCALL_SETITIMER => sys_setitimer(args[0],args[1],args[2]),
         SYSCALL_CLOCK_SETTIME => sys_clock_settime(args[0], args[1]),
         SYSCALL_CLOCK_GETRES => sys_clock_getres(args[0], args[1]),
-        SYSCALL_CLOCK_NANOSLEEP => sys_clock_nanosleep(args[0], args[1], args[2], args[3]).await,
         SYSCALL_SYSLOG => sys_syslog(args[0], args[1], args[2]),
         SYSCALL_SCHED_SETAFFINITY => sys_sched_setaffinity(args[0] , args[1] , args[2] ),
         SYSCALL_SCHED_GETAFFINITY => sys_sched_getaffinity(args[0] , args[1] , args[2] ),
@@ -436,7 +495,6 @@ async fn dispatch_remaining(syscall_id: SyscallId, args: [usize; 6]) -> SysResul
         SYSCALL_SCHED_SETPARAM => sys_sched_setscheduler(args[0] as i32, None, args[1]),
         SYSCALL_SCHED_GET_PRIORITY_MAX => sys_sched_priority_limit(args[0] as i32, true),
         SYSCALL_SCHED_GET_PRIORITY_MIN => sys_sched_priority_limit(args[0] as i32, false),
-        SYSCALL_YIELD => sys_yield().await,
         SYSCALL_KILL => sys_kill(args[0] as isize, args[1] as i32),
         SYSCALL_TKILL => sys_tkill(args[0] as isize, args[1] as i32),
         SYSCALL_TGKILL => sys_tgkill( args[0] as isize, args[1] as isize, args[2] as i32),
@@ -477,7 +535,6 @@ async fn dispatch_remaining(syscall_id: SyscallId, args: [usize; 6]) -> SysResul
         SYSCALL_SHMDT => sys_shmdt(VirtAddr::from(args[0])),
         SYSCALL_SETPGID => sys_setpgid(args[0], args[1]),
         SYSCALL_GETPGID => sys_getpgid(args[0]),
-        SYSCALL_CLONE => sys_clone(args[0] as u64, args[1].into(), args[2].into(), args[3].into(), args[4].into()).await,
         SYSCALL_CLONE3 => sys_clone3(args[0], args[1]).await,
         SYSCALL_WAITPID => sys_waitpid(args[0] as i32, args[1], args[2] as i32, args[3]).await,
         SYSCALL_WAITID => sys_waitid(args[0] as i32, args[1] as i32, args[2], args[3] as i32, args[4]).await,
@@ -522,12 +579,8 @@ async fn dispatch_remaining(syscall_id: SyscallId, args: [usize; 6]) -> SysResul
         SYSCALL_SOCKETPAIR => sys_socketpair(args[0], args[1],  args[2], args[3]),
         SYSCALL_BIND => sys_bind(args[0], args[1], args[2]),
         SYSCALL_LISTEN => sys_listen(args[0], args[1]),
-        SYSCALL_ACCEPT => sys_accept(args[0], args[1], args[2]).await,
-        SYSCALL_CONNECT => sys_connect(args[0], args[1], args[2]).await,
         SYSCALL_GETSOCKNAME => sys_getsockname(args[0], args[1], args[2]),
         SYSCALL_GETPEERNAME => sys_getpeername(args[0], args[1], args[2]),
-        SYSCALL_SENDTO => sys_sendto(args[0], args[1] ,  args[2], args[3], args[4], args[5]).await,
-        SYSCALL_RECVFROM => sys_recvfrom(args[0], args[1] , args[2], args[3], args[4], args[5]).await,
         SYSCALL_SETSOCKOPT => sys_setsockopt(args[0], args[1], args[2], args[3], args[4]),
         SYSCALL_GETSOCKOPT => sys_getsockopt(args[0], args[1], args[2], args[3], args[4]),
         SYSCALL_SHUTDOWN => sys_shutdown(args[0],  args[1]),
@@ -573,13 +626,19 @@ async fn dispatch_remaining(syscall_id: SyscallId, args: [usize; 6]) -> SysResul
         SYSCALL_FSPICK => sys_allocfd(syscall_id),
         SYSCALL_MEMFD_CREATE => sys_memfd_create(args[0] as *const u8, args[1] as u32),
         SYSCALL_OPEN_TREE => sys_allocfd(syscall_id),
-        SYSCALL_CLOSE | SYSCALL_FSTAT | SYSCALL_CLOCK_GETTIME | SYSCALL_GETTIMEOFDAY | SYSCALL_GETPID | SYSCALL_GETPPID | SYSCALL_GETUID | SYSCALL_GETEUID | SYSCALL_GETGID | SYSCALL_GETEGID | SYSCALL_GETTID | SYSCALL_READ | SYSCALL_WRITE | SYSCALL_RT_SIGACTION | SYSCALL_RT_SIGPROCMASK | SYSCALL_RT_SIGRETURN | SYSCALL_FSTATAT | SYSCALL_OPENAT | SYSCALL_PSELECT6 | SYSCALL_BRK => unreachable!(),
+        SYSCALL_FUTEX |
+        SYSCALL_YIELD |
+        SYSCALL_CLONE |
+        SYSCALL_CONNECT |
+        SYSCALL_ACCEPT |
+        SYSCALL_CLOCK_NANOSLEEP |
+        SYSCALL_CLOSE | SYSCALL_FSTAT | SYSCALL_CLOCK_GETTIME | SYSCALL_GETTIMEOFDAY | SYSCALL_GETPID | SYSCALL_GETPPID | SYSCALL_GETUID | SYSCALL_GETEUID | SYSCALL_GETGID | SYSCALL_GETEGID | SYSCALL_GETTID | SYSCALL_READ | SYSCALL_WRITE | SYSCALL_RT_SIGACTION | SYSCALL_RT_SIGPROCMASK | SYSCALL_RT_SIGRETURN | SYSCALL_FSTATAT | SYSCALL_OPENAT | SYSCALL_PSELECT6 | SYSCALL_BRK | SYSCALL_SENDTO | SYSCALL_RECVFROM => unreachable!(),
     }
 }
 
 /// do nothing
 pub fn sys_temp(syscall_id: SyscallId) -> SysResult {
-    log::warn!("[sys_temp]: syscall {:?} ignore", syscall_id);
+    log::debug!("[sys_temp]: syscall {:?} ignore", syscall_id);
     Ok(0)
 }
 

@@ -34,7 +34,7 @@ def git_value(args):
 
 git_status = git_value(['status', '--porcelain'])
 result = {'status': 'PASS', 'suite': 'kernel-release-build-v1', 'architecture': arch,
-          'target': target, 'features': ['net', 'smp'] if os.environ.get('ALPHAOS_SMP') == '1' else ['net'], 'autotest': False,
+          'target': target, 'features': os.environ.get('ALPHAOS_BUILD_FEATURES', 'net').split(','), 'autotest': False,
           'rustc': subprocess.check_output(['rustc', '--version'], text=True).strip(),
           'cargo': subprocess.check_output(['cargo', '--version'], text=True).strip(),
           'base_head': git_value(['rev-parse', 'HEAD']),

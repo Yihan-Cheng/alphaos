@@ -19,6 +19,10 @@ unsafe impl Sync for TmpFile {}
 impl TmpFile {
     /// Construct an TmpFile from a dentry
     pub fn new(dentry: Arc<dyn Dentry>) -> Self {
+        Self::with_flags(dentry, OpenFlags::empty())
+    }
+
+    pub(super) fn with_flags(dentry: Arc<dyn Dentry>, flags: OpenFlags) -> Self {
         let inode = dentry.inode();
         let mount = inode.as_ref().and_then(|inode| {
             inode.inode_inner().super_block.as_ref().and_then(|sb| sb.upgrade())
@@ -29,7 +33,7 @@ impl TmpFile {
             inner: UPSafeCell::new(FileInner { 
                 offset: AtomicUsize::new(0), 
                 dentry, 
-                flags: crate::fs::vfs::file::FileFlags::new(OpenFlags::empty()),
+                flags: crate::fs::vfs::file::FileFlags::new(flags),
             }),
         }
     }
@@ -79,6 +83,27 @@ impl PollIo for TmpFile {
 #[async_trait]
 impl File for TmpFile {
     fn poll_io(&self) -> Option<&dyn PollIo> { Some(self) }
+
+    fn sync_read_at(&self, offset: usize, buf: &mut [u8]) -> Option<Result<usize, SysError>> {
+        if let Some(tmp) = self.inode.as_ref().and_then(|i| i.downcast_ref::<crate::fs::tmpfs::inode::TmpInode>()) {
+            Some(Ok(tmp.read_cached(offset, buf)))
+        } else {
+            None
+        }
+    }
+
+    fn sync_write_at(&self, offset: usize, buf: &[u8]) -> Option<Result<usize, SysError>> {
+        if let Some(tmp) = self.inode.as_ref().and_then(|i| i.downcast_ref::<crate::fs::tmpfs::inode::TmpInode>()) {
+            Some(tmp.write_cached(offset, buf).map(|written| {
+                if written > 0 {
+                    tmp.inode_inner().update_mtime();
+                }
+                written
+            }))
+        } else {
+            None
+        }
+    }
 
     fn uses_default_poll(&self) -> bool {
         true

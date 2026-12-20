@@ -1,142 +1,111 @@
-//! a byte ring buffer
+//! Bounded byte FIFO. Interrupt users keep fixed storage. Streams can start
+//! small without changing their advertised maximum or the order of bytes.
 #![allow(missing_docs)]
 
 use alloc::{vec, vec::Vec};
-use core::cmp;
-
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
-enum RingBufferState {
-    #[default]
-    EMPTY,
-    FULL,
-    NORMAL,
-}
+use crate::utils::fast_copy;
 
 pub struct RingBuffer {
     arr: Vec<u8>,
-    // NOTE: When and only when `head` equals `tail`, `state` can only be `Full` or `Empty`.
     head: usize,
-    tail: usize,
-    state: RingBufferState,
+    used: usize,
+    limit: usize,
 }
 
 impl RingBuffer {
     pub fn new(len: usize) -> Self {
+        Self::stream(len, len)
+    }
+
+    pub fn stream(limit: usize, initial: usize) -> Self {
         Self {
-            arr: vec![0; len],
+            arr: vec![0; initial.min(limit)],
             head: 0,
-            tail: 0,
-            state: RingBufferState::EMPTY,
+            used: 0,
+            limit,
         }
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
-        self.state == RingBufferState::EMPTY
+        self.used == 0
     }
 
+    #[inline]
     pub fn is_full(&self) -> bool {
-        self.state == RingBufferState::FULL
+        self.used == self.limit
     }
 
-    /// Read as much as possible to fill `buf`.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.used
+    }
+
+    fn grow(&mut self, need: usize) {
+        let size = need.next_power_of_two().min(self.limit);
+        // On pressure, apply backpressure at the existing capacity. A full
+        // queue can then make progress again as soon as the reader drains it.
+        if self.arr.try_reserve_exact(size - self.arr.len()).is_err() {
+            self.limit = self.arr.len();
+            return;
+        }
+        if self.head != 0 {
+            self.arr.rotate_left(self.head);
+            self.head = 0;
+        }
+        self.arr.resize(size, 0);
+    }
+
+    #[inline]
     pub fn read(&mut self, buf: &mut [u8]) -> usize {
-        if self.state == RingBufferState::EMPTY || buf.is_empty() {
+        let n = self.used.min(buf.len());
+        if n == 0 {
             return 0;
         }
-
-        let ret_len;
-        let n = self.arr.len();
-        if self.head < self.tail {
-            ret_len = cmp::min(self.tail - self.head, buf.len());
-            crate::utils::fast_copy(&mut buf[..ret_len], &self.arr[self.head..self.head + ret_len]);
-        } else {
-            // also handles full
-            ret_len = cmp::min(n - self.head + self.tail, buf.len());
-            if ret_len <= (n - self.head) {
-                crate::utils::fast_copy(&mut buf[..ret_len], &self.arr[self.head..self.head + ret_len]);
-            } else {
-                let right_len = n - self.head;
-                crate::utils::fast_copy(&mut buf[..right_len], &self.arr[self.head..]);
-                crate::utils::fast_copy(&mut buf[right_len..ret_len], &self.arr[..(ret_len - right_len)]);
-            }
+        let first = n.min(self.arr.len() - self.head);
+        fast_copy(&mut buf[..first], &self.arr[self.head..self.head + first]);
+        if first < n {
+            fast_copy(&mut buf[first..n], &self.arr[..n - first]);
         }
-        let next_head = self.head + ret_len;
-        self.head = if next_head >= n { next_head - n } else { next_head };
-
-        if self.head == self.tail {
-            self.state = RingBufferState::EMPTY;
-        } else {
-            self.state = RingBufferState::NORMAL;
+        self.used -= n;
+        self.head += n;
+        if self.used == 0 {
+            self.head = 0;
+        } else if self.head >= self.arr.len() {
+            self.head -= self.arr.len();
         }
-
-        ret_len
+        n
     }
 
-    /// Write as much as possible to fill the ring buffer.
+    #[inline]
     pub fn write(&mut self, buf: &[u8]) -> usize {
-        if self.state == RingBufferState::FULL || buf.is_empty() {
+        let mut n = buf.len().min(self.limit - self.used);
+        if self.used + n > self.arr.len() {
+            self.grow(self.used + n);
+            n = n.min(self.arr.len() - self.used);
+        }
+        if n == 0 {
             return 0;
         }
-
-        let ret_len;
-        let n = self.arr.len();
-        if self.head <= self.tail {
-            // also handles empty
-            ret_len = cmp::min(n - (self.tail - self.head), buf.len());
-            if ret_len <= (n - self.tail) {
-                crate::utils::fast_copy(&mut self.arr[self.tail..self.tail + ret_len], &buf[..ret_len]);
-            } else {
-                crate::utils::fast_copy(&mut self.arr[self.tail..], &buf[..n - self.tail]);
-                crate::utils::fast_copy(
-                    &mut self.arr[..(ret_len - (n - self.tail))],
-                    &buf[n - self.tail..ret_len],
-                );
-            }
-        } else {
-            ret_len = cmp::min(self.head - self.tail, buf.len());
-            crate::utils::fast_copy(&mut self.arr[self.tail..self.tail + ret_len], &buf[..ret_len]);
+        let mut tail = self.head + self.used;
+        if tail >= self.arr.len() {
+            tail -= self.arr.len();
         }
-        let next_tail = self.tail + ret_len;
-        self.tail = if next_tail >= n { next_tail - n } else { next_tail };
-
-        if self.head == self.tail {
-            self.state = RingBufferState::FULL;
-        } else {
-            self.state = RingBufferState::NORMAL;
+        let first = n.min(self.arr.len() - tail);
+        fast_copy(&mut self.arr[tail..tail + first], &buf[..first]);
+        if first < n {
+            fast_copy(&mut self.arr[..n - first], &buf[first..n]);
         }
-
-        ret_len
+        self.used += n;
+        n
     }
 
     pub fn dequeue(&mut self) -> Option<u8> {
-        if self.is_empty() {
-            return None;
-        }
-
-        let n = self.arr.len();
-        let c = self.arr[self.head];
-        self.head = (self.head + 1) % n;
-        if self.head == self.tail {
-            self.state = RingBufferState::EMPTY;
-        } else {
-            self.state = RingBufferState::NORMAL;
-        }
-        Some(c)
+        let mut byte = [0];
+        (self.read(&mut byte) == 1).then_some(byte[0])
     }
 
     pub fn enqueue(&mut self, byte: u8) -> Option<()> {
-        if self.is_full() {
-            return None;
-        }
-
-        let n = self.arr.len();
-        self.arr[self.tail] = byte;
-        self.tail = (self.tail + 1) % n;
-        if self.head == self.tail {
-            self.state = RingBufferState::FULL;
-        } else {
-            self.state = RingBufferState::NORMAL;
-        }
-        Some(())
+        (self.write(&[byte]) == 1).then_some(())
     }
 }

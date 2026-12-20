@@ -1,5 +1,23 @@
 # 01 · 进度与计划
 
+## 12/19 · 协作区 · Wave18 送测候选
+
+Codex，round4-a-process-vm-scheduler，范围 os、hal、automation 构建、tests/unit、00/01。基于 f0efd18，与希冀 e741249 同树。下一检查点为核对希冀实际拉取 SHA、两架构完整性与分项，目标先到 2720，继续争取 2750。
+
+12/16 与 12/18 提交的成绩单从 2679.2682 降至 2664.4605，其中 lmbench 从 216.7348 降至 202.8811，文件创建删除约损失 6.32 分。两单的 LTP 折算均满分。成绩单无 SHA，不能据此归因到单个提交。停用本地分数加固定偏移的预测。
+
+本轮优化 tmpfs 目录查找和单页读写、双架构页表遍历与访问检查、管道和环回网络缓冲、常用系统调用与默认构建日志。make test 双架构构建和 5 项宿主测试通过。另用本地官方盘隔离运行，两架构各 5 个探针退出 0，musl netperf 五项均结束成功，正常关机。覆盖私有页、权限、管道、TCP 及文件访问等，未跑全量判分。原始记录在本机 tests/results/dec19-wide/，不随提交发布。
+
+## 12/18 · Wave17b 故障复测与启动图案
+
+执行者 Codex，分支 round4-a-process-vm-scheduler。范围为现有 Wave17b 工作树、LA64 堆容量和启动 Banner。下一检查点为新候选的双架构官方判分与平台版本核对。
+
+12/17 的 LA64 原型在 netperf UDP 触发递归 VM 锁 panic，后续一次于 cyclictest 超时。12/18 当前工作树已含 UDP 接收前提前释放 VM 锁的改动，备份为 `/tmp/alphaos-wave17b-20261218.patch`。第一次复测越过 netperf，却在 lmbench 文件创建时发生 152 字节内核堆申请失败，调用栈指向 tmpfs 负目录项。将 LA64 固定堆从 144 MiB 试调至 192 MiB 后，同一官方镜像完整运行到正常关机。该调整解决此轮反例，仍需注意用户页可用空间与长期内存增长。
+
+RV64 和 LA64 各完成 24 个脚本，均为 EXECUTED、无 panic、无超时，测试盘哈希不变。原判分器双架构合计 2747.9716，本地历史校准估算 2684.9370。该数为单次本地测量，尚未取得希冀平台成绩，不能视为达到 2750 正式目标。LTP 两架构完整执行，本次尚未实现到满分即提前终止的测试编排。对应记录见 `tests/results/20261218T084003.555638Z-official-release-riscv64/` 和 `tests/results/20261218T072341.290884Z-official-release-loongarch64/`。
+
+启动 Banner 改用用户提供的 ASCII 图案，文件落在 `os/src/ascii_heart.txt`，由 `os/src/banner.rs` 在原启动入口输出。此项对分数没有已证实贡献。12/18 双架构 make test 构建通过，宿主 3 项测试通过。官方容器的 LA64 启动串口第 19 行显示新图案首行，确认已接入启动入口。
+
 ## 12/15 · A 线 LA64 中断复现与双架构回归
 
 Codex 在 round4-a-process-vm-scheduler 的 18007b4 上修改 os/src/fs/devfs/rtc.rs 和 automation/eval_official.py。本轮冻结候选并同步 GitHub A 线和希冀 main，平台作业回执待核对。
