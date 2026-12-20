@@ -1772,16 +1772,16 @@
       "id": "S6",
       "name": "官方测例高分冲刺与首轮提交",
       "status": "IN_PROGRESS",
-      "taskId": "S6-03",
-      "currentTask": "最近正式 2234.7072，LTP 792.47；新候选每组 494 项，本地折算 830.58",
-      "observedAt": "2026-12-02",
+      "taskId": "S6-05",
+      "currentTask": "perf-joint 联合优化 lmbench、libcbench 和 cyclictest，核对共同基线",
+      "observedAt": "2026-12-20",
       "source": "docs/01-progress-and-plan.md"
     },
     "nextActions": [
       {
-        "id": "s6-round2-parallel",
-        "action": "A 线按批冲 LTP 满分，推进 IPC、等待及路径权限；B 线提高 basic、IOzone 与 lmbench",
-        "reason": "以首轮暴露的设计缺口选题，每个独立候选与对照提交比较",
+        "id": "s6-perf-joint",
+        "action": "核对 Express-lane 与本地 Wave19 的重叠改动，确认共同测试版本后认领任务",
+        "reason": "公共路径存在并行改动，先核对实现和证据再继续优化",
         "requiresDecision": false,
         "source": "docs/01-progress-and-plan.md"
       }

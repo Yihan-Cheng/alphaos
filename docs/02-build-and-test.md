@@ -2,6 +2,48 @@
 
 需要按阶段执行验收而非查完整手册时，直接进入 [阶段时间线与复现记录](stage-records/README.md)。
 
+## 共享分支操作
+
+先读 [联合性能优化协作规范](01-progress-and-plan.md#联合性能优化协作规范)。每人使用独立克隆。首次接入可以从空闲目录执行以下命令，保留原有工作树。
+
+~~~bash
+git clone --branch perf-joint git@github.com:Yihan-Cheng/alphaos.git alphaos-perf-joint
+cd alphaos-perf-joint
+git status -sb
+git log -5 --oneline
+~~~
+
+后续在自己的共享分支目录检查工作区。确认当前为 `perf-joint`、跟踪 `origin/perf-joint`，已有修改妥善保留后再同步。
+
+~~~bash
+git status -sb
+git fetch origin
+git pull --ff-only
+git rev-parse HEAD
+~~~
+
+按任务范围开发并执行专项和受影响组回归。以下以内核改动为例，按文件或代码块暂存，核对暂存差异再提交。
+
+~~~bash
+git diff --check
+make test
+git add -p
+git diff --cached
+git commit
+git fetch origin
+git log --oneline HEAD..origin/perf-joint
+~~~
+
+新增文件用 `git add -- 文件路径` 逐个指定。如果最后一条有输出，先检查队友变动。工作区干净且本地提交尚未发布时，可用 `git rebase origin/perf-joint` 重放本地提交。冲突时可以 `git rebase --abort` 保留原状并一起处理。整合后重新验证再推送。推送遭遇远端前进，回到同步步骤。
+
+~~~bash
+git push origin HEAD:refs/heads/perf-joint
+git rev-parse HEAD
+git ls-remote origin refs/heads/perf-joint
+~~~
+
+成功时命令退出 0，核对远端 SHA 与本次提交。队友已继续推进时，重新 fetch 并检查自己的提交是否仍是远端祖先。
+
 ## 执行区域
 
 Linux / WSL，Bash；本机工作目录如下，其他克隆请替换路径。

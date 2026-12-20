@@ -2,7 +2,7 @@
 
 基于固定 Chronix 版本的 Rust 内核，支持 RISC-V64 与 LoongArch64。
 
-首轮希冀送测取得 **1484.0344 分**。两人从本轮分析提交分支，分别负责 LTP 与 basic/IOzone。分工、目标和对照方法见 [00 · 傻瓜文档](docs/00-傻瓜文档.md)，逐项成绩见[平台成绩单](docs/baseline/round1-platform.txt)。
+当前联合开发分支为 [`perf-joint`](https://github.com/Yihan-Cheng/alphaos/tree/perf-joint)。请先读 [联合性能优化协作规范与任务表](docs/01-progress-and-plan.md#联合性能优化协作规范)，再按 [共享分支操作](docs/02-build-and-test.md#共享分支操作) 接入。
 
 ## 队友从这里开始
 
