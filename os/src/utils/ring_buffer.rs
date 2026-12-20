@@ -63,7 +63,11 @@ impl RingBuffer {
             return 0;
         }
         if self.head == 0 && n == self.used {
-            fast_copy(&mut buf[..n], &self.arr[..n]);
+            if n <= 8 {
+                unsafe { core::ptr::copy_nonoverlapping(self.arr.as_ptr(), buf.as_mut_ptr(), n); }
+            } else {
+                fast_copy(&mut buf[..n], &self.arr[..n]);
+            }
             self.used = 0;
             return n;
         }
@@ -93,7 +97,11 @@ impl RingBuffer {
             return 0;
         }
         if self.used == 0 {
-            fast_copy(&mut self.arr[..n], &buf[..n]);
+            if n <= 8 {
+                unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), self.arr.as_mut_ptr(), n); }
+            } else {
+                fast_copy(&mut self.arr[..n], &buf[..n]);
+            }
             self.head = 0;
             self.used = n;
             return n;
