@@ -100,7 +100,7 @@ impl Alias {
     fn child_view(&self, source: Arc<dyn Dentry>) -> Option<Arc<dyn Dentry>> {
         let parent: Arc<dyn Dentry> = self.this.upgrade()?;
         let mut children = self.inner.children.lock();
-        let name = source.name();
+        let name = source.name_key();
         if let Some(cached) = children.get(&name) {
             if cached.bind_backing().is_some_and(|backing| Arc::ptr_eq(&backing, &source)) {
                 return Some(cached.clone());
@@ -152,7 +152,8 @@ impl Dentry for Alias {
         } else {
             self.backing.add_child(child.clone());
         }
-        self.inner.children.lock().insert(child.name().to_string(), child);
+        let key = child.name_key();
+        self.inner.children.lock().insert(key, child);
     }
 
     fn remove_child(&self, name: &str) {

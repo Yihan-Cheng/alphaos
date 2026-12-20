@@ -192,6 +192,19 @@ pub fn init_frame_allocator() {
     );
 }
 
+/// Best effort only. Keep 32 MiB for demand faults and never enter reclaim
+/// or drop a frame while the allocator is locked.
+pub(crate) fn reserve_fault_frames(slots: &mut [Option<FrameTracker>]) {
+    let mut allocator = FRAME_ALLOCATOR.lock();
+    for slot in slots {
+        if allocator.last <= 8192 {
+            break;
+        }
+        let Some(range) = allocator.alloc_contiguous(1, 0) else { break };
+        *slot = Some(FrameTracker::new_in(range, FrameAllocator));
+    }
+}
+
 /// Managed page count and currently unallocated pages from the same snapshot.
 pub fn frame_counts() -> (usize, usize) {
     let allocator = FRAME_ALLOCATOR.lock();

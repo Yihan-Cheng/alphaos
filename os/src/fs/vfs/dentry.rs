@@ -16,14 +16,14 @@ use hashbrown::HashMap;
 /// basic dentry object
 pub struct DentryInner {
     /// Name and parent change together when a tmpfs entry is renamed.
-    location: SpinLock<(String, Option<Weak<dyn Dentry>>)>,
+    location: SpinLock<(Arc<str>, Option<Weak<dyn Dentry>>)>,
     /// inode it points to
     pub inode: SpinLock<Option<Arc<dyn Inode>>>,
     /// children
     /// in the case of mount a fs under another fs
     /// we cannot get the child using inode
     /// thats why we need children field
-    pub children: SpinLock<HashMap<String, Arc<dyn Dentry>>>,
+    pub children: SpinLock<HashMap<Arc<str>, Arc<dyn Dentry>>>,
     /// state (0 = USED, 1 = UNUSED, 2 = NEGATIVE)
     pub state: AtomicU8,
     /// Fast atomic flag indicating whether `mounted` is `Some`
@@ -42,7 +42,7 @@ impl DentryInner {
     ) -> Self {
         let inode = SpinLock::new(None);
         Self {
-            location: SpinLock::new((name.to_string(), parent.map(|p| Arc::downgrade(&p)))),
+            location: SpinLock::new((Arc::from(name), parent.map(|p| Arc::downgrade(&p)))),
             inode,
             children: SpinLock::new(HashMap::new()),
             state: AtomicU8::new(DentryState::UNUSED as u8),
@@ -122,7 +122,7 @@ pub trait Dentry: Send + Sync {
         // Keep directory enumeration deterministic, without tree walks on
         // every path lookup, insertion and removal.
         self.dentry_inner().children.lock().iter()
-            .map(|(name, entry)| (name.clone(), entry.clone())).collect()
+            .map(|(name, entry)| (name.to_string(), entry.clone())).collect()
     }
     /// get a child
     fn get_child(&self, name: &str) -> Option<Arc<dyn Dentry>> {
@@ -130,14 +130,10 @@ pub trait Dentry: Send + Sync {
     }
     /// add a child
     fn add_child(&self, child: Arc<dyn Dentry>) {
-        let name = child.name();
+        let name = child.name_key();
         self.dentry_inner().children.lock().insert(name, child);
     }
-    /// add a child when name is already known (avoids locking child.location)
-    fn add_child_named(&self, name: &str, child: Arc<dyn Dentry>) {
-        self.dentry_inner().children.lock().insert(name.to_string(), child);
-    }
-    /// remove a child
+    /// Remove the published name from this directory.
     fn remove_child(&self, name: &str) {
         let mut children = self.dentry_inner().children.lock();
         children.remove(name);
@@ -145,20 +141,22 @@ pub trait Dentry: Send + Sync {
             *children = HashMap::new();
         }
     }
-    /// tider way to get name
-    fn name(&self) -> String {
+    fn name_key(&self) -> Arc<str> {
         self.dentry_inner().location.lock().0.clone()
+    }
+    fn name(&self) -> String {
+        self.name_key().to_string()
     }
     /// compare name without cloning a heap String
     fn name_eq(&self, expected: &str) -> bool {
-        self.dentry_inner().location.lock().0 == expected
+        self.dentry_inner().location.lock().0.as_ref() == expected
     }
     fn location(&self) -> (String, Option<Arc<dyn Dentry>>) {
         let location = self.dentry_inner().location.lock();
-        (location.0.clone(), location.1.as_ref().and_then(Weak::upgrade))
+        (location.0.to_string(), location.1.as_ref().and_then(Weak::upgrade))
     }
     fn relocate(&self, parent: &Arc<dyn Dentry>, name: String) {
-        *self.dentry_inner().location.lock() = (name, Some(Arc::downgrade(parent)));
+        *self.dentry_inner().location.lock() = (name.into(), Some(Arc::downgrade(parent)));
     }
     /// get the state
     #[inline]
@@ -276,12 +274,17 @@ impl dyn Dentry {
         if path.is_empty() {
             return Ok(Some(current))
         }
-        let dentry = current.walk(path)?;
+        // A missing parent and a missing final component are both a
+        // negative lookup for callers probing optional files (e.g. init).
+        let dentry = match current.walk(path) {
+            Err(SysError::ENOENT) => return Ok(None),
+            result => result?,
+        };
         if dentry.state() == DentryState::NEGATIVE {
             info!("[DENTRY] invalid path! {}", dentry.path());
             Ok(None)
         } else {
-            Ok(Some(dentry.clone()))
+            Ok(Some(dentry))
         }
     }
 
@@ -293,13 +296,16 @@ impl dyn Dentry {
     /// if not find, should return a NEGATIVE dentry
     pub fn walk(self: Arc<Self>, path: &str) -> Result<Arc<dyn Dentry>, SysError> {
         let mut current = self;
-        for name in path.split('/').filter(|s| !s.is_empty() && *s != ".") {
+        let mut parts = path.split('/').filter(|s| !s.is_empty() && *s != ".").peekable();
+        while let Some(name) = parts.next() {
             if let Some(child) = current.get_child(name) {
                 current = child.mounted_view();
                 continue;
             }
             #[cfg(not(feature = "smp"))]
             if current.children_resident() {
+                // Creation may materialize only the final component.
+                if parts.peek().is_some() { return Err(SysError::ENOENT); }
                 return current.new_neg_dentry(name);
             }
             if let Some(child) = current.clone().lookup_uncached_child(name) {
@@ -310,8 +316,8 @@ impl dyn Dentry {
             if let Some(child) = current.get_child(name) {
                 current = child.mounted_view();
             } else {
-                let negative = current.new_neg_dentry(name)?;
-                return Ok(negative);
+                if parts.peek().is_some() { return Err(SysError::ENOENT); }
+                return current.new_neg_dentry(name);
             }
         }
         Ok(current)

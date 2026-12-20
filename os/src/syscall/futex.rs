@@ -26,6 +26,10 @@ const FUTEX_OP_CMP_LE: u32 = 3;
 const FUTEX_OP_CMP_GT: u32 = 4;
 const FUTEX_OP_CMP_GE: u32 = 5;
 
+pub(crate) fn may_have_waiters() -> bool {
+    cfg!(feature = "smp") || ACTIVE_FUTEX_WAITERS.load(Ordering::Acquire) != 0
+}
+
 fn add_awaiter(fm: &mut FutexManager, task: &Arc<TaskControlBlock>, key: FutexHashKey, mask: u32) {
     task.with_mut_sig_manager(|s| {
         s.wake_sigs = !s.blocked_sigs | crate::signal::SigSet::SIGKILL | crate::signal::SigSet::SIGSTOP;
@@ -41,27 +45,8 @@ fn add_awaiter(fm: &mut FutexManager, task: &Arc<TaskControlBlock>, key: FutexHa
     )
 }
 
-/// get futex
-#[allow(unused_variables)]
-pub async fn sys_futex(
-    uaddr_raw: usize, mut futex_op: i32, val: u32,
-    timeout: SendWrapper<*const TimeSpec>, // or val2: u32
-    uaddr2_raw: usize, val3: u32
-) -> SysResult {
-    if uaddr_raw == 0 || (uaddr_raw & 0x3) != 0 {
-        return Err(SysError::EINVAL);
-    }
-    let _sum = SumGuard::new();
-    let task = current_task().unwrap().clone();
-    let is_private = futex_op & FUTEX_PRIVATE_FLAG_BITMASK != 0;
-    let is_realtime = futex_op & FUTEX_CLOCK_REALTIME_BITMASK != 0;
-    futex_op &= !(FUTEX_PRIVATE_FLAG_BITMASK | FUTEX_CLOCK_REALTIME_BITMASK);
-
-    let futex_op = FutexOp::from(futex_op);
-    if is_realtime && !matches!(futex_op, FutexOp::Wait | FutexOp::WaitBitset) {
-        return Err(SysError::ENOSYS);
-    }
-
+fn resolve_key(uaddr_raw: usize, is_private: bool) -> Result<FutexHashKey, SysError> {
+    let task = current_task().unwrap();
     let key = {
         let mut vm = task.get_vm_space().lock();
         if is_private {
@@ -82,11 +67,58 @@ pub async fn sys_futex(
             FutexHashKey::Shared { paddr }
         }
     };
+    Ok(key)
+}
+
+fn wake_key(key: &FutexHashKey, val: u32) -> SysResult {
+    if ACTIVE_FUTEX_WAITERS.load(Ordering::Acquire) == 0 {
+        return Ok(0);
+    }
+    futex_manager().wake(key, val)
+}
+
+/// Only a plain WAKE can complete synchronously here. Still validate the
+/// futex address before checking the empty-queue hint.
+pub(super) fn try_wake(addr: usize, op: i32, count: u32) -> Option<SysResult> {
+    if op & !FUTEX_PRIVATE_FLAG_BITMASK != FutexOp::Wake as i32 {
+        return None;
+    }
+    if addr == 0 || addr & 3 != 0 {
+        return Some(Err(SysError::EINVAL));
+    }
+    Some(resolve_key(addr, op & FUTEX_PRIVATE_FLAG_BITMASK != 0)
+        .and_then(|key| wake_key(&key, count)))
+}
+
+/// get futex
+#[allow(unused_variables)]
+pub async fn sys_futex(
+    uaddr_raw: usize, mut futex_op: i32, val: u32,
+    timeout: SendWrapper<*const TimeSpec>, // or val2: u32
+    uaddr2_raw: usize, val3: u32
+) -> SysResult {
+    if uaddr_raw == 0 || (uaddr_raw & 0x3) != 0 {
+        return Err(SysError::EINVAL);
+    }
+    let _sum = SumGuard::new();
+    let task = current_task().unwrap();
+    let is_private = futex_op & FUTEX_PRIVATE_FLAG_BITMASK != 0;
+    let is_realtime = futex_op & FUTEX_CLOCK_REALTIME_BITMASK != 0;
+    futex_op &= !(FUTEX_PRIVATE_FLAG_BITMASK | FUTEX_CLOCK_REALTIME_BITMASK);
+
+    let futex_op = FutexOp::from(futex_op);
+    if is_realtime && !matches!(futex_op, FutexOp::Wait | FutexOp::WaitBitset) {
+        return Err(SysError::ENOSYS);
+    }
+
+    let key = resolve_key(uaddr_raw, is_private)?;
     let uaddr = unsafe { &*(uaddr_raw as *const AtomicU32) };
 
     log::debug!("[sys_futex] task {}, futexop {:?}", task.tid(), futex_op);
     match futex_op {
         FutexOp::Wait | FutexOp::WaitBitset => {
+            // The processor's current slot changes across a suspension.
+            let task = task.clone();
             log::debug!("[sys_futex] task {} wait at {:?}", task.tid(), key);
             let mask = if futex_op == FutexOp::WaitBitset {
                 if val3 == 0 {
@@ -179,13 +211,7 @@ pub async fn sys_futex(
             task.set_running();
             Ok(0)
         }
-        FutexOp::Wake => {
-            if ACTIVE_FUTEX_WAITERS.load(Ordering::Acquire) == 0 {
-                return Ok(0);
-            }
-            let n_wake = futex_manager().wake(&key, val)?;
-            return Ok(n_wake);
-        }
+        FutexOp::Wake => wake_key(&key, val),
         FutexOp::Fd => {
             return Err(SysError::EINVAL);
         }

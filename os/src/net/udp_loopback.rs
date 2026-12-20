@@ -36,7 +36,10 @@ struct Binding {
 }
 
 const INLINE_DGRAM_CAP: usize = 64;
-// Bound retained payload storage per active inbox to 64 KiB.
+// Separate small and bulk datagrams. Retain at most 64 + 256 KiB per
+// inbox and only after the payload was consumed by its reader.
+const BULK_SIZE: usize = 65536;
+const BULK_COUNT: usize = 4;
 const RECYCLE_SIZE: usize = 2048;
 const RECYCLE_COUNT: usize = 32;
 
@@ -53,7 +56,7 @@ impl DatagramData {
             buf[..src.len()].copy_from_slice(src);
             Self::Inline { len: src.len() as u8, buf }
         } else {
-            let mut v = if src.len() <= RECYCLE_SIZE {
+            let mut v = if src.len() <= BULK_SIZE {
                 spare.pop().unwrap_or_default()
             } else {
                 Vec::new()
@@ -61,7 +64,9 @@ impl DatagramData {
             if v.len() == src.len() {
                 crate::utils::fast_copy(&mut v, src);
             } else {
+                // Avoid geometric growth when a stream changes packet size.
                 v.clear();
+                v.reserve_exact(src.len());
                 v.extend_from_slice(src);
             }
             Self::Heap(v)
@@ -94,6 +99,7 @@ struct Datagram {
 struct InboxState {
     datagrams: VecDeque<Datagram>,
     spare: Vec<Vec<u8>>,
+    bulk: Vec<Vec<u8>>,
     bytes: usize,
     reader: Option<Waker>,
 }
@@ -267,6 +273,11 @@ impl Inbox {
                 if state.spare.len() < RECYCLE_COUNT {
                     state.spare.push(data);
                 }
+            } else if data.capacity() <= BULK_SIZE {
+                let mut state = self.state.lock();
+                if state.bulk.len() < BULK_COUNT {
+                    state.bulk.push(data);
+                }
             }
         }
         Some((size, datagram.source))
@@ -278,7 +289,8 @@ impl Inbox {
             if state.datagrams.len() == RX_DATAGRAMS || data.len() > RX_BYTES - state.bytes {
                 return RX_BYTES;
             }
-            let payload = DatagramData::from_slice(data, &mut state.spare);
+            let spare = if data.len() <= RECYCLE_SIZE { &mut state.spare } else { &mut state.bulk };
+            let payload = DatagramData::from_slice(data, spare);
             state.datagrams.push_back(Datagram { source, data: payload });
             state.bytes += data.len();
             (state.bytes, state.reader.take())
@@ -308,6 +320,7 @@ impl Inbox {
             let mut state = self.state.lock();
             state.datagrams.clear();
             state.spare.clear();
+            state.bulk.clear();
             state.bytes = 0;
             state.reader.take()
         };

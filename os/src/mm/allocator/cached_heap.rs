@@ -103,6 +103,24 @@ impl CachedHeap {
                 return Ok(ptr);
             }
             layout = Self::layout(class);
+            // Refill a hot small class from one aligned buddy block. Each
+            // piece is itself a normalized buddy block. drain_for returns
+            // them individually, with the same total actual and user bytes.
+            if layout.size() <= 512 {
+                let batch = Layout::from_size_align(4096, 4096).unwrap();
+                if let Ok(block) = self.buddy.alloc(batch) {
+                    let base = block.as_ptr() as usize;
+                    let size = layout.size();
+                    let mut head = 0usize;
+                    for offset in (size..batch.size()).step_by(size).rev() {
+                        unsafe { *((base + offset) as *mut usize) = head; }
+                        head = base + offset;
+                    }
+                    self.heads[class] = head;
+                    self.counts[class] = batch.size() / size - 1;
+                    return Ok(block);
+                }
+            }
         }
         self.buddy.alloc(layout).or_else(|_| {
             // Let the buddy coalesce cached neighbors before reporting OOM.

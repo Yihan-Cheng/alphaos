@@ -17,6 +17,47 @@ use super::{SysResult,SysError};
 use crate::fs::{ext4::Ext4Inode, fanotify, tmpfs::inode::TmpInode, vfs::Inode};
 use crate::processor::processor::{current_processor,current_task,current_user_token};
 
+// Keep the datagram future on the task, just like pipe and local TCP
+// I/O. Other socket types retain their File implementation.
+#[inline]
+fn udp_file(file: &dyn File) -> Option<&crate::net::udp::UdpSocket> {
+    use crate::net::socket::{Sock, Socket};
+    let socket = file.downcast_ref::<Socket>()?;
+    if socket.domain == crate::net::SaFamily::Alg { return None; }
+    match &socket.sk {
+        Sock::UDP(udp) => Some(udp),
+        _ => None,
+    }
+}
+
+async fn read_with_signals<T>(
+    read: impl Future<Output = Result<T, SysError>>,
+) -> Result<T, SysError> {
+    let mut read = core::pin::pin!(read);
+    let mut armed = false;
+    let result = poll_fn(|cx| {
+        if let Poll::Ready(result) = read.as_mut().poll(cx) {
+            return Poll::Ready(result);
+        }
+        let task = current_task().unwrap();
+        let mut manager = task.sig_manager.lock();
+        let deliverable = !manager.get_sigmask();
+        if !armed {
+            manager.wake_sigs = deliverable;
+            task.set_interruptable();
+            armed = true;
+        }
+        if manager.check_pending_flag(deliverable) {
+            return Poll::Ready(Err(SysError::EINTR));
+        }
+        Poll::Pending
+    }).await;
+    if armed {
+        current_task().unwrap().set_running();
+    }
+    result
+}
+
 /// syscall: write
 pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
     let task = current_task().unwrap();
@@ -32,7 +73,10 @@ pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
     let buf = user_buf.to_ref();
     let ret = match file.poll_io() {
         Some(io) => poll_fn(|cx| io.poll_write(cx, buf)).await?,
-        None => file.write(buf).await?,
+        None => match udp_file(file.as_ref()) {
+            Some(udp) => udp.send(buf).await?,
+            None => file.write(buf).await?,
+        },
     };
     if ret != 0 && fanotify::has_groups() { fanotify::emit(&file, fanotify::MODIFY); }
 
@@ -54,52 +98,11 @@ pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
             .ok_or(SysError::EFAULT)?;
     let buf = user_buf.to_mut();
     let read_size = if let Some(io) = file.poll_io() {
-        let mut armed = false;
-        let result = poll_fn(|cx| {
-            if let Poll::Ready(result) = io.poll_read(cx, buf) {
-                return Poll::Ready(result);
-            }
-            let task = current_task().unwrap();
-            let mut manager = task.sig_manager.lock();
-            let deliverable = !manager.get_sigmask();
-            if !armed {
-                manager.wake_sigs = deliverable;
-                task.set_interruptable();
-                armed = true;
-            }
-            if manager.check_pending_flag(deliverable) {
-                return Poll::Ready(Err(SysError::EINTR));
-            }
-            Poll::Pending
-        }).await;
-        if armed {
-            current_task().unwrap().set_running();
-        }
-        result?
+        read_with_signals(poll_fn(|cx| io.poll_read(cx, buf))).await?
+    } else if let Some(udp) = udp_file(file.as_ref()) {
+        read_with_signals(udp.recv(buf)).await?.0
     } else {
-        let mut read = core::pin::pin!(file.read(buf));
-        let mut armed = false;
-        let result = poll_fn(|cx| {
-            if let Poll::Ready(result) = read.as_mut().poll(cx) {
-                return Poll::Ready(result);
-            }
-            let task = current_task().unwrap();
-            let mut manager = task.sig_manager.lock();
-            let deliverable = !manager.get_sigmask();
-            if !armed {
-                manager.wake_sigs = deliverable;
-                task.set_interruptable();
-                armed = true;
-            }
-            if manager.check_pending_flag(deliverable) {
-                return Poll::Ready(Err(SysError::EINTR));
-            }
-            Poll::Pending
-        }).await;
-        if armed {
-            current_task().unwrap().set_running();
-        }
-        result?
+        read_with_signals(file.read(buf)).await?
     };
     if read_size != 0 && fanotify::has_groups() {
         fanotify::emit(&file, fanotify::ACCESS);
@@ -372,7 +375,7 @@ fn create_entry(
     inode.inode_inner().set_gid(gid);
     let watched = fanotify::has_groups().then(|| inode.clone());
     dentry.set_inode(inode);
-    parent.add_child_named(name, dentry.clone());
+    parent.add_child(dentry.clone());
     if let Some(inode) = watched {
         fanotify::entry(dentry, &inode, fanotify::CREATE);
     }
@@ -2469,11 +2472,16 @@ pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: 
     lookup_path(&task, dirfd, path, flags)
 }
 
+#[inline]
+fn has_parent_component(path: &str) -> bool {
+    path.as_bytes().contains(&b'.') && path.split('/').any(|part| part == "..")
+}
+
 fn lookup_path(task: &TaskControlBlock, dirfd: isize, path: &str, flags: AtFlags) -> Result<Arc<dyn Dentry>, SysError> {
     let dentry = if path != "" {
         if path.starts_with("/") {
             // walk already skips empty components and ".".
-            if path.split('/').any(|part| part == "..") {
+            if has_parent_component(path) {
                 global_find_dentry(&rel_path_to_abs(path, "").ok_or(SysError::ENOENT)?)?
             } else {
                 global_find_dentry(path)?
@@ -2516,7 +2524,7 @@ fn lookup_path(task: &TaskControlBlock, dirfd: isize, path: &str, flags: AtFlags
                 log::debug!("finish resolve parent {}, rel_path {}", parent_dentry.path(), rel_path);
             }
 
-            if !rel_path.split('/').any(|part| part == "..") {
+            if !has_parent_component(rel_path) {
                 parent_dentry.mounted_view().walk(rel_path)?
             } else {
                 let fpath = rel_path_to_abs(&parent_dentry.path(), &rel_path).ok_or(SysError::ENOENT)?;

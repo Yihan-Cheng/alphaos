@@ -516,30 +516,6 @@ impl Inode for Ext4Inode {
         }
 
         let requested_end = offset.checked_add(buf.len()).ok_or(SysError::EFBIG as i32)?;
-        let first = offset / PAGE_SIZE * PAGE_SIZE;
-        let last = (requested_end - 1) / PAGE_SIZE * PAGE_SIZE;
-        if offset <= self.cache.end() {
-            let pages = self.cache.get_pages().wlock();
-            if offset <= self.cache.end() {
-                if first == last {
-                    if let Some(page) = pages.get(&first) {
-                        let written = page.write_at(offset - first, buf);
-                        page.set_dirty();
-                        self.cache.update_end(requested_end);
-                        return Ok(written);
-                    }
-                } else if pages.range(first..=last).count() == (last - first) / PAGE_SIZE + 1 {
-                    let mut written = 0;
-                    for (&page_offset, page) in pages.range(first..=last) {
-                        written += page.write_at(offset + written - page_offset, &buf[written..]);
-                        page.set_dirty();
-                    }
-                    self.cache.update_end(requested_end);
-                    return Ok(written);
-                }
-            }
-        }
-
         let backend_empty = self.backend_empty.load(Ordering::Relaxed);
         if backend_empty {
             // Fast batch path for newly created files (e.g. iozone initial write):
@@ -565,6 +541,31 @@ impl Inode for Ext4Inode {
             }
             self.cache.update_end(requested_end);
             return Ok(buf_offset);
+        }
+
+        let first = offset / PAGE_SIZE * PAGE_SIZE;
+        let last = (requested_end - 1) / PAGE_SIZE * PAGE_SIZE;
+        if offset <= self.cache.end() {
+            let pages = self.cache.get_pages().wlock();
+            let current_end = self.cache.end();
+            if offset <= current_end {
+                if first == last {
+                    if let Some(page) = pages.get(&first) {
+                        let written = page.write_at(offset - first, buf);
+                        page.set_dirty();
+                        if requested_end > current_end { self.cache.update_end(requested_end); }
+                        return Ok(written);
+                    }
+                } else if pages.range(first..=last).count() == (last - first) / PAGE_SIZE + 1 {
+                    let mut written = 0;
+                    for (&page_offset, page) in pages.range(first..=last) {
+                        written += page.write_at(offset + written - page_offset, &buf[written..]);
+                        page.set_dirty();
+                    }
+                    self.cache.update_end(requested_end);
+                    return Ok(written);
+                }
+            }
         }
 
         let file_size = {

@@ -7,7 +7,7 @@ use core::{
 };
 
 use log::{debug, info, trace};
-use crate::{syscall::SysError, timer::get_current_time_duration, trap::user_trap_handler};
+use crate::{syscall::SysError, timer::get_current_time_duration};
 use crate::task::TaskControlBlock;
 use crate::executor;
 use crate::utils::async_utils::{get_waker,suspend_now};
@@ -132,7 +132,10 @@ pub async fn run_tasks(task: Arc<TaskControlBlock>) {
         let cx = task.get_trap_cx();
         let old_a0 = cx.ret_nth(0);
         // back from user space
-        is_interrupted = user_trap_handler().await;
+        is_interrupted = match crate::trap::enter_user_trap() {
+            None => false,
+            Some(work) => crate::trap::handle_pending_trap(work).await,
+        };
 
         // check current task status after return
         // task status maybe already change
