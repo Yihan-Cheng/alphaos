@@ -33,7 +33,10 @@ use super::schedule::TaskLoadTracker;
 pub struct Processor {
     id: usize,
     ///The task currently executing on the current processor
+    #[cfg(feature = "smp")]
     current: Option<Arc<TaskControlBlock>>,
+    #[cfg(not(feature = "smp"))]
+    current: Option<*const Arc<TaskControlBlock>>,
     env: EnvContext,
     #[cfg(feature = "smp")]
     /// counter to decide whether to schedule
@@ -91,12 +94,27 @@ impl Processor {
         self.id = id;
     }
     ///Get current task in cloning semanteme
+    #[inline(always)]
     pub fn current(&self) -> Option<&Arc<TaskControlBlock>> {
-        self.current.as_ref()
+        #[cfg(feature = "smp")]
+        {
+            self.current.as_ref()
+        }
+        #[cfg(not(feature = "smp"))]
+        {
+            self.current.map(|ptr| unsafe { &*ptr })
+        }
     }
     /// Set current task
+    #[cfg(feature = "smp")]
     pub fn set_current(&mut self, task:Arc<TaskControlBlock>) {
         self.current = Some(task);
+    }
+    /// Set current task by pinned reference without touching the Arc refcount.
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    pub fn set_current_ref(&mut self, task: &Arc<TaskControlBlock>) {
+        self.current = Some(task as *const Arc<TaskControlBlock>);
     }
     /// judge whether cuurent is None
     pub fn has_current(&self) -> bool {
@@ -169,7 +187,10 @@ pub fn current_trap_cx(processor: &Processor) -> &mut TrapContext {
 pub fn switch_to_current_task(processor: &mut Processor, task: &mut Arc<TaskControlBlock>, _env: &mut EnvContext) {
     #[cfg(feature = "smp")]
     unsafe { Instruction::disable_interrupt(); }
+    #[cfg(feature = "smp")]
     processor.set_current(Arc::clone(task));
+    #[cfg(not(feature = "smp"))]
+    processor.set_current_ref(task);
     #[cfg(feature = "smp")]
     task.set_processor_id(processor.id());
     task.time_recorder().record_switch_in();

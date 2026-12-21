@@ -330,6 +330,13 @@ pub fn sync_syscall(id: SyscallId, cx: &hal::trap::TrapContext) -> Option<SysRes
     let a0 = cx.syscall_arg_nth(0);
     let res = match id {
         SYSCALL_FUTEX => return futex::try_fast(a0, cx.syscall_arg_nth(1) as i32, cx.syscall_arg_nth(2) as u32, cx.syscall_arg_nth(3)),
+        SYSCALL_CLONE if (a0 as u64 & CloneFlags::VFORK.bits()) == 0 => sys_clone_sync(
+            a0 as u64,
+            cx.syscall_arg_nth(1).into(),
+            cx.syscall_arg_nth(2).into(),
+            cx.syscall_arg_nth(3).into(),
+            cx.syscall_arg_nth(4).into(),
+        ),
         SYSCALL_SOCKET => sys_socket(a0, cx.syscall_arg_nth(1) as i32, cx.syscall_arg_nth(2)),
         SYSCALL_BIND => sys_bind(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2)),
         SYSCALL_LISTEN => sys_listen(a0, cx.syscall_arg_nth(1)),
