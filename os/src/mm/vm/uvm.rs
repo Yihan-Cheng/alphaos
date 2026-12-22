@@ -989,27 +989,6 @@ impl UserVmSpace {
     }
 }
 
-impl UserVmSpace {
-    pub fn exit_cleanup(&mut self) {
-        if self.page_table.enabled() {
-            let kernel_space = KVMSPACE.lock();
-            #[cfg(target_arch = "loongarch64")]
-            unsafe {
-                kernel_space.get_page_table().enable_low();
-            }
-            kernel_space.enable();
-        }
-        self.invalidate_verified_cache();
-        self.areas = RangeMap::new();
-        let asid = core::mem::replace(&mut self.asid, 0);
-        if asid != 0 {
-            free_asid(asid);
-        } else {
-            unsafe { Instruction::tlb_flush_all(); }
-        }
-    }
-}
-
 impl Drop for UserVmSpace {
     fn drop(&mut self) {
         if self.page_table.enabled() {

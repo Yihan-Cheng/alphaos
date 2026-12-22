@@ -101,9 +101,10 @@ impl TrapContextHal for TrapContext {
         argv: usize,
         envp: usize,
     ) -> Self {
-        // set CPU privilege to User after trapping back
+        // set CPU privilege to User with interrupts enabled after trapping back
         unsafe {
             sstatus::set_spp(SPP::User);
+            sstatus::set_spie();
             Instruction::disable_interrupt();
         }
         let mut sstatus_val = sstatus::read();

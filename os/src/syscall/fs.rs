@@ -151,6 +151,55 @@ impl StreamIo {
 #[inline]
 pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: usize,
     write: bool) -> Result<core::ops::ControlFlow<isize, StreamIo>, SysError> {
+    if !cfg!(feature = "smp") {
+        let fast = task.with_fd_table(|table| {
+            let file = if write {
+                table.get_writable_file_ref(fd)
+            } else {
+                table.get_readable_file_ref(fd)
+            }?;
+            if len == 0 {
+                return Ok(core::ops::ControlFlow::Break(0isize));
+            }
+            if file.uses_default_poll() && !fanotify::has_groups() {
+                if let (Some(io), Some(waker)) = (file.poll_io(), task.waker_ref().as_ref()) {
+                    let raw = UserSliceRaw::new(ptr as *mut u8, len);
+                    let mut cx = core::task::Context::from_waker(waker);
+                    let poll_res = if write {
+                        let user = raw.ensure_read(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+                        io.poll_write(&mut cx, user.to_ref())
+                    } else {
+                        let user = raw.ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+                        io.poll_read(&mut cx, user.to_mut())
+                    };
+                    if let Poll::Ready(res) = poll_res {
+                        let n = res?;
+                        return Ok(core::ops::ControlFlow::Break(n as isize));
+                    }
+                }
+            }
+            Ok(core::ops::ControlFlow::Continue(file.clone()))
+        })?;
+        let file = match fast {
+            core::ops::ControlFlow::Break(n) => return Ok(core::ops::ControlFlow::Break(n)),
+            core::ops::ControlFlow::Continue(file) => file,
+        };
+        let raw = UserSliceRaw::new(ptr as *mut u8, len);
+        let mut op = {
+            let mut vm = task.get_vm_space().lock();
+            if write {
+                StreamIo::Write(file, raw.ensure_read(&mut vm).ok_or(SysError::EFAULT)?, false)
+            } else {
+                StreamIo::Read(file, raw.ensure_write(&mut vm).ok_or(SysError::EFAULT)?, false)
+            }
+        };
+        if let Some(waker) = task.waker_ref().as_ref() {
+            if let Some(result) = op.try_now(&mut core::task::Context::from_waker(waker)) {
+                return result.map(core::ops::ControlFlow::Break);
+            }
+        }
+        return Ok(core::ops::ControlFlow::Continue(op));
+    }
     let file = task.with_fd_table(|table| {
         if write { table.get_writable_file(fd) } else { table.get_readable_file(fd) }
     })?;

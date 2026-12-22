@@ -140,9 +140,10 @@ impl TrapContextHal for TrapContext {
     }
 
     fn app_init_context(entry: usize, sp: usize, argc: usize, argv: usize, envp: usize) -> Self {
-        // set CPU privilege to User after trapping back
+        // set CPU privilege to User with interrupts enabled after trapping back
         unsafe {
             register::prmd::set_pplv(register::CpuMode::Ring3);
+            register::prmd::set_pie(true);
             Instruction::disable_interrupt();
         }
         let mut cs = Self {

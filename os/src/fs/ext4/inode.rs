@@ -174,6 +174,33 @@ impl Ext4Inode {
         }
     }
 
+    #[inline]
+    pub fn fast_read_at(&self, offset: usize, buf: &mut [u8]) -> Option<usize> {
+        if buf.is_empty() {
+            return Some(0);
+        }
+        if buf.len() <= self.cache.end().saturating_sub(offset) {
+            return self.cache.read_direct(offset, buf);
+        }
+        None
+    }
+
+    #[inline]
+    pub fn fast_write_at(&self, offset: usize, buf: &[u8]) -> Option<Result<usize, i32>> {
+        if let Err(error) = self.check_write_mount() {
+            return Some(Err(error as i32));
+        }
+        if buf.is_empty() {
+            return Some(Ok(0));
+        }
+        if self.backend_empty.load(Ordering::Relaxed) || offset <= self.cache.end() {
+            if let Some(written) = self.cache.write_direct_existing(offset, buf) {
+                return Some(Ok(written));
+            }
+        }
+        None
+    }
+
     pub fn persistent_id(&self) -> Option<u64> {
         self.persistent_id
     }
@@ -390,6 +417,11 @@ impl Inode for Ext4Inode {
     }
 
     fn cache_read_at(self: Arc<Self>, offset: usize, buf: &mut [u8]) -> Result<usize, i32> {
+        if !buf.is_empty() && buf.len() <= self.cache.end().saturating_sub(offset) {
+            if let Some(n) = self.cache.read_direct(offset, buf) {
+                return Ok(n);
+            }
+        }
         let mut prefix = 0;
         // A complete cache hit below the cached EOF needs no backend lookup.
         if !buf.is_empty() && buf.len() <= self.cache.end().saturating_sub(offset) {
@@ -529,6 +561,9 @@ impl Inode for Ext4Inode {
         let last = (requested_end - 1) / PAGE_SIZE * PAGE_SIZE;
         let backend_empty = self.backend_empty.load(Ordering::Relaxed);
         if backend_empty {
+            if let Some(written) = self.cache.write_direct_existing(offset, buf) {
+                return Ok(written);
+            }
             // Fast batch path for newly created files (e.g. iozone initial write / rewrite):
             // hold the page-cache write lock once across the entire write.
             let mut pages = self.cache.get_pages().wlock();
@@ -549,15 +584,21 @@ impl Inode for Ext4Inode {
                 let page_offset = current_offset / PAGE_SIZE * PAGE_SIZE;
                 let in_page_offset = current_offset % PAGE_SIZE;
                 let full_page = in_page_offset == 0 && (buf.len() - buf_offset) >= PAGE_SIZE;
+                let mut inserted = None;
                 let page = pages.entry(page_offset).or_insert_with(|| {
-                    if full_page {
+                    let p = if full_page {
                         Page::try_new_uninit(page_offset).expect("[Page]: allocating page failed")
                     } else {
                         Page::new(page_offset)
-                    }
+                    };
+                    inserted = Some(p.clone());
+                    p
                 });
                 let written = page.write_at(in_page_offset, &buf[buf_offset..]);
                 page.set_dirty();
+                if let Some(p) = inserted {
+                    self.cache.set_direct(page_offset, &p);
+                }
                 buf_offset += written;
                 current_offset += written;
             }
@@ -565,6 +606,11 @@ impl Inode for Ext4Inode {
                 self.cache.update_end(requested_end);
             }
             return Ok(buf_offset);
+        }
+        if offset <= self.cache.end() {
+            if let Some(written) = self.cache.write_direct_existing(offset, buf) {
+                return Ok(written);
+            }
         }
         if offset <= self.cache.end() {
             let pages = self.cache.get_pages().wlock();

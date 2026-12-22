@@ -194,9 +194,11 @@ impl TaskControlBlock {
                         ucontext.uc_stack = stack;
                     }
 
+                    let mut vm = self.get_vm_space().lock();
                     let Some(dst) = UserPtrRaw::new(new_sp as *mut UContext)
-                        .ensure_write(&mut self.get_vm_space().lock())
+                        .ensure_write(&mut vm)
                     else {
+                        drop(vm);
                         drop(sig_manager);
                         log::warn!(
                             "[check_and_handle] invalid signal stack pointer {:#x}, terminating with SIGSEGV",
@@ -223,8 +225,9 @@ impl TaskControlBlock {
                         siginfo_v._pad[1] = sig.si_pid.unwrap_or(0) as i32;
                         new_sp = (new_sp - size_of::<LinuxSigInfo>()) & !0xf;
                         let Some(dst) = UserPtrRaw::new(new_sp as *mut LinuxSigInfo)
-                            .ensure_write(&mut self.get_vm_space().lock())
+                            .ensure_write(&mut vm)
                         else {
+                            drop(vm);
                             drop(sig_manager);
                             core_sig_handler(SIGSEGV as i32);
                             break;
@@ -232,6 +235,7 @@ impl TaskControlBlock {
                         dst.write(siginfo_v);
                         trap_cx.set_arg_nth(1, new_sp);
                     }
+                    drop(vm);
 
                     *trap_cx.sepc() = sig_action.sa.sa_handler;
                     *trap_cx.sp() = new_sp;

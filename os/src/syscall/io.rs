@@ -216,6 +216,8 @@ pub fn try_sync_pselect6(
     o2.fill(0);
 
     let mut count = 0isize;
+    let waker_guard = task.waker_ref();
+    let waker = waker_guard.as_ref();
     let scan = task.with_fd_table(|table| {
         let active_bytes = nfds.div_ceil(8);
         for byte in 0..active_bytes {
@@ -234,16 +236,39 @@ pub fn try_sync_pselect6(
                 let Some(entry) = table.fd_table.get(fd).and_then(Option::as_ref) else {
                     return Err(Some(SysError::EBADF));
                 };
-                if !entry.file.uses_default_poll() {
-                    return Err(None);
+                if entry.file.uses_default_poll() {
+                    defaults |= 1 << bit;
+                } else {
+                    let Some(w) = waker else {
+                        return Err(None);
+                    };
+                    let mask = 1u8 << bit;
+                    let mut requested = PollEvents::empty();
+                    if s0[byte] & mask != 0 { requested.insert(PollEvents::IN); }
+                    if s1[byte] & mask != 0 { requested.insert(PollEvents::OUT); }
+                    if s2[byte] & mask != 0 { requested.insert(PollEvents::PRI); }
+                    let Some(result) = entry.file.poll_now(w, requested) else {
+                        return Err(None);
+                    };
+                    let mut ready = result & requested;
+                    if result.intersects(PollEvents::HUP | PollEvents::ERR) {
+                        ready |= requested & PollEvents::IN;
+                    }
+                    if result.contains(PollEvents::ERR) {
+                        ready |= requested & PollEvents::OUT;
+                    }
+                    if ready.contains(PollEvents::IN) { o0[byte] |= mask; count += 1; }
+                    if ready.contains(PollEvents::OUT) { o1[byte] |= mask; count += 1; }
+                    if ready.contains(PollEvents::PRI) { o2[byte] |= mask; count += 1; }
                 }
-                defaults |= 1 << bit;
             }
-            let sel0 = s0[byte] & defaults;
-            let sel1 = s1[byte] & defaults;
-            o0[byte] = sel0;
-            o1[byte] = sel1;
-            count += (sel0.count_ones() + sel1.count_ones()) as isize;
+            if defaults != 0 {
+                let sel0 = s0[byte] & defaults;
+                let sel1 = s1[byte] & defaults;
+                o0[byte] |= sel0;
+                o1[byte] |= sel1;
+                count += (sel0.count_ones() + sel1.count_ones()) as isize;
+            }
         }
         Ok(())
     });
