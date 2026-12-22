@@ -98,10 +98,7 @@ where
     };
     task.set_running();
     if let Some(mask) = old_mask {
-        task.with_mut_sig_manager(|m| {
-            m.blocked_sigs = mask;
-            m.wake_sigs = !mask;
-        });
+        task.with_mut_sig_manager(|m| m.blocked_sigs = mask);
     }
     ready
 }
@@ -139,136 +136,6 @@ pub async fn sys_ppoll(fds: usize, nfds: usize, timeout_ts: usize, sigmask: usiz
         dst.to_mut().copy_from_slice(&slots);
     }
     Ok(count as isize)
-}
-
-/// Synchronous zero-alloc fast-path for `pselect6` when `sigmask_ptr == 0` and all
-/// monitored descriptors use default immediate readiness (e.g. regular files in
-/// `lmbench Select on 100 fd's`) or when timeout is zero with only default descriptors.
-pub fn try_sync_pselect6(
-    nfds: i32,
-    readfds_ptr: usize,
-    writefds_ptr: usize,
-    exceptfds_ptr: usize,
-    timeout_ptr: usize,
-    sigmask_ptr: usize,
-) -> Option<SysResult> {
-    const MAX_FDS: usize = crate::task::fs::MAX_FDS;
-    const SET_CAP: usize = MAX_FDS.div_ceil(8);
-    if sigmask_ptr != 0 {
-        return None;
-    }
-    if nfds < 0 || nfds as usize > MAX_FDS {
-        return Some(Err(SysError::EINVAL));
-    }
-    let task = current_task().unwrap();
-    let nfds = nfds as usize;
-    let bytes = nfds.div_ceil(usize::BITS as usize) * size_of::<usize>();
-    let pointers = [readfds_ptr, writefds_ptr, exceptfds_ptr];
-    let mut sets = [
-        core::mem::MaybeUninit::<[u8; SET_CAP]>::uninit(),
-        core::mem::MaybeUninit::<[u8; SET_CAP]>::uninit(),
-        core::mem::MaybeUninit::<[u8; SET_CAP]>::uninit(),
-    ];
-    let timeout;
-    {
-        let mut vm = task.get_vm_space().lock();
-        for (set_uninit, ptr) in sets.iter_mut().zip(pointers) {
-            let dst = unsafe {
-                core::slice::from_raw_parts_mut(set_uninit.as_mut_ptr() as *mut u8, bytes)
-            };
-            if ptr != 0 && bytes != 0 {
-                let Some(input) = UserSliceRaw::new(ptr as *const u8, bytes).ensure_read(&mut vm) else {
-                    return Some(Err(SysError::EFAULT));
-                };
-                dst.copy_from_slice(input.to_ref());
-            } else if bytes != 0 {
-                dst.fill(0);
-            }
-        }
-        timeout = if timeout_ptr == 0 {
-            None
-        } else {
-            let Some(spec_ref) = UserPtrRaw::new(timeout_ptr as *const TimeSpec).ensure_read(&mut vm) else {
-                return Some(Err(SysError::EFAULT));
-            };
-            let spec = *spec_ref.to_ref();
-            if !spec.is_valid() {
-                return Some(Err(SysError::EINVAL));
-            }
-            Some(spec)
-        };
-    }
-
-    let s0 = unsafe { core::slice::from_raw_parts(sets[0].as_ptr() as *const u8, bytes) };
-    let s1 = unsafe { core::slice::from_raw_parts(sets[1].as_ptr() as *const u8, bytes) };
-    let s2 = unsafe { core::slice::from_raw_parts(sets[2].as_ptr() as *const u8, bytes) };
-
-    let mut out_uninit = [
-        core::mem::MaybeUninit::<[u8; SET_CAP]>::uninit(),
-        core::mem::MaybeUninit::<[u8; SET_CAP]>::uninit(),
-        core::mem::MaybeUninit::<[u8; SET_CAP]>::uninit(),
-    ];
-    let o0 = unsafe { core::slice::from_raw_parts_mut(out_uninit[0].as_mut_ptr() as *mut u8, bytes) };
-    let o1 = unsafe { core::slice::from_raw_parts_mut(out_uninit[1].as_mut_ptr() as *mut u8, bytes) };
-    let o2 = unsafe { core::slice::from_raw_parts_mut(out_uninit[2].as_mut_ptr() as *mut u8, bytes) };
-    o0.fill(0);
-    o1.fill(0);
-    o2.fill(0);
-
-    let mut count = 0isize;
-    let scan = task.with_fd_table(|table| {
-        let active_bytes = nfds.div_ceil(8);
-        for byte in 0..active_bytes {
-            let mut bits = s0[byte] | s1[byte] | s2[byte];
-            if bits == 0 {
-                continue;
-            }
-            let mut defaults = 0u8;
-            while bits != 0 {
-                let bit = bits.trailing_zeros() as usize;
-                let fd = byte * 8 + bit;
-                if fd >= nfds {
-                    break;
-                }
-                bits &= bits - 1;
-                let Some(entry) = table.fd_table.get(fd).and_then(Option::as_ref) else {
-                    return Err(Some(SysError::EBADF));
-                };
-                if !entry.file.uses_default_poll() {
-                    return Err(None);
-                }
-                defaults |= 1 << bit;
-            }
-            let sel0 = s0[byte] & defaults;
-            let sel1 = s1[byte] & defaults;
-            o0[byte] = sel0;
-            o1[byte] = sel1;
-            count += (sel0.count_ones() + sel1.count_ones()) as isize;
-        }
-        Ok(())
-    });
-    match scan {
-        Ok(()) => {}
-        Err(Some(err)) => return Some(Err(err)),
-        Err(None) => return None,
-    }
-    let zero_timeout = timeout.is_some_and(|t| t.tv_sec == 0 && t.tv_nsec == 0);
-    if count == 0 && !zero_timeout {
-        return None;
-    }
-    if bytes != 0 {
-        let outs = [&*o0, &*o1, &*o2];
-        let mut vm = task.get_vm_space().lock();
-        for (out_slice, ptr) in outs.into_iter().zip(pointers) {
-            if ptr != 0 {
-                let Some(dst) = UserSliceRaw::new(ptr as *mut u8, bytes).ensure_write(&mut vm) else {
-                    return Some(Err(SysError::EFAULT));
-                };
-                dst.to_mut().copy_from_slice(out_slice);
-            }
-        }
-    }
-    Some(Ok(count))
 }
 
 /// Monitor the requested descriptor bits, temporarily replacing the signal mask.

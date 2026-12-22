@@ -48,28 +48,6 @@ int main(void)
                 assert(munmap((void *)blocks[i], page) == 0);
         }
     }
-    // Reserve a known gap and a live guard. Grow and shrink the same
-    // mapping, then force relocation into a free, fixed destination.
-    unsigned char *region = mmap(NULL, 12 * page, PROT_READ | PROT_WRITE,
-                                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    assert(region != MAP_FAILED);
-    region[0] = 19;
-    region[3 * page] = 87;
-    region[5 * page] = 42;
-    assert(munmap(region + 2 * page, 3 * page) == 0);
-    assert(mremap(region, 2 * page, 5 * page, 0) == region);
-    assert(region[0] == 19 && region[3 * page] == 0 && region[5 * page] == 42);
-    region[page] = 73;
-    assert(mremap(region, 5 * page, 2 * page, 0) == region);
-    assert(mremap(region, 2 * page, 6 * page, 0) == MAP_FAILED && errno == ENOMEM);
-    assert(region[0] == 19 && region[page] == 73 && region[5 * page] == 42);
-    assert(munmap(region + 6 * page, 6 * page) == 0);
-    unsigned char *dst = mremap(region, 2 * page, 6 * page,
-                               MREMAP_FIXED | MREMAP_MAYMOVE, region + 6 * page);
-    assert(dst == region + 6 * page && dst[0] == 19 && dst[page] == 73);
-    assert(dst[5 * page] == 0 && region[5 * page] == 42);
-    assert(munmap(region + 5 * page, 7 * page) == 0);
-    puts("VM in-place resize, collision and relocation passed");
     puts("VM discard, COW and fragmented allocation passed");
     return 0;
 }

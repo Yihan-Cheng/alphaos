@@ -59,40 +59,35 @@ pub struct Timer {
     /// This indicates when the timer is set to trigger.
     pub expire: Duration,
 
-    data: TimerData,
-}
-
-// Common wakeups fit in the timer heap entry without a separate event box.
-enum TimerData {
-    Callback(Box<dyn TimerEvent>),
-    Wake(Waker),
-    Sleep(Weak<Waker>),
+    /// A boxed dynamic trait object that implements the TimerEvent trait.
+    /// This allows different types of events to be associated with the timer.
+    pub data: Box<dyn TimerEvent>,
 }
 
 impl Timer {
+    /// new a Timer
     pub fn new(expire: Duration, data: Box<dyn TimerEvent>) -> Self {
-        Self { expire, data: TimerData::Callback(data) }
+        Self { expire, data }
     }
-
+    /// new a Timer for Waker event
     pub fn new_waker_timer(expire: Duration, waker: Waker) -> Self {
-        Self { expire, data: TimerData::Wake(waker) }
-    }
-
-    pub(super) fn sleep(expire: Duration, waiter: Weak<Waker>) -> Self {
-        Self { expire, data: TimerData::Sleep(waiter) }
+        struct WakerData {
+            waker: Waker,
+        }
+        impl TimerEvent for WakerData {
+            fn callback(self: Box<Self>) -> Option<Timer> {
+                self.waker.wake();
+                None
+            }
+        }
+        Self {
+            expire,
+            data: Box::new(WakerData { waker }),
+        }
     }
 
     fn callback(self) -> Option<Timer> {
-        match self.data {
-            TimerData::Callback(event) => return event.callback(),
-            TimerData::Wake(waker) => waker.wake(),
-            TimerData::Sleep(waiter) => {
-                if let Some(waker) = waiter.upgrade() {
-                    waker.wake_by_ref();
-                }
-            }
-        }
-        None
+        self.data.callback()
     }
 }
 
@@ -165,12 +160,6 @@ impl TimerManager {
         }
     }
 
-    // A realtime sleeper must yield to an earlier callback even if its
-    // own deadline falls within the final short polling window.
-    pub(super) fn due_by(&self, deadline: Duration) -> bool {
-        self.earliest_us.load(Ordering::Acquire) as u128 <= deadline.as_micros()
-    }
-
     pub fn check_idle(&self, now_us: u64) {
         if now_us >= self.earliest_us.load(Ordering::Acquire) {
             if self.check() {
@@ -184,16 +173,6 @@ impl TimerManager {
         loop {
             let mut timers = self.timers.lock();
             let Some(head) = timers.peek() else { return fired };
-            // A short poll may have finished well before its deadline.
-            // Prune cancelled entries without scheduling a spurious IRQ.
-            if matches!(&head.0.data, TimerData::Sleep(waiter) if waiter.strong_count() == 0) {
-                let stale = timers.pop();
-                self.update_earliest(&timers);
-                drop(timers);
-                drop(stale);
-                fired = true;
-                continue;
-            }
             if get_current_time_duration() < head.0.expire {
                 return fired;
             }
@@ -202,8 +181,7 @@ impl TimerManager {
             drop(timers);
             fired = true;
             if let Some(next) = timer.callback() {
-                // Both IRQ and idle callers re-arm once after draining.
-                self.insert(next);
+                self.add_timer(next);
             }
         }
     }
@@ -306,7 +284,7 @@ impl TimerEvent for RealITimer {
                 real_timer.next_expire = next_expire;
                 Some(Timer {
                     expire: next_expire,
-                    data: TimerData::Callback(self),
+                    data: self,
                 })
             })
         })
@@ -399,7 +377,7 @@ impl TimerEvent for PosixTimer {
                 // 递归沿用同一 interval_id，直到下一次 settime/disarm 才会递增
                 let next = Timer {
                     expire: self.next_expire,
-                    data: TimerData::Callback(self),
+                    data: self,
                 };
                 return Some(next);
             } else {

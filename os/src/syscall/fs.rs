@@ -17,161 +17,94 @@ use super::{SysResult,SysError};
 use crate::fs::{ext4::Ext4Inode, fanotify, tmpfs::inode::TmpInode, vfs::Inode};
 use crate::processor::processor::{current_processor,current_task,current_user_token};
 
-// Keep the datagram future on the task, just like pipe and local TCP
-// I/O. Other socket types retain their File implementation.
-#[inline]
-fn udp_file(file: &dyn File) -> Option<&crate::net::udp::UdpSocket> {
-    use crate::net::socket::{Sock, Socket};
-    let socket = file.downcast_ref::<Socket>()?;
-    if socket.domain == crate::net::SaFamily::Alg { return None; }
-    match &socket.sk {
-        Sock::UDP(udp) => Some(udp),
-        _ => None,
+/// syscall: write
+pub async fn sys_write(fd: usize, buf: usize, len: usize) -> SysResult {
+    let task = current_task().unwrap();
+    log::debug!("task {} trying to write fd {}", task.gettid(), fd);
+    let file = task.with_fd_table(|table| table.get_writable_file(fd))?;
+    if len == 0 {
+        return Ok(0);
     }
+    let user_buf = 
+        UserSliceRaw::new(buf as *mut u8, len)
+            .ensure_read(&mut task.get_vm_space().lock())
+            .ok_or(SysError::EFAULT)?;
+    let buf = user_buf.to_ref();
+    let ret = match file.poll_io() {
+        Some(io) => poll_fn(|cx| io.poll_write(cx, buf)).await?,
+        None => file.write(buf).await?,
+    };
+    if ret != 0 && fanotify::has_groups() { fanotify::emit(&file, fanotify::MODIFY); }
+
+    return Ok(ret as isize);
 }
 
-async fn read_with_signals<T>(
-    read: impl Future<Output = Result<T, SysError>>,
-) -> Result<T, SysError> {
-    let mut read = core::pin::pin!(read);
-    let mut armed = false;
-    let result = poll_fn(|cx| {
-        if let Poll::Ready(result) = read.as_mut().poll(cx) {
-            return Poll::Ready(result);
-        }
-        let task = current_task().unwrap();
-        // Fast-path: wake_sigs is kept synced with !blocked_sigs across normal
-        // syscalls, so when no signal is pending we can avoid locking sig_manager
-        // (SpinNoIrqLock = 2 CSR ops) on every blocking pipe/socket read.
-        if !task.signal_work.load(core::sync::atomic::Ordering::Acquire) {
+
+/// syscall: read
+pub async fn sys_read(fd: usize, buf: usize, len: usize) -> SysResult {
+    let task = current_task().unwrap();
+    // log::info!("task {} trying to read fd {} to buf {:#x} with len {:#x}", task.gettid(), fd, buf, len);
+    let file = task.with_fd_table(|table| table.get_readable_file(fd))?;
+    if len == 0 {
+        return Ok(0);
+    }
+    let user_buf = 
+        UserSliceRaw::new(buf as *mut u8, len)
+            .ensure_write(&mut task.get_vm_space().lock())
+            .ok_or(SysError::EFAULT)?;
+    let buf = user_buf.to_mut();
+    let read_size = if let Some(io) = file.poll_io() {
+        let mut armed = false;
+        let result = poll_fn(|cx| {
+            if let Poll::Ready(result) = io.poll_read(cx, buf) {
+                return Poll::Ready(result);
+            }
+            let task = current_task().unwrap();
+            let mut manager = task.sig_manager.lock();
+            let deliverable = !manager.get_sigmask();
             if !armed {
+                manager.wake_sigs = deliverable;
                 task.set_interruptable();
                 armed = true;
             }
-            return Poll::Pending;
-        }
-        let mut manager = task.sig_manager.lock();
-        let deliverable = !manager.get_sigmask();
-        if !armed {
-            manager.wake_sigs = deliverable;
-            task.set_interruptable();
-            armed = true;
-        }
-        if manager.check_pending_flag(deliverable) {
-            return Poll::Ready(Err(SysError::EINTR));
-        }
-        Poll::Pending
-    }).await;
-    if armed {
-        current_task().unwrap().set_running();
-    }
-    result
-}
-
-// Resolve the descriptor once. A blocked operation keeps the same file
-// and verified slice even if another thread closes and reuses this fd.
-pub(crate) enum StreamIo {
-    Read(Arc<dyn File>, crate::mm::UserSlice<u8, crate::mm::WriteMark>, bool),
-    Write(Arc<dyn File>, crate::mm::UserSlice<u8, crate::mm::ReadMark>, bool),
-}
-
-impl StreamIo {
-    #[inline]
-    fn complete(&self, result: Result<usize, SysError>) -> SysResult {
-        let n = result?;
-        if n != 0 && fanotify::has_groups() {
-            match self {
-                Self::Read(file, _, _) => fanotify::emit(file, fanotify::ACCESS),
-                Self::Write(file, _, _) => fanotify::emit(file, fanotify::MODIFY),
+            if manager.check_pending_flag(deliverable) {
+                return Poll::Ready(Err(SysError::EINTR));
             }
+            Poll::Pending
+        }).await;
+        if armed {
+            current_task().unwrap().set_running();
         }
-        Ok(n as isize)
-    }
-
-    // PollIo retains only a waker on Pending. The same waker can be
-    // registered again when the ordinary interruptible wait is armed.
-    #[inline]
-    fn try_now(&mut self, cx: &mut core::task::Context<'_>) -> Option<SysResult> {
-        let (poll, polled_flag) = match self {
-            Self::Read(file, user, polled) => (file.poll_io()?.poll_read(cx, user.to_mut()), polled),
-            Self::Write(file, user, polled) => (file.poll_io()?.poll_write(cx, user.to_ref()), polled),
-        };
-        match poll {
-            Poll::Ready(result) => Some(self.complete(result)),
-            Poll::Pending => {
-                *polled_flag = true;
-                None
+        result?
+    } else {
+        let mut read = core::pin::pin!(file.read(buf));
+        let mut armed = false;
+        let result = poll_fn(|cx| {
+            if let Poll::Ready(result) = read.as_mut().poll(cx) {
+                return Poll::Ready(result);
             }
+            let task = current_task().unwrap();
+            let mut manager = task.sig_manager.lock();
+            let deliverable = !manager.get_sigmask();
+            if !armed {
+                manager.wake_sigs = deliverable;
+                task.set_interruptable();
+                armed = true;
+            }
+            if manager.check_pending_flag(deliverable) {
+                return Poll::Ready(Err(SysError::EINTR));
+            }
+            Poll::Pending
+        }).await;
+        if armed {
+            current_task().unwrap().set_running();
         }
-    }
-
-    pub(crate) async fn resume(mut self) -> SysResult {
-        let result = match &mut self {
-            Self::Read(file, user, already_polled) => {
-                let buf = user.to_mut();
-                if let Some(io) = file.poll_io() {
-                    // On single-core, start_stream() just registered this task's real
-                    // waker and saw Pending; skip the redundant immediate second poll.
-                    let mut skip_first = !cfg!(feature = "smp") && *already_polled;
-                    read_with_signals(poll_fn(|cx| {
-                        if skip_first {
-                            skip_first = false;
-                            return Poll::Pending;
-                        }
-                        io.poll_read(cx, buf)
-                    })).await
-                } else if let Some(udp) = udp_file(file.as_ref()) {
-                    read_with_signals(udp.recv(buf)).await.map(|r| r.0)
-                } else {
-                    read_with_signals(file.read(buf)).await
-                }
-            }
-            Self::Write(file, user, already_polled) => {
-                let buf = user.to_ref();
-                if let Some(io) = file.poll_io() {
-                    let mut skip_first = !cfg!(feature = "smp") && *already_polled;
-                    read_with_signals(poll_fn(|cx| {
-                        if skip_first {
-                            skip_first = false;
-                            return Poll::Pending;
-                        }
-                        io.poll_write(cx, buf)
-                    })).await
-                } else if let Some(udp) = udp_file(file.as_ref()) {
-                    read_with_signals(udp.send(buf)).await
-                } else {
-                    read_with_signals(file.write(buf)).await
-                }
-            }
-        };
-        self.complete(result)
-    }
-}
-
-#[inline]
-pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: usize,
-    write: bool) -> Result<core::ops::ControlFlow<isize, StreamIo>, SysError> {
-    let file = task.with_fd_table(|table| {
-        if write { table.get_writable_file(fd) } else { table.get_readable_file(fd) }
-    })?;
-    if len == 0 {
-        return Ok(core::ops::ControlFlow::Break(0));
-    }
-    let raw = UserSliceRaw::new(ptr as *mut u8, len);
-    let mut op = {
-        let mut vm = task.get_vm_space().lock();
-        if write {
-            StreamIo::Write(file, raw.ensure_read(&mut vm).ok_or(SysError::EFAULT)?, false)
-        } else {
-            StreamIo::Read(file, raw.ensure_write(&mut vm).ok_or(SysError::EFAULT)?, false)
-        }
+        result?
     };
-    if let Some(waker) = task.waker_ref().as_ref() {
-        if let Some(result) = op.try_now(&mut core::task::Context::from_waker(waker)) {
-            return result.map(core::ops::ControlFlow::Break);
-        }
+    if read_size != 0 && fanotify::has_groups() {
+        fanotify::emit(&file, fanotify::ACCESS);
     }
-    Ok(core::ops::ControlFlow::Continue(op))
+    Ok(read_size as isize)
 }
 
 /// syscall: close
@@ -427,25 +360,20 @@ pub fn sys_mknodat(dirfd: isize, pathname: *const u8, mode: u32) -> SysResult {
 fn create_entry(
     task: &TaskControlBlock, dentry: &Arc<dyn Dentry>, name: &str, mode: u32, kind: InodeMode,
 ) -> SysResult {
-    if !dentry.name_eq(name) {
+    let key = dentry.shared_name();
+    if key.as_ref() != name {
         return Err(SysError::ENOENT);
     }
     let parent = dentry.parent().ok_or(SysError::ENOENT)?;
     let parent_inode = parent.inode().ok_or(SysError::ENOENT)?;
     let (mode, gid) = creation_attrs(task, mode, kind, parent_inode.as_ref());
-    if parent.children_resident() {
-        if !crate::mm::allocator::heap_allocator::metadata_headroom() {
-            return Err(SysError::ENOMEM);
-        }
-        parent.reserve_child()?;
-    }
     let inode = parent_inode.create(name, mode)?;
     inode.inode_inner().set_mode(mode);
     inode.inode_inner().set_uid(task.euid() as u32);
     inode.inode_inner().set_gid(gid);
     let watched = fanotify::has_groups().then(|| inode.clone());
     dentry.set_inode(inode);
-    parent.add_child(dentry.clone());
+    parent.add_child_named(key, dentry.clone());
     if let Some(inode) = watched {
         fanotify::entry(dentry, &inode, fanotify::CREATE);
     }
@@ -731,14 +659,8 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     // Under the mount topology lock, borrow the last component only
     // when it is the resolved entry name. Keep the original for aliases.
     let basename = path_basename(path_str).unwrap_or("");
-    let owned;
-    let (name, parent) = if !basename.is_empty() && dentry.name_eq(basename) {
-        (basename, dentry.parent())
-    } else {
-        let location = dentry.location();
-        owned = location.0;
-        (owned.as_str(), location.1)
-    };
+    let (alias, parent) = dentry.unlink_location(basename);
+    let name = alias.as_deref().unwrap_or(basename);
     let Some(parent) = parent else {
         warn!("cannot unlink root!");
         return Err(SysError::ENOENT);
@@ -771,9 +693,6 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
         directory.remove(name, inode_mode)
             .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
     }
-    if is_dir {
-        dentry::invalidate_parent();
-    }
     dentry.clear_inode();
     parent.remove_child(name);
     fanotify::entry(&dentry, &inode, fanotify::DELETE);
@@ -781,7 +700,9 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     if !is_tmpfs {
         dentry::global_uncache_dentry(&dentry);
     }
-
+    // The namespace is consistent again. Releasing the last inode can
+    // reclaim many frames and no longer needs the topology lock.
+    drop(_topology);
     Ok(0)
 }
 
@@ -1257,7 +1178,6 @@ pub fn sys_umount2(target: *const u8, flags: u32) -> SysResult {
     let mut mounted = covered.dentry_inner().mounted.lock();
     check_mount_idle(&root, mounted.as_ref().ok_or(SysError::EINVAL)?)?;
     let sb = mounted.take().ok_or(SysError::EINVAL)?;
-    dentry::invalidate_parent();
     covered.dentry_inner().has_mount.store(false, core::sync::atomic::Ordering::Release);
     sb.root().dentry_inner().is_mount_root_flag.store(false, core::sync::atomic::Ordering::Release);
     crate::fs::procfs::mounts::unmounted(&sb);
@@ -1414,290 +1334,6 @@ pub struct IoVec {
 }
 
 pub const IOV_MAX: usize = 1024;
-const FAST_IOV_STACK: usize = 16;
-
-/// Synchronous fast-path for `pread64` on cached regular files (Ext4File / TmpFile).
-pub fn try_sync_pread(fd: usize, buf: usize, count: usize, offset: usize) -> Option<SysResult> {
-    let task = current_task().unwrap();
-    let file = match task.with_fd_table(|t| t.get_readable_file(fd)) {
-        Ok(f) => f,
-        Err(e) => return Some(Err(e)),
-    };
-    if (offset as isize) < 0 {
-        return Some(Err(SysError::EINVAL));
-    }
-    match file.inode() {
-        Ok(inode) if inode.inode_type().contains(InodeMode::DIR) => return Some(Err(SysError::EISDIR)),
-        Err(e) => return Some(Err(e)),
-        _ => {}
-    }
-    let Some(user_buf) = UserSliceRaw::new(buf as *mut u8, count)
-        .ensure_write(&mut task.get_vm_space().lock())
-    else {
-        return Some(Err(SysError::EFAULT));
-    };
-    file.sync_read_at(offset, user_buf.to_mut())
-        .map(|res| res.map(|n| n as isize))
-}
-
-/// Synchronous fast-path for `pwrite64` on cached regular files (Ext4File / TmpFile).
-pub fn try_sync_pwrite(fd: usize, buf: usize, count: usize, offset: usize) -> Option<SysResult> {
-    let task = current_task().unwrap();
-    let file = match task.with_fd_table(|t| t.get_writable_file(fd)) {
-        Ok(f) => f,
-        Err(e) => return Some(Err(e)),
-    };
-    let Some(user_buf) = UserSliceRaw::new(buf as *mut u8, count)
-        .ensure_read(&mut task.get_vm_space().lock())
-    else {
-        return Some(Err(SysError::EINVAL));
-    };
-    file.sync_write_at(offset, user_buf.to_ref())
-        .map(|res| res.map(|n| n as isize))
-}
-
-/// Synchronous fast-path for `readv` (crucial for musl `fread`, which issues 2-iov `readv`).
-pub fn try_sync_readv(fd: usize, iov: usize, iovcnt: usize) -> Option<SysResult> {
-    if (iovcnt as isize) < 0 || iovcnt > IOV_MAX {
-        return Some(Err(SysError::EINVAL));
-    }
-    if iovcnt > FAST_IOV_STACK {
-        return None;
-    }
-    let task = current_task().unwrap();
-    let file = match task.with_fd_table(|t| t.get_readable_file(fd)) {
-        Ok(f) => f,
-        Err(e) => return Some(Err(e)),
-    };
-    if iovcnt == 0 {
-        return Some(Ok(0));
-    }
-    if !file.uses_default_poll() {
-        return None;
-    }
-    let io = file.poll_io()?;
-    let waker = task.waker_ref();
-    let waker = waker.as_ref()?;
-    let mut cx = core::task::Context::from_waker(waker);
-
-    let mut local_iov = [IoVec { base: 0, len: 0 }; FAST_IOV_STACK];
-    let mut slices = core::array::from_fn::<_, FAST_IOV_STACK, _>(|_| None);
-    {
-        let mut vm = task.get_vm_space().lock();
-        let Some(iovs) = UserSliceRaw::new(iov as *const IoVec, iovcnt).ensure_read(&mut vm) else {
-            return Some(Err(SysError::EFAULT));
-        };
-        local_iov[..iovcnt].copy_from_slice(iovs.to_ref());
-        for i in 0..iovcnt {
-            let entry = local_iov[i];
-            if (entry.len as isize) < 0 {
-                return Some(Err(SysError::EINVAL));
-            }
-            if entry.len == 0 {
-                continue;
-            }
-            let Some(buf) = UserSliceRaw::new(entry.base as *mut u8, entry.len).ensure_write(&mut vm) else {
-                return Some(Err(SysError::EFAULT));
-            };
-            slices[i] = Some(buf);
-        }
-    }
-    let mut total_len = 0usize;
-    for i in 0..iovcnt {
-        let Some(buf) = slices[i].take() else { continue };
-        match io.poll_read(&mut cx, buf.to_mut()) {
-            Poll::Ready(Ok(n)) => {
-                total_len += n;
-                if n < local_iov[i].len {
-                    break;
-                }
-            }
-            Poll::Ready(Err(e)) => {
-                if total_len == 0 {
-                    return Some(Err(e));
-                }
-                break;
-            }
-            Poll::Pending => break,
-        }
-    }
-    Some(Ok(total_len as isize))
-}
-
-/// Synchronous fast-path for `writev` (crucial for musl `fwrite`, which issues 2-iov `writev`).
-pub fn try_sync_writev(fd: usize, iov: usize, iovcnt: usize) -> Option<SysResult> {
-    if (iovcnt as isize) < 0 || iovcnt > IOV_MAX {
-        return Some(Err(SysError::EINVAL));
-    }
-    if iovcnt > FAST_IOV_STACK {
-        return None;
-    }
-    let task = current_task().unwrap();
-    let file = match task.with_fd_table(|t| t.get_writable_file(fd)) {
-        Ok(f) => f,
-        Err(e) => return Some(Err(e)),
-    };
-    if iovcnt == 0 {
-        return Some(Ok(0));
-    }
-    if !file.uses_default_poll() {
-        return None;
-    }
-    let io = file.poll_io()?;
-    let waker = task.waker_ref();
-    let waker = waker.as_ref()?;
-    let mut cx = core::task::Context::from_waker(waker);
-
-    let mut local_iov = [IoVec { base: 0, len: 0 }; FAST_IOV_STACK];
-    {
-        let mut vm = task.get_vm_space().lock();
-        let Some(iovs) = UserSliceRaw::new(iov as *const IoVec, iovcnt).ensure_read(&mut vm) else {
-            return Some(Err(SysError::EFAULT));
-        };
-        local_iov[..iovcnt].copy_from_slice(iovs.to_ref());
-    }
-    if local_iov[..iovcnt].iter().any(|e| (e.len as isize) < 0) {
-        return Some(Err(SysError::EINVAL));
-    }
-    let mut written = 0usize;
-    let limit = i32::MAX as usize & !(PAGE_SIZE - 1);
-    for entry in &local_iov[..iovcnt] {
-        let len = entry.len.min(limit - written);
-        if len == 0 {
-            continue;
-        }
-        let data = UserSliceRaw::new(entry.base as *const u8, len)
-            .ensure_read(&mut task.get_vm_space().lock());
-        let res = match data {
-            Some(d) => match io.poll_write(&mut cx, d.to_ref()) {
-                Poll::Ready(r) => r,
-                Poll::Pending => Err(SysError::EAGAIN),
-            },
-            None => Err(SysError::EFAULT),
-        };
-        match res {
-            Ok(count) => {
-                written += count;
-                if count < len || written == limit {
-                    break;
-                }
-            }
-            Err(e) if written == 0 => return Some(Err(e)),
-            Err(_) => break,
-        }
-    }
-    Some(Ok(written as isize))
-}
-
-/// Synchronous fast-path for `preadv` (`flags == 0`) on cached regular files.
-pub fn try_sync_preadv(fd: usize, iov: usize, iovcnt: usize, offset: usize) -> Option<SysResult> {
-    if iovcnt > IOV_MAX || (offset as isize) < 0 {
-        return Some(Err(SysError::EINVAL));
-    }
-    if iovcnt > FAST_IOV_STACK {
-        return None;
-    }
-    let task = current_task().unwrap();
-    let file = match task.with_fd_table(|t| t.get_readable_file(fd)) {
-        Ok(f) => f,
-        Err(e) => return Some(Err(e)),
-    };
-    match file.inode() {
-        Ok(inode) => {
-            if let Err(e) = inode.inode_type().is_dir_err() {
-                return Some(Err(e));
-            }
-        }
-        Err(e) => return Some(Err(e)),
-    }
-    let mut local_iov = [IoVec { base: 0, len: 0 }; FAST_IOV_STACK];
-    {
-        let mut vm = task.get_vm_space().lock();
-        let Some(iovs) = UserSliceRaw::new(iov as *const IoVec, iovcnt).ensure_read(&mut vm) else {
-            return Some(Err(SysError::EFAULT));
-        };
-        local_iov[..iovcnt].copy_from_slice(iovs.to_ref());
-    }
-    let mut total_len = 0usize;
-    let mut current_offset = offset;
-    for entry in &local_iov[..iovcnt] {
-        if entry.len == 0 {
-            continue;
-        }
-        if (entry.len as isize) < 0 {
-            return Some(Err(SysError::EINVAL));
-        }
-        let Some(iov_buf) = UserSliceRaw::new(entry.base as *mut u8, entry.len)
-            .ensure_write(&mut task.get_vm_space().lock())
-        else {
-            return Some(Err(SysError::EFAULT));
-        };
-        let ret = match file.sync_read_at(current_offset, iov_buf.to_mut()) {
-            Some(Ok(n)) => n,
-            Some(Err(e)) => return Some(Err(e)),
-            None if total_len == 0 => return None,
-            None => break,
-        };
-        if ret == 0 {
-            break;
-        }
-        total_len += ret;
-        current_offset += ret;
-    }
-    Some(Ok(total_len as isize))
-}
-
-/// Synchronous fast-path for `pwritev` (`flags == 0`) on cached regular files.
-pub fn try_sync_pwritev(fd: usize, iov: usize, iovcnt: usize, offset: usize) -> Option<SysResult> {
-    if iovcnt > IOV_MAX || (offset as isize) < 0 {
-        return Some(Err(SysError::EINVAL));
-    }
-    if iovcnt > FAST_IOV_STACK {
-        return None;
-    }
-    let task = current_task().unwrap();
-    let file = match task.with_fd_table(|t| t.get_writable_file(fd)) {
-        Ok(f) => f,
-        Err(e) => return Some(Err(e)),
-    };
-    match file.inode() {
-        Ok(inode) if inode.inode_type() == InodeMode::DIR => return Some(Err(SysError::EISDIR)),
-        Err(e) => return Some(Err(e)),
-        _ => {}
-    }
-    let mut local_iov = [IoVec { base: 0, len: 0 }; FAST_IOV_STACK];
-    {
-        let mut vm = task.get_vm_space().lock();
-        let Some(iovs) = UserSliceRaw::new(iov as *const IoVec, iovcnt).ensure_read(&mut vm) else {
-            return Some(Err(SysError::EFAULT));
-        };
-        local_iov[..iovcnt].copy_from_slice(iovs.to_ref());
-    }
-    let mut total_len = 0usize;
-    let mut current_offset = offset;
-    for entry in &local_iov[..iovcnt] {
-        if entry.len == 0 {
-            continue;
-        }
-        if (entry.len as isize) < 0 || total_len.checked_add(entry.len).is_none() {
-            return Some(Err(SysError::EINVAL));
-        }
-        let Some(iov_buf) = UserSliceRaw::new(entry.base as *const u8, entry.len)
-            .ensure_read(&mut task.get_vm_space().lock())
-        else {
-            return Some(Err(SysError::EFAULT));
-        };
-        let ret = match file.sync_write_at(current_offset, iov_buf.to_ref()) {
-            Some(Ok(n)) => n,
-            Some(Err(e)) => return Some(Err(e)),
-            None if total_len == 0 => return None,
-            None => break,
-        };
-        total_len += ret;
-        current_offset += ret;
-    }
-    Some(Ok(total_len as isize))
-}
 
 /// The readv() system call reads iovcnt buffers from the file
 /// associated with the file descriptor fd into the buffers described
@@ -2444,7 +2080,7 @@ pub fn sys_xattr(id: super::SyscallId, args: [usize; 6]) -> SysResult {
             value.try_reserve_exact(args[3]).map_err(|_| SysError::ENOMEM)?;
             value.extend_from_slice(buf.to_ref());
         }
-        let mut attrs = tmp.user_xattrs().lock();
+        let mut attrs = tmp.user_xattrs.lock();
         match (attrs.get(&name), flags) {
             (Some(_), XATTR_CREATE) => return Err(SysError::EEXIST),
             (None, XATTR_REPLACE) => return Err(SysError::ENODATA),
@@ -2459,11 +2095,11 @@ pub fn sys_xattr(id: super::SyscallId, args: [usize; 6]) -> SysResult {
         return Ok(0);
     }
     if removing {
-        tmp.user_xattrs().lock().remove(&name).ok_or(SysError::ENODATA)?;
+        tmp.user_xattrs.lock().remove(&name).ok_or(SysError::ENODATA)?;
         return Ok(0);
     }
 
-    let attrs = tmp.user_xattrs().lock();
+    let attrs = tmp.user_xattrs.lock();
     let (ptr, size) = if listing { (args[1], args[2]) } else { (args[2], args[3]) };
     let bytes = if listing {
         let length: usize = attrs.keys().map(|key| key.len() + 1).sum();
@@ -2621,7 +2257,6 @@ pub fn sys_renameat2(old_dirfd: isize, old_path: *const u8, new_dirfd: isize, ne
     {
         return rename_entry(&old_dentry, &new_dentry, &parent, flags, loop_inode);
     }
-    dentry::invalidate_parent();
     let new_inode = new_dentry.inode();
     log::debug!("old inode size {}", old_inode.getattr().st_size);
     old_inode.rename(&new_dentry.path(), new_inode)?;
@@ -2782,7 +2417,7 @@ pub fn sys_truncate(pathname: *const u8, length: usize) -> SysResult {
 
 /// Flush supported regular files/directories, propagating invalid FD and I/O errors.
 pub fn sys_fsync(fd: usize) -> SysResult {
-    let task = current_task().unwrap();
+    let task = current_task().unwrap().clone();
     let file = task.with_fd_table(|t| t.get_file(fd))?;
     let inode = file.inode()?;
     let kind = inode.inode_type();
@@ -2831,16 +2466,11 @@ pub fn at_helper1(task: Arc<TaskControlBlock>, dirfd: isize, path: &str, flags: 
     lookup_path(&task, dirfd, path, flags)
 }
 
-#[inline]
-fn has_parent_component(path: &str) -> bool {
-    path.as_bytes().contains(&b'.') && path.split('/').any(|part| part == "..")
-}
-
 fn lookup_path(task: &TaskControlBlock, dirfd: isize, path: &str, flags: AtFlags) -> Result<Arc<dyn Dentry>, SysError> {
     let dentry = if path != "" {
         if path.starts_with("/") {
             // walk already skips empty components and ".".
-            if has_parent_component(path) {
+            if path.split('/').any(|part| part == "..") {
                 global_find_dentry(&rel_path_to_abs(path, "").ok_or(SysError::ENOENT)?)?
             } else {
                 global_find_dentry(path)?
@@ -2883,7 +2513,7 @@ fn lookup_path(task: &TaskControlBlock, dirfd: isize, path: &str, flags: AtFlags
                 log::debug!("finish resolve parent {}, rel_path {}", parent_dentry.path(), rel_path);
             }
 
-            if !has_parent_component(rel_path) {
+            if !rel_path.split('/').any(|part| part == "..") {
                 parent_dentry.mounted_view().walk(rel_path)?
             } else {
                 let fpath = rel_path_to_abs(&parent_dentry.path(), &rel_path).ok_or(SysError::ENOENT)?;
@@ -2940,7 +2570,7 @@ fn creation_attrs(
 }
 
 pub fn sys_fadvise(fd: usize, _offset: usize, _len: usize, advice: i32) -> SysResult {
-    let task = current_task().unwrap();
+    let task = current_task().unwrap().clone();
     let file = task.with_fd_table(|t| t.get_file(fd))?;
     let inode = file.inode()?;
     match advice {

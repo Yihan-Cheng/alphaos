@@ -142,8 +142,11 @@ impl TrapContextHal for TrapContext {
     fn app_init_context(entry: usize, sp: usize, argc: usize, argv: usize, envp: usize) -> Self {
         // set CPU privilege to User after trapping back
         unsafe {
-            register::prmd::set_pplv(register::CpuMode::Ring3);
             Instruction::disable_interrupt();
+            register::prmd::set_pplv(register::CpuMode::Ring3);
+            // A nested kernel exception may have left PIE clear. ERTN must
+            // enable IRQs for a fresh user context, including CPU-bound tasks.
+            register::prmd::set_pie(true);
         }
         let mut cs = Self {
             r: [0usize; 32],
@@ -263,13 +266,6 @@ impl FloatContextHal for FloatContext {
         if self.need_restore == 0 {
             return;
         }
-        #[cfg(not(feature = "smp"))]
-        let cpuid = 0;
-        #[cfg(feature = "smp")]
-        let cpuid = register::cpuid::read().core_id();
-        if !unsafe { FP_REG_DIRTY[cpuid] } {
-            return;
-        }
         self.need_restore = 0;
         //warn!("FP restore");
         let last_fpe = register::euen::read().fpe();
@@ -320,11 +316,6 @@ impl FloatContextHal for FloatContext {
     }
 
     fn yield_task(&mut self) {
-        #[cfg(not(feature = "smp"))]
-        let cpuid = 0;
-        #[cfg(feature = "smp")]
-        let cpuid = register::cpuid::read().core_id();
-        unsafe { FP_REG_DIRTY[cpuid] = false; }
         if self.need_save != 0 {
             self.save();
             self.need_restore = 1;

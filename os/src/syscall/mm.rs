@@ -263,8 +263,9 @@ pub fn sys_munmap(addr: VirtAddr, mut length: usize) -> SysResult {
         let end_vpn = (addr + length).ceil();
         let mut cur_vpn = addr.floor();
         while cur_vpn < end_vpn {
-            if let Ok(next) = m.unmap_next(cur_vpn, end_vpn) {
-                cur_vpn = next;
+            let cur_len = (end_vpn.0 - cur_vpn.0) << Constant::PAGE_SIZE_BITS;
+            if let Ok(vma) = m.unmap(cur_vpn.start_addr(), cur_len) {
+                cur_vpn = vma.range_vpn().end;
             } else {
                 break;
             }
@@ -302,17 +303,11 @@ pub fn sys_mremap(
     flags: i32,
     new_address: usize,
 ) -> SysResult {
-    if old_addr.page_offset() != 0 || old_size == 0 || new_size == 0 {
+    if old_addr.page_offset() != 0 {
         return Err(SysError::EINVAL);
     }
-    let round = |n: usize| n.checked_add(PAGE_SIZE - 1)
-        .map(|size| size & !(PAGE_SIZE - 1)).ok_or(SysError::ENOMEM);
-    old_size = round(old_size)?;
-    new_size = round(new_size)?;
-    let limit = Constant::USER_ADDR_SPACE.end;
-    if old_addr.0 >= limit || old_size > limit - old_addr.0 || new_size > limit {
-        return Err(SysError::ENOMEM);
-    }
+    old_size = (old_size - 1 + Constant::PAGE_SIZE) & !(Constant::PAGE_SIZE - 1);
+    new_size = (new_size - 1 + Constant::PAGE_SIZE) & !(Constant::PAGE_SIZE - 1);
     let flags = MremapFlags::from_bits(flags).ok_or(SysError::EINVAL)?;
     if (flags.contains(MremapFlags::FIXED) | flags.contains(MremapFlags::DONTUNMAP))
         && !flags.contains(MremapFlags::MAYMOVE)
@@ -331,15 +326,6 @@ pub fn sys_mremap(
         return Err(SysError::EINVAL);
     }
 
-    let backing_offset = old_area.offset.checked_add(old_addr.0 - old_area.range_va.start.0)
-        .ok_or(SysError::EINVAL)?;
-    if let UserVmFile::Shm(ref shm) = old_area.file {
-        // This backing has a fixed size. Do not promise inaccessible pages.
-        if new_size > round(shm.shmid_ds.lock().segsz)?.saturating_sub(backing_offset) {
-            return Err(SysError::ENOMEM);
-        }
-    }
-
     if flags.contains(MremapFlags::DONTUNMAP)
         && !old_area
             .get_mmap_flags()
@@ -348,35 +334,28 @@ pub fn sys_mremap(
         return Err(SysError::EINVAL);
     }
 
-    if flags.contains(MremapFlags::DONTUNMAP) && old_size != new_size {
-        return Err(SysError::EINVAL);
-    }
     if flags.is_empty() || flags == MremapFlags::MAYMOVE {
         if old_size >= new_size {
-            if old_size > new_size {
-                vm.unmap(old_addr + new_size, old_size - new_size)?;
-            }
-            return Ok(old_addr.0 as isize);
+            let mut old_area = vm.unmap(old_addr, old_size)?;
+            old_area.shrink(old_size - new_size);
+            vm.push_area(old_area, None);
+            return Ok(old_size as isize);
         }
-        // Growing an unobstructed tail keeps all resident PTEs and COW
-        // permissions intact. The syscall returns the address even in place.
-        if new_size <= limit - old_addr.0
-            && old_addr + old_size == old_area.range_va.end
-            && vm.grow_mapping(old_area.range_va.start, old_addr + new_size)
+        if vm
+            .check_free(old_addr + old_size, new_size - old_size)
+            .is_ok()
         {
-            return Ok(old_addr.0 as isize);
+            let mut old_area = vm.unmap(old_addr, old_size)?;
+            old_area.extend(new_size - old_size);
+            vm.push_area(old_area, None);
+            return Ok(old_size as isize);
         }
         if flags.is_empty() {
             return Err(SysError::ENOMEM);
         }
     }
 
-    let mut mapping_flags = old_area.get_mmap_flags();
     let mut new_addr = if flags.contains(MremapFlags::FIXED) {
-        if new_address % PAGE_SIZE != 0 || new_address > limit - new_size {
-            return Err(SysError::EINVAL);
-        }
-        mapping_flags.insert(MmapFlags::MAP_FIXED);
         let new_address = VirtAddr::from(new_address);
         vm.check_free(new_address, new_size)
             .map_err(|_| SysError::ENOMEM)?;
@@ -390,16 +369,16 @@ pub fn sys_mremap(
             new_addr,
             new_size,
             old_area.map_perm,
-            mapping_flags,
+            old_area.get_mmap_flags(),
             file,
-            backing_offset,
+            0,
         )?
     } else if let UserVmFile::Shm(shm) = old_area.file.clone() {
         vm.alloc_anon_area(
             new_addr,
             new_size,
             old_area.map_perm,
-            mapping_flags,
+            old_area.get_mmap_flags(),
             Some(shm),
         )?
     } else {
@@ -408,19 +387,13 @@ pub fn sys_mremap(
             new_addr,
             new_size,
             old_area.map_perm,
-            mapping_flags,
+            old_area.get_mmap_flags(),
             None,
         )?
     };
 
     let mut new_area = vm.unmap(new_addr, new_size)?;
-    if old_area.file.is_shm() {
-        new_area.offset = backing_offset;
-    }
     let mut old_area = vm.unmap(old_addr, old_size)?;
-    if new_size < old_size {
-        old_area.shrink(old_size - new_size);
-    }
     old_area.move_frames_to(&mut new_area);
     vm.push_area(new_area, None);
     if flags.contains(MremapFlags::DONTUNMAP) {

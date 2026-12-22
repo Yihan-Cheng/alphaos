@@ -445,33 +445,29 @@ impl File for Socket {
         self.sk.send(buf, None).await.map(|e|e)
     }
 
-    fn poll_now(&self, waker: &core::task::Waker, events: PollEvents) -> Option<PollEvents> {
-        let state = match &self.sk {
-            Sock::TCP(tcp) => tcp.poll_local_stream(waker)?,
-            Sock::UDP(udp) => {
-                if events.contains(PollEvents::IN) && !events.contains(PollEvents::OUT)
-                    && udp.loopback_datagram_len().is_some()
-                {
-                    return Some(PollEvents::IN);
-                }
-                // A wildcard listener may also have packets on the NIC.
-                poll_interfaces();
-                udp.poll_now(waker)
-            }
-            _ => return None,
-        };
-        Some(socket_events(events, state))
-    }
-
     async fn base_poll(&self, events:PollEvents) -> PollEvents {
         if let Sock::SocketPair(socket_pair) = &self.sk {
             return socket_pair.poll(events).await;
         }else {
+            let mut res = PollEvents::empty();
             if !matches!(&self.sk, Sock::TCP(tcp) if tcp.is_loopback()) {
                 poll_interfaces();
             }
-            socket_events(events, self.sk.poll().await)
+            let netstate = self.sk.poll().await;
+            if events.contains(PollEvents::IN) && netstate.readable {
+                res |= PollEvents::IN;
+            }
+            if events.contains(PollEvents::OUT) && netstate.writable {
+                res |= PollEvents::OUT;
+            }
+            if netstate.hangup {
+                log::debug!("[Socket::bask_poll] PollEvents is hangup");
+                res |= PollEvents::HUP;
+            }
+            // log::info!("[Socket::base_poll] ret events:{res:?} {netstate:?}");
+            res
         }
+       
     }
 
     fn dentry(&self) -> Option<Arc<dyn Dentry>> {
@@ -579,18 +575,4 @@ impl Socket {
             packet_version: AtomicU32::new(0),
         })
     }
-}
-
-fn socket_events(events: PollEvents, state: PollState) -> PollEvents {
-    let mut ready = PollEvents::empty();
-    if state.readable {
-        ready |= events & PollEvents::IN;
-    }
-    if state.writable {
-        ready |= events & PollEvents::OUT;
-    }
-    if state.hangup {
-        ready |= PollEvents::HUP;
-    }
-    ready
 }

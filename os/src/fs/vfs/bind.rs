@@ -57,7 +57,6 @@ pub fn attach(source: Arc<dyn Dentry>, cover: Arc<dyn Dentry>) -> SysResult {
     let root = Alias::new(backing, &cover.name(), cover.parent());
     let mut mounts = BINDINGS.lock();
     mounts.insert(key(cover.as_ref()), Binding { cover, root, _source_fs: source_fs });
-    super::dentry::invalidate_parent();
     HAS_BINDINGS.store(true, Ordering::Release);
     Ok(0)
 }
@@ -100,9 +99,8 @@ impl Alias {
 
     fn child_view(&self, source: Arc<dyn Dentry>) -> Option<Arc<dyn Dentry>> {
         let parent: Arc<dyn Dentry> = self.this.upgrade()?;
-        let mut slot = self.inner.children.lock();
-        let children = slot.get_or_insert_with(Default::default);
-        let name = source.name_key();
+        let mut children = self.inner.children.lock();
+        let name = source.shared_name();
         if let Some(cached) = children.get(&name) {
             if cached.bind_backing().is_some_and(|backing| Arc::ptr_eq(&backing, &source)) {
                 return Some(cached.clone());
@@ -136,7 +134,7 @@ impl Dentry for Alias {
         match self.backing.get_child(name) {
             Some(source) => self.child_view(source),
             None => {
-                if let Some(map) = self.inner.children.lock().as_mut() { map.remove(name); }
+                self.inner.children.lock().remove(name);
                 None
             }
         }
@@ -148,19 +146,18 @@ impl Dentry for Alias {
             .collect()
     }
 
-    fn add_child(&self, child: Arc<dyn Dentry>) {
+    fn add_child_named(&self, name: Arc<str>, child: Arc<dyn Dentry>) {
         if let Some(backing) = child.bind_backing() {
             self.backing.add_child(backing);
         } else {
             self.backing.add_child(child.clone());
         }
-        let key = child.name_key();
-        self.inner.children.lock().get_or_insert_with(Default::default).insert(key, child);
+        self.inner.children.lock().insert(name, child);
     }
 
     fn remove_child(&self, name: &str) {
         self.backing.remove_child(name);
-        if let Some(map) = self.inner.children.lock().as_mut() { map.remove(name); }
+        self.inner.children.lock().remove(name);
     }
 
     fn lookup_uncached_child(self: Arc<Self>, name: &str) -> Option<Arc<dyn Dentry>> {

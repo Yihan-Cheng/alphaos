@@ -1,13 +1,13 @@
 use core::{
     clone, future::{poll_fn, Future}, pin::Pin, task::{Context, Poll, Waker}, time::Duration
 };
-use alloc::sync::Arc;
+use alloc::{boxed::Box, sync::{Arc, Weak}};
 use log::info;
 
 use crate::{task::task::TaskControlBlock, utils::suspend_now};
 
 use super::{get_current_time_duration, timer::TIMER_MANAGER};
-use super::timer::Timer;
+use super::timer::{Timer, TimerEvent, TimerManager};
 
 /// A future wrapper for a timed task.
 pub struct TimedTaskFuture<F: Future + Send + 'static> {
@@ -15,8 +15,8 @@ pub struct TimedTaskFuture<F: Future + Send + 'static> {
     expire: Duration,
     /// the future which use the task
     future: F,
-    /// Dropping a completed or cancelled operation disarms its old wakeup.
-    waiter: Option<Arc<Waker>>,
+    /// whether the task is in the timer manager
+    in_manager: bool,
 }
 
 impl <F: Future + Send + 'static> TimedTaskFuture<F> {
@@ -25,7 +25,7 @@ impl <F: Future + Send + 'static> TimedTaskFuture<F> {
         Self {
             expire: get_current_time_duration() + deadline,
             future,
-            waiter: None,
+            in_manager: false,
         }
     }
 }
@@ -50,10 +50,9 @@ impl <F: Future + Send + 'static> Future for TimedTaskFuture<F> {
                     Poll::Ready(TimedTaskOutput::TimedOut)
                 }
                 else {
-                    if !this.waiter.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
-                        let waiter = Arc::new(cx.waker().clone());
-                        TIMER_MANAGER.add_timer(Timer::sleep(this.expire, Arc::downgrade(&waiter)));
-                        this.waiter = Some(waiter);
+                    if !this.in_manager {
+                        TIMER_MANAGER.add_timer(Timer::new_waker_timer(this.expire, cx.waker().clone()));
+                        this.in_manager = true;
                     }
                     Poll::Pending
                 }
@@ -86,10 +85,8 @@ pub async fn suspend_until(task: &Arc<TaskControlBlock>, expire: Duration) -> Du
     if expire <= get_current_time_duration() {
         return Duration::ZERO;
     }
-    let waiter = Arc::new(task.waker().clone().unwrap());
-    TIMER_MANAGER.add_timer(Timer::sleep(expire, Arc::downgrade(&waiter)));
+    TIMER_MANAGER.add_timer(Timer::new_waker_timer(expire, task.waker().clone().unwrap()));
     suspend_now().await;
-    drop(waiter);
     let now = get_current_time_duration();
     if expire > now {
         expire - now
@@ -99,25 +96,29 @@ pub async fn suspend_until(task: &Arc<TaskControlBlock>, expire: Duration) -> Du
     }
 }
 
+/// Keep the registration alive only for the pending operation. An expired
+/// timeout must not wake the task in a later, unrelated system call.
+pub(crate) fn arm_timeout(expire: Duration, waker: &Waker) -> Arc<Waker> {
+    struct SleepWake(Weak<Waker>);
+
+    impl TimerEvent for SleepWake {
+        fn callback(self: Box<Self>) -> Option<Timer> {
+            if let Some(waker) = self.0.upgrade() {
+                waker.wake_by_ref();
+            }
+            None
+        }
+    }
+
+    let registration = Arc::new(waker.clone());
+    TIMER_MANAGER.add_timer(Timer::new(expire, Box::new(SleepWake(Arc::downgrade(&registration)))));
+    registration
+}
+
 /// Wait until a clock sleep expires or an unblocked, non-ignored signal arrives.
 pub async fn suspend_clock_sleep(task: &Arc<TaskControlBlock>, expire: Duration) -> Duration {
-    let now = get_current_time_duration();
-    if expire <= now {
+    if expire <= get_current_time_duration() {
         return Duration::ZERO;
-    }
-    // For very short residual waits, programming and cancelling a hardware
-    // timer can take longer than the wait. Keep IRQs enabled and stop on
-    // pending work, including signals that arrived before sleep was armed.
-    if expire - now <= Duration::from_micros(40) && task.is_rt() {
-        while !crate::executor::has_runnable_task()
-            && !task.signal_work.load(core::sync::atomic::Ordering::Acquire)
-            && !TIMER_MANAGER.due_by(expire)
-        {
-            if get_current_time_duration() >= expire {
-                return Duration::ZERO;
-            }
-            core::hint::spin_loop();
-        }
     }
     // Publish the wake mask and state together, under the signal queue lock.
     let wake_sigs = task.with_mut_sig_manager(|manager| {
@@ -136,16 +137,11 @@ pub async fn suspend_clock_sleep(task: &Arc<TaskControlBlock>, expire: Duration)
             return Poll::Ready(remaining);
         }
         if waiter.is_none() {
-            let waker = Arc::new(cx.waker().clone());
-            TIMER_MANAGER.add_timer(Timer::sleep(expire, Arc::downgrade(&waker)));
-            waiter = Some(waker);
+            waiter = Some(arm_timeout(expire, cx.waker()));
         }
         Poll::Pending
     }).await;
     drop(waiter);
-    task.with_mut_sig_manager(|manager| {
-        manager.wake_sigs = !manager.blocked_sigs;
-    });
     task.set_running();
     remaining
 }

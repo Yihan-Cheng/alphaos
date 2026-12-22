@@ -1,7 +1,6 @@
 mod cached_heap;
 mod frame_allocator;
-pub(crate) mod heap_allocator;
-pub(crate) use frame_allocator::reserve_fault_frames;
+mod heap_allocator;
 mod slab_allocator;
 
 #[allow(unused)]

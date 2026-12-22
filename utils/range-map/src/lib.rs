@@ -182,19 +182,6 @@ impl<U: Ord + Copy + Add<usize, Output = U>, V, A: Allocator + Clone> RangeMap<U
         None
     }
 
-    /// Remove a whole interval by start key in one search. A partial
-    /// match must remain in the tree for the caller to split.
-    pub fn remove_whole(&mut self, start: U, limit: U) -> Option<(U, V)> {
-        use alloc::collections::btree_map::Entry;
-        match self.0.entry(start) {
-            Entry::Occupied(entry) if entry.get().end <= limit => {
-                let node = entry.remove();
-                Some((node.end, node.value))
-            }
-            _ => None,
-        }
-    }
-
     /// Force remove by specify a range.
     ///
     /// # Panic

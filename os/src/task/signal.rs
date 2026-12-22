@@ -126,15 +126,10 @@ impl TaskControlBlock {
     /// before a task return form kernel to user
     /// and make correspond handle action
     /// if return true, need to restart the system call if it returns SIGINTR
-    #[inline(always)]
-    pub fn check_and_handle(self: &Arc<Self>, is_intr: bool, old_a0: usize) {
-        if self.signal_work.load(Ordering::Acquire) {
-            self.handle_pending_signals(is_intr, old_a0);
+    pub fn check_and_handle(self: &Arc<Self>, mut is_intr: bool, old_a0: usize) {
+        if !self.signal_work.load(Ordering::Acquire) {
+            return;
         }
-    }
-
-    #[inline(never)]
-    fn handle_pending_signals(self: &Arc<Self>, mut is_intr: bool, old_a0: usize) {
         loop {
             let mut sig_manager = self.sig_manager.lock();
             if let Some(sig) = sig_manager.dequeue_one() {
@@ -268,7 +263,6 @@ impl TaskControlBlock {
                 }
                 if let Some(saved) = sig_manager.saved_sigmask.take() {
                     sig_manager.blocked_sigs = saved;
-                    sig_manager.wake_sigs = !saved;
                 }
                 break;
             }

@@ -66,7 +66,6 @@ impl ReadyQueues {
 struct RunQueue {
     ready: SpinNoIrqLock<ReadyQueues>,
     highest_rt: AtomicI32,
-    ready_hint: AtomicBool,
     deferred_tick: AtomicBool,
 }
 
@@ -80,7 +79,6 @@ impl RunQueue {
                 realtime: VecDeque::new(),
             }),
             highest_rt: AtomicI32::new(0),
-            ready_hint: AtomicBool::new(false),
             deferred_tick: AtomicBool::new(false),
         }
     }
@@ -94,29 +92,18 @@ impl RunQueue {
         let priority = task.map_or(0, |task| task.rt_priority());
         let front = task.is_some_and(|task| task.take_fifo_preemption());
         ready.insert(ReadyTask { runnable, tid: task.map(|task| task.tid()), priority }, front, waking);
-        self.ready_hint.store(true, Ordering::Release);
         if priority > 0 {
             self.update_highest(&ready);
         }
     }
 
     fn fetch(&self) -> Option<Runnable> {
-        // Avoid masking IRQs on every pass around an idle CPU. Both normal
-        // and realtime producers publish while holding the queue lock.
-        if !self.ready_hint.load(Ordering::Acquire) {
-            return None;
-        }
         let mut ready = self.ready.lock();
-        let next = if let Some(task) = ready.realtime.pop_front() {
+        if let Some(task) = ready.realtime.pop_front() {
             self.update_highest(&ready);
-            Some(task)
-        } else {
-            ready.fetch_normal()
-        };
-        if ready.realtime.is_empty() && ready.wakeup.is_none() && ready.normal.is_empty() {
-            self.ready_hint.store(false, Ordering::Release);
+            return Some(task.runnable);
         }
-        next.map(|task| task.runnable)
+        ready.fetch_normal().map(|task| task.runnable)
     }
 }
 
@@ -140,7 +127,8 @@ pub fn defer_kernel_tick() {
 }
 
 pub fn has_runnable_task() -> bool {
-    local_queue().ready_hint.load(Ordering::Acquire)
+    let ready = local_queue().ready.lock();
+    !ready.realtime.is_empty() || ready.wakeup.is_some() || !ready.normal.is_empty()
 }
 
 #[inline]
@@ -154,9 +142,14 @@ pub fn higher_priority_ready(task: &TaskControlBlock) -> bool {
     highest > 0 && highest > task.rt_priority()
 }
 
+static HAS_RT_TASKS: AtomicBool = AtomicBool::new(false);
+
 // A target may already be queued when another thread changes its policy.
 // Read its latest priority under the same lock used by enqueue.
 pub fn reprioritize(task: &TaskControlBlock) {
+    if task.rt_priority() > 0 {
+        HAS_RT_TASKS.store(true, Ordering::Release);
+    }
     for queue in &RUN_QUEUES {
         let mut ready = queue.ready.lock();
         if let Some(mut entry) = ready.remove_thread(task.tid()) {
@@ -172,21 +165,16 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    let tid = future.task.tid();
-    let task_for_sched = Arc::downgrade(&future.task);
-    // Share the policy word, never a strong task reference. After the
-    // first realtime workload normal wakeups still skip Weak::upgrade.
-    #[cfg(not(feature = "smp"))]
-    let scheduling = future.task.scheduling.clone();
+    let task = future.task.as_ref().unwrap();
+    let tid = task.tid();
+    let task_for_sched = Arc::downgrade(task);
     #[cfg(feature = "smp")]
     let last_cpu = AtomicUsize::new(usize::MAX);
     let schedule = move |runnable: Runnable, info: ScheduleInfo| {
         #[cfg(not(feature = "smp"))]
-        if scheduling.load(Ordering::Acquire) as i32 == 0 {
-            let queue = local_queue();
-            let mut ready = queue.ready.lock();
+        if !HAS_RT_TASKS.load(Ordering::Relaxed) {
+            let mut ready = local_queue().ready.lock();
             ready.insert(ReadyTask { runnable, tid: Some(tid), priority: 0 }, false, !info.woken_while_running);
-            queue.ready_hint.store(true, Ordering::Release);
             return;
         }
         let task = task_for_sched.upgrade();

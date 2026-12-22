@@ -107,9 +107,6 @@ impl InstructionHal for Instruction {
     
     #[inline]
     fn set_float_status_clean() {
-        #[cfg(not(feature = "smp"))]
-        let cpuid = 0;
-        #[cfg(feature = "smp")]
         let cpuid = register::cpuid::read().core_id();
         #[allow(static_mut_refs)]
         unsafe {

@@ -75,13 +75,6 @@ features = [
 [profile.release]
 debug = true
 
-# Optimize calls across compilation units only in the two hot release crates.
-[profile.release.package.alphaos-kernel]
-codegen-units = 1
-
-[profile.release.package.hal]
-codegen-units = 1
-
 [package]
 name = "alphaos"
 version = "0.1.0"
