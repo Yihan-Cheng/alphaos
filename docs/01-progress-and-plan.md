@@ -15,7 +15,7 @@
 | 编号 | 建议牵头 | 目标与范围 | 下一检查点 | 状态 |
 |---|---|---|---|---|
 | P00 | 双方 | 对照 Express-lane 与本地 Wave19，检查重叠实现 | 确认共同测试基线和已有结果 | 待核对 |
-| P01 | 杨启明 | lmbench 文件读取、创建删除，libcbench stdio | 分开测热读、打开关闭和删除回收 | 待认领 |
+| P01 | 杨启明（Codex） | lmbench 文件读取，限 `os/src/fs/page/page.rs` 的 `Page::read_at` 整页复制，保留短读和非对齐路径 | 双架构三轮交替测 io_only 和 open2close，核对共享映射、截断及 basic | 验证中 · `b-express-lane@f6483a2`，共享基线 `perf-joint@b1eadec` |
 | P02 | Yihan-Cheng | libcbench malloc、pthread，lmbench 进程与切换 | 区分 libc 计算、缺页、分配、futex 及线程生命周期开销 | 待认领 |
 | P03 | 杨启明 | cyclictest LA64 musl 零分 | 核对镜像、libc 包装、内核入口与有效输出 | 待认领 |
 | P04 | Yihan-Cheng | cyclictest 定时器、实时调度及唤醒 | 对照 P1/P8 有无压力时的最大延迟与样本完整性 | 待认领 |
