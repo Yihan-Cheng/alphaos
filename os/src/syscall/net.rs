@@ -328,6 +328,117 @@ pub async fn sys_accept(fd: usize, addr: usize, addr_len: usize) -> SysResult {
     Ok(new_fd as isize)
 }
 
+/// Synchronous zero-future fast-path for non-blocking / immediately-ready loopback `send`/`sendto`.
+pub fn try_sync_sendto(
+    fd: usize,
+    buf: usize,
+    len: usize,
+    _flags: usize,
+    addr: usize,
+    _addr_len: usize,
+) -> Option<SysResult> {
+    if (fd as isize) < 0 {
+        return Some(Err(SysError::EBADF));
+    }
+    if (buf as isize) < 0 || (buf == 0 && len != 0) || addr != 0 {
+        return None;
+    }
+    let task = current_task().unwrap();
+    let socket_file = match task.with_fd_table(|table| table.get_file(fd)) {
+        Ok(file) => match file.downcast_arc::<socket::Socket>() {
+            Ok(s) => s,
+            Err(_) => return Some(Err(SysError::ENOTSOCK)),
+        },
+        Err(e) => return Some(Err(e)),
+    };
+    if socket_file.sk_type != SocketType::STREAM {
+        return None;
+    }
+    let Sock::TCP(tcp) = &socket_file.sk else {
+        return None;
+    };
+    if !tcp.is_loopback() {
+        return None;
+    }
+    let Some(buf_slice) = UserSliceRaw::new(buf as *mut u8, len)
+        .ensure_read(&mut task.get_vm_space().lock())
+    else {
+        return Some(Err(SysError::EFAULT));
+    };
+    let res = tcp.try_loopback_send(buf_slice.to_ref())?;
+    if !matches!(res, Err(SysError::EAGAIN)) || tcp.nonblock() {
+        Some(res.map(|bytes| bytes as isize))
+    } else {
+        None
+    }
+}
+
+/// Synchronous zero-future fast-path for immediately-ready loopback TCP & UDP `recv`/`recvfrom`.
+pub fn try_sync_recvfrom(
+    sockfd: usize,
+    buf: usize,
+    len: usize,
+    _flags: usize,
+    addr: usize,
+    addrlen: usize,
+) -> Option<SysResult> {
+    if (sockfd as isize) < 0 {
+        return Some(Err(SysError::EBADF));
+    }
+    let cap = len.min(256 * 1024);
+    if cap == 0 || buf == 0 {
+        return None;
+    }
+    let task = current_task().unwrap();
+    let socket_file = match task.with_fd_table(|table| table.get_file(sockfd)) {
+        Ok(file) => match file.downcast_arc::<socket::Socket>() {
+            Ok(s) => s,
+            Err(_) => return Some(Err(SysError::ENOTSOCK)),
+        },
+        Err(e) => return Some(Err(e)),
+    };
+    match &socket_file.sk {
+        Sock::TCP(tcp) if tcp.is_loopback() => {
+            let (avail, remote_endpoint) = match tcp.poll_loopback_readable()? {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+            if addr != 0 {
+                if let Err(e) = sockaddr_writer(&task, addr, addrlen, SockAddr::from_endpoint(remote_endpoint)) {
+                    return Some(Err(e));
+                }
+            }
+            if avail == 0 {
+                return Some(Ok(0));
+            }
+            let to_read = avail.min(cap);
+            let Some(out) = UserSliceRaw::new(buf as *mut u8, to_read)
+                .ensure_write(&mut task.get_vm_space().lock())
+            else {
+                return Some(Err(SysError::EFAULT));
+            };
+            match tcp.try_loopback_recv(out.to_mut())? {
+                Ok((bytes, _)) => Some(Ok(bytes as isize)),
+                Err(SysError::EAGAIN) if !tcp.nonblock() => None,
+                Err(e) => Some(Err(e)),
+            }
+        }
+        Sock::UDP(udp) => {
+            let size = udp.loopback_datagram_len().filter(|&n| n > 0)?;
+            let out = UserSliceRaw::new(buf as *mut u8, cap.min(size))
+                .ensure_write(&mut task.get_vm_space().lock())?;
+            let (bytes, remote_endpoint) = udp.try_loopback_recv(out.to_mut(), cap)?;
+            if addr != 0 {
+                if let Err(e) = sockaddr_writer(&task, addr, addrlen, SockAddr::from_endpoint(remote_endpoint)) {
+                    return Some(Err(e));
+                }
+            }
+            Some(Ok(bytes as isize))
+        }
+        _ => None,
+    }
+}
+
 /// The system calls send(), sendto(), and sendmsg() are used to
 /// transmit a message to another socket.
 pub async fn sys_sendto(

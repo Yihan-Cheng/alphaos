@@ -268,6 +268,7 @@ impl TaskControlBlock {
                 }
                 if let Some(saved) = sig_manager.saved_sigmask.take() {
                     sig_manager.blocked_sigs = saved;
+                    sig_manager.wake_sigs = !saved;
                 }
                 break;
             }

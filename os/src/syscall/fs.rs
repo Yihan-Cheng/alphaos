@@ -130,17 +130,17 @@ impl StreamIo {
                 let buf = user.to_ref();
                 if let Some(io) = file.poll_io() {
                     let mut skip_first = !cfg!(feature = "smp") && *already_polled;
-                    poll_fn(|cx| {
+                    read_with_signals(poll_fn(|cx| {
                         if skip_first {
                             skip_first = false;
                             return Poll::Pending;
                         }
                         io.poll_write(cx, buf)
-                    }).await
+                    })).await
                 } else if let Some(udp) = udp_file(file.as_ref()) {
-                    udp.send(buf).await
+                    read_with_signals(udp.send(buf)).await
                 } else {
-                    file.write(buf).await
+                    read_with_signals(file.write(buf)).await
                 }
             }
         };
@@ -1414,6 +1414,290 @@ pub struct IoVec {
 }
 
 pub const IOV_MAX: usize = 1024;
+const FAST_IOV_STACK: usize = 16;
+
+/// Synchronous fast-path for `pread64` on cached regular files (Ext4File / TmpFile).
+pub fn try_sync_pread(fd: usize, buf: usize, count: usize, offset: usize) -> Option<SysResult> {
+    let task = current_task().unwrap();
+    let file = match task.with_fd_table(|t| t.get_readable_file(fd)) {
+        Ok(f) => f,
+        Err(e) => return Some(Err(e)),
+    };
+    if (offset as isize) < 0 {
+        return Some(Err(SysError::EINVAL));
+    }
+    match file.inode() {
+        Ok(inode) if inode.inode_type().contains(InodeMode::DIR) => return Some(Err(SysError::EISDIR)),
+        Err(e) => return Some(Err(e)),
+        _ => {}
+    }
+    let Some(user_buf) = UserSliceRaw::new(buf as *mut u8, count)
+        .ensure_write(&mut task.get_vm_space().lock())
+    else {
+        return Some(Err(SysError::EFAULT));
+    };
+    file.sync_read_at(offset, user_buf.to_mut())
+        .map(|res| res.map(|n| n as isize))
+}
+
+/// Synchronous fast-path for `pwrite64` on cached regular files (Ext4File / TmpFile).
+pub fn try_sync_pwrite(fd: usize, buf: usize, count: usize, offset: usize) -> Option<SysResult> {
+    let task = current_task().unwrap();
+    let file = match task.with_fd_table(|t| t.get_writable_file(fd)) {
+        Ok(f) => f,
+        Err(e) => return Some(Err(e)),
+    };
+    let Some(user_buf) = UserSliceRaw::new(buf as *mut u8, count)
+        .ensure_read(&mut task.get_vm_space().lock())
+    else {
+        return Some(Err(SysError::EINVAL));
+    };
+    file.sync_write_at(offset, user_buf.to_ref())
+        .map(|res| res.map(|n| n as isize))
+}
+
+/// Synchronous fast-path for `readv` (crucial for musl `fread`, which issues 2-iov `readv`).
+pub fn try_sync_readv(fd: usize, iov: usize, iovcnt: usize) -> Option<SysResult> {
+    if (iovcnt as isize) < 0 || iovcnt > IOV_MAX {
+        return Some(Err(SysError::EINVAL));
+    }
+    if iovcnt > FAST_IOV_STACK {
+        return None;
+    }
+    let task = current_task().unwrap();
+    let file = match task.with_fd_table(|t| t.get_readable_file(fd)) {
+        Ok(f) => f,
+        Err(e) => return Some(Err(e)),
+    };
+    if iovcnt == 0 {
+        return Some(Ok(0));
+    }
+    if !file.uses_default_poll() {
+        return None;
+    }
+    let io = file.poll_io()?;
+    let waker = task.waker_ref();
+    let waker = waker.as_ref()?;
+    let mut cx = core::task::Context::from_waker(waker);
+
+    let mut local_iov = [IoVec { base: 0, len: 0 }; FAST_IOV_STACK];
+    let mut slices = core::array::from_fn::<_, FAST_IOV_STACK, _>(|_| None);
+    {
+        let mut vm = task.get_vm_space().lock();
+        let Some(iovs) = UserSliceRaw::new(iov as *const IoVec, iovcnt).ensure_read(&mut vm) else {
+            return Some(Err(SysError::EFAULT));
+        };
+        local_iov[..iovcnt].copy_from_slice(iovs.to_ref());
+        for i in 0..iovcnt {
+            let entry = local_iov[i];
+            if (entry.len as isize) < 0 {
+                return Some(Err(SysError::EINVAL));
+            }
+            if entry.len == 0 {
+                continue;
+            }
+            let Some(buf) = UserSliceRaw::new(entry.base as *mut u8, entry.len).ensure_write(&mut vm) else {
+                return Some(Err(SysError::EFAULT));
+            };
+            slices[i] = Some(buf);
+        }
+    }
+    let mut total_len = 0usize;
+    for i in 0..iovcnt {
+        let Some(buf) = slices[i].take() else { continue };
+        match io.poll_read(&mut cx, buf.to_mut()) {
+            Poll::Ready(Ok(n)) => {
+                total_len += n;
+                if n < local_iov[i].len {
+                    break;
+                }
+            }
+            Poll::Ready(Err(e)) => {
+                if total_len == 0 {
+                    return Some(Err(e));
+                }
+                break;
+            }
+            Poll::Pending => break,
+        }
+    }
+    Some(Ok(total_len as isize))
+}
+
+/// Synchronous fast-path for `writev` (crucial for musl `fwrite`, which issues 2-iov `writev`).
+pub fn try_sync_writev(fd: usize, iov: usize, iovcnt: usize) -> Option<SysResult> {
+    if (iovcnt as isize) < 0 || iovcnt > IOV_MAX {
+        return Some(Err(SysError::EINVAL));
+    }
+    if iovcnt > FAST_IOV_STACK {
+        return None;
+    }
+    let task = current_task().unwrap();
+    let file = match task.with_fd_table(|t| t.get_writable_file(fd)) {
+        Ok(f) => f,
+        Err(e) => return Some(Err(e)),
+    };
+    if iovcnt == 0 {
+        return Some(Ok(0));
+    }
+    if !file.uses_default_poll() {
+        return None;
+    }
+    let io = file.poll_io()?;
+    let waker = task.waker_ref();
+    let waker = waker.as_ref()?;
+    let mut cx = core::task::Context::from_waker(waker);
+
+    let mut local_iov = [IoVec { base: 0, len: 0 }; FAST_IOV_STACK];
+    {
+        let mut vm = task.get_vm_space().lock();
+        let Some(iovs) = UserSliceRaw::new(iov as *const IoVec, iovcnt).ensure_read(&mut vm) else {
+            return Some(Err(SysError::EFAULT));
+        };
+        local_iov[..iovcnt].copy_from_slice(iovs.to_ref());
+    }
+    if local_iov[..iovcnt].iter().any(|e| (e.len as isize) < 0) {
+        return Some(Err(SysError::EINVAL));
+    }
+    let mut written = 0usize;
+    let limit = i32::MAX as usize & !(PAGE_SIZE - 1);
+    for entry in &local_iov[..iovcnt] {
+        let len = entry.len.min(limit - written);
+        if len == 0 {
+            continue;
+        }
+        let data = UserSliceRaw::new(entry.base as *const u8, len)
+            .ensure_read(&mut task.get_vm_space().lock());
+        let res = match data {
+            Some(d) => match io.poll_write(&mut cx, d.to_ref()) {
+                Poll::Ready(r) => r,
+                Poll::Pending => Err(SysError::EAGAIN),
+            },
+            None => Err(SysError::EFAULT),
+        };
+        match res {
+            Ok(count) => {
+                written += count;
+                if count < len || written == limit {
+                    break;
+                }
+            }
+            Err(e) if written == 0 => return Some(Err(e)),
+            Err(_) => break,
+        }
+    }
+    Some(Ok(written as isize))
+}
+
+/// Synchronous fast-path for `preadv` (`flags == 0`) on cached regular files.
+pub fn try_sync_preadv(fd: usize, iov: usize, iovcnt: usize, offset: usize) -> Option<SysResult> {
+    if iovcnt > IOV_MAX || (offset as isize) < 0 {
+        return Some(Err(SysError::EINVAL));
+    }
+    if iovcnt > FAST_IOV_STACK {
+        return None;
+    }
+    let task = current_task().unwrap();
+    let file = match task.with_fd_table(|t| t.get_readable_file(fd)) {
+        Ok(f) => f,
+        Err(e) => return Some(Err(e)),
+    };
+    match file.inode() {
+        Ok(inode) => {
+            if let Err(e) = inode.inode_type().is_dir_err() {
+                return Some(Err(e));
+            }
+        }
+        Err(e) => return Some(Err(e)),
+    }
+    let mut local_iov = [IoVec { base: 0, len: 0 }; FAST_IOV_STACK];
+    {
+        let mut vm = task.get_vm_space().lock();
+        let Some(iovs) = UserSliceRaw::new(iov as *const IoVec, iovcnt).ensure_read(&mut vm) else {
+            return Some(Err(SysError::EFAULT));
+        };
+        local_iov[..iovcnt].copy_from_slice(iovs.to_ref());
+    }
+    let mut total_len = 0usize;
+    let mut current_offset = offset;
+    for entry in &local_iov[..iovcnt] {
+        if entry.len == 0 {
+            continue;
+        }
+        if (entry.len as isize) < 0 {
+            return Some(Err(SysError::EINVAL));
+        }
+        let Some(iov_buf) = UserSliceRaw::new(entry.base as *mut u8, entry.len)
+            .ensure_write(&mut task.get_vm_space().lock())
+        else {
+            return Some(Err(SysError::EFAULT));
+        };
+        let ret = match file.sync_read_at(current_offset, iov_buf.to_mut()) {
+            Some(Ok(n)) => n,
+            Some(Err(e)) => return Some(Err(e)),
+            None if total_len == 0 => return None,
+            None => break,
+        };
+        if ret == 0 {
+            break;
+        }
+        total_len += ret;
+        current_offset += ret;
+    }
+    Some(Ok(total_len as isize))
+}
+
+/// Synchronous fast-path for `pwritev` (`flags == 0`) on cached regular files.
+pub fn try_sync_pwritev(fd: usize, iov: usize, iovcnt: usize, offset: usize) -> Option<SysResult> {
+    if iovcnt > IOV_MAX || (offset as isize) < 0 {
+        return Some(Err(SysError::EINVAL));
+    }
+    if iovcnt > FAST_IOV_STACK {
+        return None;
+    }
+    let task = current_task().unwrap();
+    let file = match task.with_fd_table(|t| t.get_writable_file(fd)) {
+        Ok(f) => f,
+        Err(e) => return Some(Err(e)),
+    };
+    match file.inode() {
+        Ok(inode) if inode.inode_type() == InodeMode::DIR => return Some(Err(SysError::EISDIR)),
+        Err(e) => return Some(Err(e)),
+        _ => {}
+    }
+    let mut local_iov = [IoVec { base: 0, len: 0 }; FAST_IOV_STACK];
+    {
+        let mut vm = task.get_vm_space().lock();
+        let Some(iovs) = UserSliceRaw::new(iov as *const IoVec, iovcnt).ensure_read(&mut vm) else {
+            return Some(Err(SysError::EFAULT));
+        };
+        local_iov[..iovcnt].copy_from_slice(iovs.to_ref());
+    }
+    let mut total_len = 0usize;
+    let mut current_offset = offset;
+    for entry in &local_iov[..iovcnt] {
+        if entry.len == 0 {
+            continue;
+        }
+        if (entry.len as isize) < 0 || total_len.checked_add(entry.len).is_none() {
+            return Some(Err(SysError::EINVAL));
+        }
+        let Some(iov_buf) = UserSliceRaw::new(entry.base as *const u8, entry.len)
+            .ensure_read(&mut task.get_vm_space().lock())
+        else {
+            return Some(Err(SysError::EFAULT));
+        };
+        let ret = match file.sync_write_at(current_offset, iov_buf.to_ref()) {
+            Some(Ok(n)) => n,
+            Some(Err(e)) => return Some(Err(e)),
+            None if total_len == 0 => return None,
+            None => break,
+        };
+        total_len += ret;
+        current_offset += ret;
+    }
+    Some(Ok(total_len as isize))
+}
 
 /// The readv() system call reads iovcnt buffers from the file
 /// associated with the file descriptor fd into the buffers described
