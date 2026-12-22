@@ -166,10 +166,12 @@ pub fn current_trap_cx(processor: &Processor) -> &mut TrapContext {
 
 /// Switch to the given task ,change page_table temporarily
 #[inline]
-pub fn switch_to_current_task(processor: &mut Processor, task: &mut Arc<TaskControlBlock>, _env: &mut EnvContext) {
+pub fn switch_to_current_task(processor: &mut Processor, task: Arc<TaskControlBlock>) {
     #[cfg(feature = "smp")]
     unsafe { Instruction::disable_interrupt(); }
-    processor.set_current(Arc::clone(task));
+    // Transfer the future's strong reference for exactly one poll.
+    processor.set_current(task);
+    let task = processor.current().unwrap();
     #[cfg(feature = "smp")]
     task.set_processor_id(processor.id());
     task.time_recorder().record_switch_in();
@@ -182,7 +184,7 @@ pub fn switch_to_current_task(processor: &mut Processor, task: &mut Arc<TaskCont
 
 /// Switch out current task,change page_table back to kernel_space
 #[inline]
-pub fn switch_out_current_task(processor: &mut Processor, _env: &mut EnvContext) {
+pub fn switch_out_current_task(processor: &mut Processor) -> Arc<TaskControlBlock> {
     #[cfg(feature = "smp")]
     unsafe { Instruction::disable_interrupt(); }
     // On single-core, every user page table maps the full kernel high-half.
@@ -196,9 +198,10 @@ pub fn switch_out_current_task(processor: &mut Processor, _env: &mut EnvContext)
     processor.add_current_timeline(current.time_recorder().processor_time().as_micros() as u64);
     // float_pointer saved, marked restore is needed
     current.get_trap_cx().fx_yield_task();
-    processor.current = None;
+    let task = processor.current.take().unwrap();
     #[cfg(feature = "smp")]
     unsafe { Instruction::enable_interrupt(); }
+    task
 }
 /// Switch to the kernel task,change sum bit temporarily
 pub fn switch_to_current_kernel(processor: &mut Processor, env: &mut EnvContext) {

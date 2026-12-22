@@ -78,7 +78,7 @@ pub async fn user_trap_handler() -> bool {
             use crate::syscall::{SyscallId::*, sys_pread, sys_pwrite, sys_read, sys_write};
             // Stream calls never complete in sync_syscall. Skip its argument
             // extraction and switch, retaining signal arming in sys_read.
-            if !matches!(id, SYSCALL_READ | SYSCALL_WRITE | SYSCALL_SENDTO | SYSCALL_RECVFROM) {
+            if !matches!(id, SYSCALL_READ | SYSCALL_WRITE | SYSCALL_SENDTO | SYSCALL_RECVFROM | SYSCALL_FUTEX | SYSCALL_CLONE) {
                 if let Some(result) = crate::syscall::sync_syscall(id, cx) {
                     current_task().unwrap().get_trap_cx()
                         .set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
@@ -94,6 +94,19 @@ pub async fn user_trap_handler() -> bool {
                         sys_read(fd, buf, len).await
                     } else {
                         sys_write(fd, buf, len).await
+                    };
+                    ret.unwrap_or_else(|err| -err.code())
+                }
+                SYSCALL_SENDTO | SYSCALL_RECVFROM | SYSCALL_FUTEX | SYSCALL_CLONE => {
+                    use crate::syscall::{futex::sys_futex, net::{sys_sendto, sys_recvfrom}, sys_clone};
+                    use crate::utils::async_utils::SendWrapper;
+                    let [a, b, c, d, e, f] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
+                    let ret = match id {
+                        SYSCALL_SENDTO => sys_sendto(a, b, c, d, e, f).await,
+                        SYSCALL_RECVFROM => sys_recvfrom(a, b, c, d, e, f).await,
+                        SYSCALL_FUTEX => sys_futex(a, b as _, c as _, SendWrapper(d as _), e, f as _).await,
+                        SYSCALL_CLONE => sys_clone(a as u64, b.into(), c.into(), d.into(), e.into()).await,
+                        _ => unreachable!(),
                     };
                     ret.unwrap_or_else(|err| -err.code())
                 }

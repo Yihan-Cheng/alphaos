@@ -1,4 +1,4 @@
-use core::{hash::{BuildHasher, Hasher}, ops::DerefMut, sync::atomic::{AtomicU32, AtomicUsize, Ordering}, task::Waker, time::Duration};
+use core::{hash::{BuildHasher, Hasher}, ops::DerefMut, sync::atomic::{AtomicU32, AtomicUsize, Ordering}, task::{Poll, Waker}, time::Duration};
 
 use alloc::{collections::vec_deque::VecDeque, sync::Arc, vec::Vec};
 use hal::{addr::{PhysAddr, VirtAddr}, println};
@@ -6,7 +6,7 @@ use hashbrown::HashMap;
 use log::{info, warn};
 use smoltcp::time;
 
-use crate::{mm::{translate_uva_checked, vm::{PageFaultAccessType, UserVmSpaceHal}, UserPtrRaw}, processor::context::SumGuard, signal::{SigSet, SIGKILL, SIGSTOP}, sync::mutex::SpinNoIrqLock, task::{self, current_task, manager::TASK_MANAGER, task::TaskControlBlock}, timer::{self, clock::{CLOCK_DEVIATION, CLOCK_MONOTONIC, CLOCK_REALTIME}, ffi::TimeSpec, get_current_time_duration, timed_task::suspend_timeout}, utils::{suspend_now, SendWrapper}};
+use crate::{mm::{translate_uva_checked, vm::{PageFaultAccessType, UserVmSpaceHal}, UserPtrRaw}, processor::context::SumGuard, signal::{SigSet, SIGKILL, SIGSTOP}, sync::mutex::SpinNoIrqLock, task::{self, current_task, manager::TASK_MANAGER, task::TaskControlBlock}, timer::{self, clock::{CLOCK_DEVIATION, CLOCK_MONOTONIC, CLOCK_REALTIME}, ffi::TimeSpec, get_current_time_duration, timed_task::arm_timeout}, utils::{suspend_now, SendWrapper}};
 
 use super::{SysError, SysResult};
 
@@ -26,11 +26,18 @@ const FUTEX_OP_CMP_LE: u32 = 3;
 const FUTEX_OP_CMP_GT: u32 = 4;
 const FUTEX_OP_CMP_GE: u32 = 5;
 
-fn add_awaiter(fm: &mut FutexManager, task: &Arc<TaskControlBlock>, key: FutexHashKey, mask: u32) {
+fn add_awaiter(fm: &mut FutexManager, task: &Arc<TaskControlBlock>, key: FutexHashKey, mask: u32) -> Result<usize, SysError> {
     task.with_mut_sig_manager(|s| {
-        s.wake_sigs = !s.blocked_sigs | crate::signal::SigSet::SIGKILL | crate::signal::SigSet::SIGSTOP;
+        // Check and arm under the same lock as recv_sigs. Otherwise a
+        // signal already queued before the state change cannot wake us.
+        let wake = !(s.blocked_sigs | s.ignored_sets()) | SigSet::SIGKILL | SigSet::SIGSTOP;
+        if s.check_pending_flag(wake) {
+            return Err(SysError::EINTR);
+        }
+        s.wake_sigs = wake;
         task.set_interruptable();
-    });
+        Ok(())
+    })?;
     fm.add_waiter(
         &key,
         FutexWaiter { 
@@ -38,7 +45,8 @@ fn add_awaiter(fm: &mut FutexManager, task: &Arc<TaskControlBlock>, key: FutexHa
             waker: task.waker().clone().unwrap(),
             mask
         } 
-    )
+    );
+    Ok(fm.requeue_epoch)
 }
 
 /// get futex
@@ -111,73 +119,58 @@ pub async fn sys_futex(
                 None
             };
 
-            if let Some(raw_timeout) = timeout_dur {
-                let dur;
-                {
-                    if uaddr.load(Ordering::Acquire) != val {
-                        return Err(SysError::EAGAIN);
-                    }
-                    let mut fm = futex_manager();
-                    if uaddr.load(Ordering::Acquire) != val {
-                        return Err(SysError::EAGAIN);
-                    }
-                    if futex_op == FutexOp::WaitBitset {
+            if uaddr.load(Ordering::Acquire) != val {
+                return Err(SysError::EAGAIN);
+            }
+            let (epoch, deadline) = {
+                let mut fm = futex_manager();
+                if uaddr.load(Ordering::Acquire) != val {
+                    return Err(SysError::EAGAIN);
+                }
+                let deadline = if let Some(timeout) = timeout_dur {
+                    let now = get_current_time_duration();
+                    let end = if futex_op == FutexOp::WaitBitset {
                         let clock = if is_realtime { CLOCK_REALTIME } else { CLOCK_MONOTONIC };
-                        let offset = unsafe { CLOCK_DEVIATION[clock] };
-                        let cur = get_current_time_duration().saturating_add(offset);
-                        if raw_timeout <= cur {
-                            return Err(SysError::ETIMEOUT);
-                        }
-                        dur = raw_timeout - cur;
+                        timeout.saturating_sub(unsafe { CLOCK_DEVIATION[clock] })
                     } else {
-                        if raw_timeout.is_zero() {
-                            return Err(SysError::ETIMEOUT);
-                        }
-                        dur = raw_timeout;
+                        now.saturating_add(timeout)
+                    };
+                    if end <= now {
+                        return Err(SysError::ETIMEOUT);
                     }
-                    add_awaiter(&mut fm, &task, key, mask);
+                    Some(end)
+                } else {
+                    None
+                };
+                (add_awaiter(&mut fm, &task, key, mask)?, deadline)
+            };
+
+            // Being scheduled (e.g. on SIGCONT) is not a futex wake. Keep
+            // the original queue position and deadline until dequeued.
+            let _timeout = deadline.map(|end| arm_timeout(end, task.waker().as_ref().unwrap()));
+            suspend_now().await;
+            let result = core::future::poll_fn(|_| {
+                if ACTIVE_FUTEX_WAITERS.load(Ordering::Acquire) == 0 {
+                    return Poll::Ready(Ok(0));
                 }
-                let rem = suspend_timeout(&task, dur).await;
                 let mut fm = futex_manager();
-                if rem.is_zero() {
-                    task.set_running();
-                    if fm.remove_waiter(&key, task.tid()).is_none() {
-                        return Ok(0);
-                    }
-                    log::debug!("[sys_futex] Woken by timeout");
-                    return Err(SysError::ETIMEOUT);
-                }
-            } else {
-                {
-                    if uaddr.load(Ordering::Acquire) != val {
-                        return Err(SysError::EAGAIN);
-                    }
-                    let mut fm = futex_manager();
-                    if uaddr.load(Ordering::Acquire) != val {
-                        return Err(SysError::EAGAIN);
-                    }
-                    add_awaiter(&mut fm, &task, key, mask);
-                }
-                suspend_now().await;
-            }
-            if task.signal_work.load(Ordering::Acquire) {
-                let mut fm = futex_manager();
-                let interrupted = task.with_sig_manager(|s| {
-                    let wake_up_sigs = !s.blocked_sigs;
-                    s.check_pending_flag(wake_up_sigs)
-                });
-                if interrupted {
-                    task.set_running();
-                    if fm.remove_waiter(&key, task.tid()).is_none() {
-                        return Ok(0);
-                    }
-                    log::debug!("[sys_futex] Woken by signal");
-                    return Err(SysError::EINTR);
-                }
-            }
-            log::debug!("[sys_futex] woken at {:#x}", uaddr_raw);
+                let Some(current) = fm.wait_key(key, task.tid(), epoch) else {
+                    return Poll::Ready(Ok(0));
+                };
+                let error = if deadline.is_some_and(|end| get_current_time_duration() >= end) {
+                    SysError::ETIMEOUT
+                } else if task.signal_work.load(Ordering::Acquire) && task.with_sig_manager(|s| {
+                    s.check_pending_flag(!(s.blocked_sigs | s.ignored_sets()))
+                }) {
+                    SysError::EINTR
+                } else {
+                    return Poll::Pending;
+                };
+                fm.remove_waiter(&current, task.tid());
+                Poll::Ready(Err(error))
+            }).await;
             task.set_running();
-            Ok(0)
+            result
         }
         FutexOp::Wake => {
             if ACTIVE_FUTEX_WAITERS.load(Ordering::Acquire) == 0 {
@@ -497,6 +490,7 @@ pub struct FutexManager {
     futexs: HashMap<FutexHashKey, VecDeque<FutexWaiter>, FutexHashKeyBuilder>,
     // Keep at most one small, empty allocation across wait/wake pairs.
     spare: VecDeque<FutexWaiter>,
+    requeue_epoch: usize,
 }
 
 #[allow(missing_docs, unused)]
@@ -505,6 +499,7 @@ impl FutexManager {
         Self {
             futexs: HashMap::with_hasher(FutexHashKeyBuilder),
             spare: VecDeque::new(),
+            requeue_epoch: 0,
         }
     }
 
@@ -522,6 +517,19 @@ impl FutexManager {
                 self.spare = queue;
             }
         }
+    }
+
+    // A blocked thread can have only one active futex wait. Search other
+    // queues only if REQUEUE actually moved a waiter since registration.
+    fn wait_key(&self, key: FutexHashKey, tid: Tid, epoch: usize) -> Option<FutexHashKey> {
+        let contains = |queue: &VecDeque<FutexWaiter>| queue.iter().any(|w| w.tid == tid);
+        if self.futexs.get(&key).is_some_and(contains) {
+            return Some(key);
+        }
+        if epoch == self.requeue_epoch {
+            return None;
+        }
+        self.futexs.iter().find_map(|(key, queue)| contains(queue).then_some(*key))
     }
 
     /// 用于移除任务，任务可能是过期了，也可能是被信号中断了
@@ -606,6 +614,7 @@ impl FutexManager {
             return Ok(0);
         };
         let n = core::cmp::min(n_req, old_waiters.len());
+        self.requeue_epoch = self.requeue_epoch.wrapping_add(1);
         if n == old_waiters.len() && !self.futexs.contains_key(&new) {
             self.futexs.insert(new, old_waiters);
             return Ok(n as isize);

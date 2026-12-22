@@ -293,6 +293,15 @@ impl TcpSocket {
         // Fast-path IPv4 loopback connect when a local listener is already bound
         // and no raw TCP observer needs wire-level packets.
         if addr.addr == LOCAL_IPV4 && !super::raw::observes_tcp() {
+            // Local connects skip the handshake. A runnable server may
+            // still be closing its previous listener, whose pending queue
+            // must be discarded. Let it run before choosing the listener.
+            if !self.nonblock()
+                && crate::executor::has_runnable_task()
+                && !current_task().unwrap().is_rt()
+            {
+                yield_now().await;
+            }
             let mut connected = false;
             let fast = self.update_state(SocketState::Closed, SocketState::Connected, || {
                 let robust = self.robost_port_endpoint()?;

@@ -157,23 +157,56 @@ impl<A: FrameAllocatorHal + Clone> PageTable<A> {
         pages: impl Iterator<Item = VirtPageNum>,
         mut apply: impl FnMut(&mut PageTableEntry),
     ) {
-        use crate::addr::{PhysAddrHal, PhysPageNumHal, VirtPageNumHal};
-        use crate::constant::{Constant, ConstantsHal};
-
         let mut pages = pages.peekable();
         while let Some(&vpn) = pages.peek() {
-            let mut ppn = self.root_ppn;
-            for &index in &vpn.indexes()[..Constant::PG_LEVEL - 1] {
-                let parent = &ppn.start_addr().get_ref::<[PageTableEntry; 512]>()[index];
-                #[cfg(target_arch = "riscv64")]
-                assert!(parent.is_valid() && !parent.is_leaf());
-                #[cfg(target_arch = "loongarch64")]
-                assert_ne!(parent.bits, 0);
-                ppn = parent.ppn();
-            }
-            let leaf = ppn.start_addr().get_mut::<[PageTableEntry; 512]>();
+            let leaf = self.resident_leaf(vpn);
             while let Some(next) = pages.next_if(|v| v.0 >> 9 == vpn.0 >> 9) {
                 apply(&mut leaf[next.0 & 511]);
+            }
+        }
+    }
+
+    fn resident_leaf(&mut self, vpn: VirtPageNum) -> &mut [PageTableEntry; 512] {
+        use crate::addr::{PhysAddrHal, PhysPageNumHal, VirtPageNumHal};
+        use crate::constant::{Constant, ConstantsHal};
+        let mut ppn = self.root_ppn;
+        for &index in &vpn.indexes()[..Constant::PG_LEVEL - 1] {
+            let parent = &ppn.start_addr().get_ref::<[PageTableEntry; 512]>()[index];
+            #[cfg(target_arch = "riscv64")]
+            assert!(parent.is_valid() && !parent.is_leaf());
+            #[cfg(target_arch = "loongarch64")]
+            assert_ne!(parent.bits, 0);
+            ppn = parent.ppn();
+        }
+        ppn.start_addr().get_mut::<[PageTableEntry; 512]>()
+    }
+
+    /// Install ordered base pages in a fresh user VMA. The first map in
+    /// each leaf allocates missing levels and supplies target-specific bits.
+    pub fn map_user_frames(
+        &mut self,
+        frames: impl Iterator<Item = (VirtPageNum, PhysPageNum, bool)>,
+        perm: MapPerm,
+    ) {
+        let mut frames = frames.peekable();
+        while let Some((vpn, ppn, cow)) = frames.next() {
+            let first = self.map(vpn, ppn, perm, PageLevel::Small).expect("user page map");
+            let template = *first;
+            if cow {
+                first.set_writable(false).set_dirty(false);
+            }
+            let same_leaf = |(next, _, _): &(VirtPageNum, PhysPageNum, bool)| next.0 >> 9 == vpn.0 >> 9;
+            if !frames.peek().is_some_and(same_leaf) {
+                continue;
+            }
+            let leaf = self.resident_leaf(vpn);
+            while let Some((next, frame, protected)) = frames.next_if(same_leaf) {
+                let slot = &mut leaf[next.0 & 511];
+                *slot = template;
+                slot.set_ppn(frame);
+                if protected {
+                    slot.set_writable(false).set_dirty(false);
+                }
             }
         }
     }

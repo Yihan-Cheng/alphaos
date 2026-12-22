@@ -133,7 +133,7 @@ pub fn sys_lseek(fd: usize, offset: isize, whence: usize) -> SysResult {
         SeekData = 3,
         SeekHole = 4,
     }
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     let file = task.with_fd_table(|t| t.get_file(fd))?;
     let whence = Whence::from_repr(whence).ok_or(SysError::EINVAL)?;
     let ret = match whence {
@@ -360,7 +360,8 @@ pub fn sys_mknodat(dirfd: isize, pathname: *const u8, mode: u32) -> SysResult {
 fn create_entry(
     task: &TaskControlBlock, dentry: &Arc<dyn Dentry>, name: &str, mode: u32, kind: InodeMode,
 ) -> SysResult {
-    if !dentry.name_eq(name) {
+    let key = dentry.shared_name();
+    if key.as_ref() != name {
         return Err(SysError::ENOENT);
     }
     let parent = dentry.parent().ok_or(SysError::ENOENT)?;
@@ -372,7 +373,7 @@ fn create_entry(
     inode.inode_inner().set_gid(gid);
     let watched = fanotify::has_groups().then(|| inode.clone());
     dentry.set_inode(inode);
-    parent.add_child_named(name, dentry.clone());
+    parent.add_child_named(key, dentry.clone());
     if let Some(inode) = watched {
         fanotify::entry(dentry, &inode, fanotify::CREATE);
     }
@@ -658,14 +659,8 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     // Under the mount topology lock, borrow the last component only
     // when it is the resolved entry name. Keep the original for aliases.
     let basename = path_basename(path_str).unwrap_or("");
-    let owned;
-    let (name, parent) = if !basename.is_empty() && dentry.name_eq(basename) {
-        (basename, dentry.parent())
-    } else {
-        let location = dentry.location();
-        owned = location.0;
-        (owned.as_str(), location.1)
-    };
+    let (alias, parent) = dentry.unlink_location(basename);
+    let name = alias.as_deref().unwrap_or(basename);
     let Some(parent) = parent else {
         warn!("cannot unlink root!");
         return Err(SysError::ENOENT);
@@ -705,7 +700,9 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     if !is_tmpfs {
         dentry::global_uncache_dentry(&dentry);
     }
-
+    // The namespace is consistent again. Releasing the last inode can
+    // reclaim many frames and no longer needs the topology lock.
+    drop(_topology);
     Ok(0)
 }
 

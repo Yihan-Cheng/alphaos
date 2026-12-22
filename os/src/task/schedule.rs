@@ -19,8 +19,7 @@ use crate::processor::{context::EnvContext,processor::current_processor};
 /// The outermost future for user task
 pub struct UserTaskFuture <F: Future + Send + 'static>{
     /// pub for cpu_mask
-    pub task: Arc<TaskControlBlock>,
-    env: EnvContext,
+    pub task: Option<Arc<TaskControlBlock>>,
     future: F,
 }
 /// The outermost future for kernel task
@@ -34,8 +33,7 @@ impl <F: Future + Send + 'static> UserTaskFuture <F> {
     /// new a user task future
     pub fn new(task: Arc<TaskControlBlock>, future: F) -> Self {
         Self {
-            task,
-            env: EnvContext::new(),
+            task: Some(task),
             future,
         }
     }
@@ -47,10 +45,10 @@ impl <F:Future+Send+'static> Future for UserTaskFuture<F> {
         //info!("now poll task {}", self.task.tid());
         let this = unsafe {self.get_unchecked_mut()};
         executor::begin_user_poll();
-        switch_to_current_task(current_processor(),&mut this.task,&mut this.env);
+        switch_to_current_task(current_processor(), this.task.take().unwrap());
         let ret = unsafe{Pin::new_unchecked(&mut this.future).poll(cx)};
         //info!("switch out current task, current task is {}", current_task().unwrap().tid());
-        switch_out_current_task(current_processor(),&mut this.env);
+        this.task = Some(switch_out_current_task(current_processor()));
         ret
     }
 }

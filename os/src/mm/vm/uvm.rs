@@ -505,6 +505,33 @@ impl UserVmSpace {
                 if area.vma_type == UserVmAreaType::Data {
                     return Err(SysError::EINVAL);
                 }
+                // A dense discard can invalidate a whole ASID once. Retain
+                // every frame until the final translation has been evicted.
+                #[cfg(not(feature = "smp"))]
+                if area.frames.len() >= 8 && end.0 - start.0 >= 8
+                    && area.frames.range(start..end).nth(7).is_some()
+                {
+                    let keys = area.frames.range(start..end).map(|(&vpn, _)| vpn);
+                    self.page_table.visit_small_pages(keys, |pte| pte.bits = 0);
+                    unsafe {
+                        if self.asid == 0 {
+                            Instruction::tlb_flush_all();
+                        } else {
+                            Instruction::tlb_flush_asid(self.asid);
+                        }
+                    }
+                    if start == area.range_vpn().start && end == area.range_vpn().end {
+                        area.frames.clear();
+                    } else if end.0 - start.0 >= area.frames.len() / 2 {
+                        area.frames.retain(|vpn, _| *vpn < start || *vpn >= end);
+                    } else {
+                        while let Some((&vpn, _)) = area.frames.range(start..end).next() {
+                            area.frames.remove(&vpn);
+                        }
+                    }
+                    start = end;
+                    continue;
+                }
                 // A large reserved thread stack often has only one resident
                 // page. Iterate the populated keys instead of the reservation.
                 while let Some((&vpn, _)) = area.frames.range(start..end).next() {
@@ -985,15 +1012,10 @@ impl UserVmArea {
     }
 
     fn map(&mut self, page_table: &mut PageTable) {
-        for (&vpn, frame) in self.frames.iter() {
-            let pte = page_table
-                .map(vpn, frame.range_ppn.start, self.map_perm, PageLevel::Small)
-                .expect("vpn is already mapped");
-            if frame.get_owners() > 1 && !self.map_flags.contains(MapFlags::SHARED) {
-                pte.set_writable(false);
-                pte.set_dirty(false);
-            }
-        }
+        let private = !self.map_flags.contains(MapFlags::SHARED);
+        page_table.map_user_frames(self.frames.iter().map(|(&vpn, frame)| {
+            (vpn, frame.range_ppn.start, private && frame.get_owners() > 1)
+        }), self.map_perm);
     }
 
     fn unmap(&self, page_table: &mut PageTable, asid: usize) {

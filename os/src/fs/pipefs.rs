@@ -344,11 +344,11 @@ impl Dentry for PipeDentry {
 /// global function to create a pipe and return the reader and writer file
 pub fn make_pipe(capacity: usize) -> (Arc<dyn File>, Arc<dyn File>) {
     let pipe = PipeInode::new(capacity);
-    let pipe_read_dentry = PipeDentry::new();
-    pipe_read_dentry.set_inode(pipe.clone());
-    let pipe_write_dentry = PipeDentry::new();
-    pipe_write_dentry.set_inode(pipe.clone());
-    let read_file = PipeFile::new(pipe_read_dentry,true, pipe.clone());
-    let write_file = PipeFile::new(pipe_write_dentry, false, pipe);
+    // Both endpoints name the same anonymous inode. Their open-file
+    // descriptions, flags and last-close notifications remain independent.
+    let dentry = PipeDentry::new();
+    dentry.set_inode(pipe.clone());
+    let read_file = PipeFile::new(dentry.clone(), true, pipe.clone());
+    let write_file = PipeFile::new(dentry, false, pipe);
     (read_file, write_file)
 }

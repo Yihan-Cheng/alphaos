@@ -96,8 +96,9 @@ pub async fn suspend_until(task: &Arc<TaskControlBlock>, expire: Duration) -> Du
     }
 }
 
-/// Wait until a clock sleep expires or an unblocked, non-ignored signal arrives.
-pub async fn suspend_clock_sleep(task: &Arc<TaskControlBlock>, expire: Duration) -> Duration {
+/// Keep the registration alive only for the pending operation. An expired
+/// timeout must not wake the task in a later, unrelated system call.
+pub(crate) fn arm_timeout(expire: Duration, waker: &Waker) -> Arc<Waker> {
     struct SleepWake(Weak<Waker>);
 
     impl TimerEvent for SleepWake {
@@ -109,6 +110,13 @@ pub async fn suspend_clock_sleep(task: &Arc<TaskControlBlock>, expire: Duration)
         }
     }
 
+    let registration = Arc::new(waker.clone());
+    TIMER_MANAGER.add_timer(Timer::new(expire, Box::new(SleepWake(Arc::downgrade(&registration)))));
+    registration
+}
+
+/// Wait until a clock sleep expires or an unblocked, non-ignored signal arrives.
+pub async fn suspend_clock_sleep(task: &Arc<TaskControlBlock>, expire: Duration) -> Duration {
     if expire <= get_current_time_duration() {
         return Duration::ZERO;
     }
@@ -129,9 +137,7 @@ pub async fn suspend_clock_sleep(task: &Arc<TaskControlBlock>, expire: Duration)
             return Poll::Ready(remaining);
         }
         if waiter.is_none() {
-            let waker = Arc::new(cx.waker().clone());
-            TIMER_MANAGER.add_timer(Timer::new(expire, Box::new(SleepWake(Arc::downgrade(&waker)))));
-            waiter = Some(waker);
+            waiter = Some(arm_timeout(expire, cx.waker()));
         }
         Poll::Pending
     }).await;

@@ -286,7 +286,7 @@ pub mod ipc;
 pub mod reboot;
 use alloc::format;
 pub use fs::*;
-use futex::{sys_futex, sys_get_robust_list, sys_set_robust_list, FUTEX_OWNER_DIED, FUTEX_TID_MASK, FUTEX_WAITERS};
+use futex::{sys_get_robust_list, sys_set_robust_list, FUTEX_OWNER_DIED, FUTEX_TID_MASK, FUTEX_WAITERS};
 use hal::{addr::VirtAddr, println};
 use io::*;
 use crate::ipc::sysv::msg::{sys_msgctl, sys_msgget, sys_msgrcv, sys_msgsnd};
@@ -301,7 +301,7 @@ pub use signal::*;
 pub use sche::*;
 pub use reboot::*;
 pub use self::sys_error::SysError;
-use crate::{fs::RenameFlags, mm::{UserPtr, UserPtrRaw}, signal::{SigAction, SigSet}, syscall::{fd::sys_allocfd, mm::{sys_process_vm_readv, sys_process_vm_writev}}, task::current_task, timer::{ffi::{TimeVal, Tms}, timer::TimerId}, utils::{timer::TimerGuard, SendWrapper}};
+use crate::{fs::RenameFlags, mm::{UserPtr, UserPtrRaw}, signal::{SigAction, SigSet}, syscall::{fd::sys_allocfd, mm::{sys_process_vm_readv, sys_process_vm_writev}}, task::current_task, timer::{ffi::{TimeVal, Tms}, timer::TimerId}, utils::timer::TimerGuard};
 /// The result of a syscall, either Ok(return value) or Err(error code)
 pub type SysResult = Result<isize, SysError>;
 
@@ -387,18 +387,15 @@ pub async fn syscall(syscall_id: SyscallId, args: [usize; 6]) -> isize {
         SYSCALL_GETPID | SYSCALL_GETPPID | SYSCALL_GETUID | SYSCALL_GETEUID
         | SYSCALL_GETGID | SYSCALL_GETEGID | SYSCALL_GETTID => unreachable!(),
         SYSCALL_BRK => sys_brk(VirtAddr::from(args[0])),
-        SYSCALL_READ | SYSCALL_WRITE => unreachable!(),
+        SYSCALL_READ | SYSCALL_WRITE | SYSCALL_SENDTO | SYSCALL_RECVFROM
+        | SYSCALL_FUTEX | SYSCALL_CLONE => unreachable!(),
         SYSCALL_RT_SIGACTION => sys_rt_sigaction(args[0] as i32, args[1], args[2], args[3]),
         SYSCALL_RT_SIGPROCMASK => sys_rt_sigprocmask(args[0] as i32, args[1] as *const SigSet, args[2] as *mut SigSet, args[3]),
         SYSCALL_RT_SIGRETURN => sys_rt_sigreturn(),
         SYSCALL_FSTATAT => sys_fstatat(args[0] as isize, args[1] as *const u8, args[2], args[3] as i32),
         SYSCALL_OPENAT => sys_openat(args[0] as isize , args[1] as *const u8, args[2] as i32, args[3] as u32),
         SYSCALL_PSELECT6 => sys_pselect6(args[0] as i32, args[1], args[2], args[3], args[4], args[5]).await,
-        SYSCALL_SENDTO => sys_sendto(args[0], args[1] ,  args[2], args[3], args[4], args[5]).await,
-        SYSCALL_RECVFROM => sys_recvfrom(args[0], args[1] , args[2], args[3], args[4], args[5]).await,
-        SYSCALL_FUTEX => sys_futex(args[0], args[1] as _, args[2] as _, SendWrapper(args[3] as _), args[4], args[5] as _).await,
         SYSCALL_YIELD => sys_yield().await,
-        SYSCALL_CLONE => sys_clone(args[0] as u64, args[1].into(), args[2].into(), args[3].into(), args[4].into()).await,
         SYSCALL_CONNECT => sys_connect(args[0], args[1], args[2]).await,
         SYSCALL_ACCEPT => sys_accept(args[0], args[1], args[2]).await,
         SYSCALL_CLOCK_NANOSLEEP => sys_clock_nanosleep(args[0], args[1], args[2], args[3]).await,

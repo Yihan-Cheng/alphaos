@@ -165,8 +165,9 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    let tid = future.task.tid();
-    let task_for_sched = Arc::downgrade(&future.task);
+    let task = future.task.as_ref().unwrap();
+    let tid = task.tid();
+    let task_for_sched = Arc::downgrade(task);
     #[cfg(feature = "smp")]
     let last_cpu = AtomicUsize::new(usize::MAX);
     let schedule = move |runnable: Runnable, info: ScheduleInfo| {

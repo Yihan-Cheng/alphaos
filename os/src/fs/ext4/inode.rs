@@ -551,7 +551,7 @@ impl Inode for Ext4Inode {
                 let page_offset = current_offset / PAGE_SIZE * PAGE_SIZE;
                 let in_page_offset = current_offset % PAGE_SIZE;
                 let full_page = in_page_offset == 0 && (buf.len() - buf_offset) >= PAGE_SIZE;
-                let page = pages.entry(page_offset).or_insert_with(|| {
+                let page = pages.get_or_insert(page_offset, || {
                     if full_page {
                         Page::try_new_uninit(page_offset).expect("[Page]: allocating page failed")
                     } else {

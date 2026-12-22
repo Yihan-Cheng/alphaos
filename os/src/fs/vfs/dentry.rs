@@ -7,23 +7,55 @@ use crate::{fs::{vfs::{dentry, inode::InodeMode}, OpenFlags}, sync::mutex::SpinL
 use super::{superblock, File, Inode, SuperBlock};
 
 use alloc::{
-    collections::btree_map::BTreeMap, format, string::{String, ToString}, sync::{Arc, Weak}, vec::Vec
+    boxed::Box, collections::btree_map::BTreeMap, format, string::{String, ToString}, sync::{Arc, Weak}, vec::Vec
 };
 use log::{info, warn};
 use hashbrown::HashMap;
 
 
+/// Non-directories and empty directories need no hash table. The enclosing
+/// dentry lock serializes first insertion with lookups and removals.
+#[derive(Default)]
+pub(super) struct Children(Option<Box<HashMap<Arc<str>, Arc<dyn Dentry>>>>);
+
+impl Children {
+    pub(super) fn get(&self, name: &str) -> Option<&Arc<dyn Dentry>> {
+        self.0.as_ref()?.get(name)
+    }
+
+    pub(super) fn insert(&mut self, name: Arc<str>, child: Arc<dyn Dentry>) {
+        self.0.get_or_insert_with(Box::default).insert(name, child);
+    }
+
+    pub(super) fn remove(&mut self, name: &str) {
+        if let Some(map) = self.0.as_mut() {
+            map.remove(name);
+            if map.is_empty() && map.capacity() > 128 {
+                self.0 = None;
+            }
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&Arc<str>, &Arc<dyn Dentry>)> {
+        self.0.iter().flat_map(|map| map.iter())
+    }
+
+    fn values(&self) -> impl Iterator<Item = &Arc<dyn Dentry>> {
+        self.0.iter().flat_map(|map| map.values())
+    }
+}
+
 /// basic dentry object
 pub struct DentryInner {
     /// Name and parent change together when a tmpfs entry is renamed.
-    location: SpinLock<(String, Option<Weak<dyn Dentry>>)>,
+    location: SpinLock<(Arc<str>, Option<Weak<dyn Dentry>>)>,
     /// inode it points to
     pub inode: SpinLock<Option<Arc<dyn Inode>>>,
     /// children
     /// in the case of mount a fs under another fs
     /// we cannot get the child using inode
     /// thats why we need children field
-    pub children: SpinLock<HashMap<String, Arc<dyn Dentry>>>,
+    pub(super) children: SpinLock<Children>,
     /// state (0 = USED, 1 = UNUSED, 2 = NEGATIVE)
     pub state: AtomicU8,
     /// Fast atomic flag indicating whether `mounted` is `Some`
@@ -42,9 +74,9 @@ impl DentryInner {
     ) -> Self {
         let inode = SpinLock::new(None);
         Self {
-            location: SpinLock::new((name.to_string(), parent.map(|p| Arc::downgrade(&p)))),
+            location: SpinLock::new((Arc::from(name), parent.map(|p| Arc::downgrade(&p)))),
             inode,
-            children: SpinLock::new(HashMap::new()),
+            children: SpinLock::new(Children::default()),
             state: AtomicU8::new(DentryState::UNUSED as u8),
             has_mount: AtomicBool::new(false),
             is_mount_root_flag: AtomicBool::new(false),
@@ -122,7 +154,7 @@ pub trait Dentry: Send + Sync {
         // Keep directory enumeration deterministic, without tree walks on
         // every path lookup, insertion and removal.
         self.dentry_inner().children.lock().iter()
-            .map(|(name, entry)| (name.clone(), entry.clone())).collect()
+            .map(|(name, entry)| (name.to_string(), entry.clone())).collect()
     }
     /// get a child
     fn get_child(&self, name: &str) -> Option<Arc<dyn Dentry>> {
@@ -130,35 +162,36 @@ pub trait Dentry: Send + Sync {
     }
     /// add a child
     fn add_child(&self, child: Arc<dyn Dentry>) {
-        let name = child.name();
-        self.dentry_inner().children.lock().insert(name, child);
+        self.add_child_named(child.shared_name(), child);
     }
-    /// add a child when name is already known (avoids locking child.location)
-    fn add_child_named(&self, name: &str, child: Arc<dyn Dentry>) {
-        self.dentry_inner().children.lock().insert(name.to_string(), child);
+    /// The map key and child share one immutable allocation. Rename
+    /// replaces the Arc, so an old key cannot change inside a hash table.
+    fn add_child_named(&self, name: Arc<str>, child: Arc<dyn Dentry>) {
+        self.dentry_inner().children.lock().insert(name, child);
     }
     /// remove a child
     fn remove_child(&self, name: &str) {
-        let mut children = self.dentry_inner().children.lock();
-        children.remove(name);
-        if children.is_empty() && children.capacity() > 128 {
-            *children = HashMap::new();
-        }
+        self.dentry_inner().children.lock().remove(name);
     }
     /// tider way to get name
     fn name(&self) -> String {
+        self.dentry_inner().location.lock().0.to_string()
+    }
+    fn shared_name(&self) -> Arc<str> {
         self.dentry_inner().location.lock().0.clone()
     }
-    /// compare name without cloning a heap String
-    fn name_eq(&self, expected: &str) -> bool {
-        self.dentry_inner().location.lock().0 == expected
+    /// Resolve the parent and compare the basename under one location lock.
+    fn unlink_location(&self, basename: &str) -> (Option<String>, Option<Arc<dyn Dentry>>) {
+        let location = self.dentry_inner().location.lock();
+        let alias = (basename.is_empty() || location.0.as_ref() != basename).then(|| location.0.to_string());
+        (alias, location.1.as_ref().and_then(Weak::upgrade))
     }
     fn location(&self) -> (String, Option<Arc<dyn Dentry>>) {
         let location = self.dentry_inner().location.lock();
-        (location.0.clone(), location.1.as_ref().and_then(Weak::upgrade))
+        (location.0.to_string(), location.1.as_ref().and_then(Weak::upgrade))
     }
     fn relocate(&self, parent: &Arc<dyn Dentry>, name: String) {
-        *self.dentry_inner().location.lock() = (name, Some(Arc::downgrade(parent)));
+        *self.dentry_inner().location.lock() = (Arc::from(name), Some(Arc::downgrade(parent)));
     }
     /// get the state
     #[inline]

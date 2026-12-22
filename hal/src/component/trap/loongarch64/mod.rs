@@ -142,8 +142,11 @@ impl TrapContextHal for TrapContext {
     fn app_init_context(entry: usize, sp: usize, argc: usize, argv: usize, envp: usize) -> Self {
         // set CPU privilege to User after trapping back
         unsafe {
-            register::prmd::set_pplv(register::CpuMode::Ring3);
             Instruction::disable_interrupt();
+            register::prmd::set_pplv(register::CpuMode::Ring3);
+            // A nested kernel exception may have left PIE clear. ERTN must
+            // enable IRQs for a fresh user context, including CPU-bound tasks.
+            register::prmd::set_pie(true);
         }
         let mut cs = Self {
             r: [0usize; 32],

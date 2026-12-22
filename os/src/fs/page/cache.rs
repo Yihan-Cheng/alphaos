@@ -44,13 +44,79 @@ pub fn reclaim_all_disk_cache() -> usize {
     reclaimed
 }
 
+/// Page zero lives beside the tree so one-page files never allocate a
+/// tree node. Both parts share the same lock, including for mmap users.
+#[derive(Default)]
+pub struct PageMap {
+    first: Option<Arc<Page>>,
+    rest: BTreeMap<usize, Arc<Page>>,
+}
+
+impl PageMap {
+    pub fn len(&self) -> usize {
+        self.rest.len() + usize::from(self.first.is_some())
+    }
+
+    pub fn get(&self, offset: &usize) -> Option<&Arc<Page>> {
+        if *offset == 0 { self.first.as_ref() } else { self.rest.get(offset) }
+    }
+
+    pub fn insert(&mut self, offset: usize, page: Arc<Page>) {
+        if offset == 0 {
+            self.first = Some(page);
+        } else {
+            self.rest.insert(offset, page);
+        }
+    }
+
+    pub fn get_or_try_insert<E>(&mut self, offset: usize, create: impl FnOnce() -> Result<Arc<Page>, E>)
+        -> Result<&Arc<Page>, E>
+    {
+        use alloc::collections::btree_map::Entry;
+        if offset == 0 {
+            if self.first.is_none() {
+                self.first = Some(create()?);
+            }
+            return Ok(self.first.as_ref().unwrap());
+        }
+        Ok(match self.rest.entry(offset) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(create()?),
+        })
+    }
+
+    pub fn get_or_insert(&mut self, offset: usize, create: impl FnOnce() -> Arc<Page>) -> &Arc<Page> {
+        self.get_or_try_insert(offset, || Ok::<_, core::convert::Infallible>(create())).unwrap()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&usize, &Arc<Page>)> {
+        self.first.iter().map(|page| (&0, page)).chain(self.rest.iter())
+    }
+
+    pub fn range(&self, bounds: impl core::ops::RangeBounds<usize>)
+        -> impl Iterator<Item = (&usize, &Arc<Page>)>
+    {
+        let first = self.first.as_ref().filter(|_| bounds.contains(&0));
+        first.into_iter().map(|page| (&0, page)).chain(self.rest.range(bounds))
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&usize, &mut Arc<Page>) -> bool) {
+        if self.first.as_mut().is_some_and(|page| !keep(&0, page)) {
+            self.first = None;
+        }
+        if !self.rest.is_empty() {
+            self.rest.retain(keep);
+        }
+    }
+}
+
 pub struct PageCache {
     /// from file offset(should be page aligned)
     /// to the cached page
     /// TODO: now use BTreeMap to flush data from low off to high off
     /// to avoid the 'Seek Beyond file size' problem
     /// should fs support this?
-    pages: SpinRwLock<BTreeMap<usize, Arc<Page>>>,
+    pages: SpinRwLock<PageMap>,
     /// the postion of EOF
     /// save it to prevent endless read
     /// notice that it may need to update when 
@@ -62,7 +128,7 @@ impl PageCache {
     /// create a new Page Cache
     pub fn new() -> Self {
         Self {
-            pages: SpinRwLock::new(BTreeMap::new()),
+            pages: SpinRwLock::new(PageMap::default()),
             end: AtomicUsize::new(0usize),
         }
     }
@@ -92,7 +158,7 @@ impl PageCache {
     }
 
     /// get the cache inner
-    pub fn get_pages(&self) -> &SpinRwLock<BTreeMap<usize, Arc<Page>>> {
+    pub fn get_pages(&self) -> &SpinRwLock<PageMap> {
         &self.pages
     }
     /// get the page at file offset
@@ -135,17 +201,10 @@ impl PageCache {
     /// reduce the cache size if given size is smaller
     pub fn truncate(&self, tsize: usize) -> usize {
         if self.end() > tsize {
-            let mut remove_page_idxs = Vec::new();
             let mut pages = self.pages.wlock();
-            for (&offset, _) in pages.iter() {
-                if offset >= tsize {
-                    remove_page_idxs.push(offset);
-                }
-            }
-            let removed = remove_page_idxs.len();
-            for page_idx in remove_page_idxs {
-                pages.remove(&page_idx);
-            }
+            let before = pages.len();
+            pages.retain(|offset, _| *offset < tsize);
+            let removed = before - pages.len();
             self.end.store(tsize, Ordering::Release);
             return removed;
         }

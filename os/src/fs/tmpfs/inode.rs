@@ -194,7 +194,7 @@ impl TmpInode {
             return Err(SysError::ENOSPC);
         }
         for pos in (start..end).step_by(PAGE_SIZE) {
-            if pages.contains_key(&pos) {
+            if pages.get(&pos).is_some() {
                 continue;
             }
             let Some(page) = Page::try_new(pos) else {
@@ -205,7 +205,7 @@ impl TmpInode {
             };
             staged.push((pos, page));
         }
-        pages.extend(staged);
+        for (pos, page) in staged { pages.insert(pos, page); }
         Ok(())
     }
 
@@ -338,35 +338,31 @@ impl TmpInode {
             let pos = offset + written;
             let within_page = pos & (PAGE_SIZE - 1);
             let page_offset = pos - within_page;
-            let page = match pages.entry(page_offset) {
-                alloc::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                alloc::collections::btree_map::Entry::Vacant(entry) => {
-                    if quota.is_some_and(|q| !q.reserve(1)) {
-                        if written == 0 {
-                            return Err(SysError::ENOSPC);
-                        }
-                        break;
-                    }
-                    let Some(new_page) = Page::try_new_uninit(page_offset) else {
-                        if let Some(q) = quota {
-                            q.release(1);
-                        }
-                        if written == 0 {
-                            return Err(SysError::ENOMEM);
-                        }
-                        break;
-                    };
-                    // Only zero unwritten prefix/suffix of this brand-new page.
-                    let write_len = cmp::min(PAGE_SIZE - within_page, buf.len() - written);
-                    let page_slice = new_page.frame.range_ppn.get_slice_mut::<u8>();
-                    if within_page > 0 {
-                        crate::utils::fast_zero(&mut page_slice[..within_page]);
-                    }
-                    if within_page + write_len < PAGE_SIZE {
-                        crate::utils::fast_zero(&mut page_slice[within_page + write_len..]);
-                    }
-                    entry.insert(new_page)
+            let page = pages.get_or_try_insert(page_offset, || {
+                if quota.is_some_and(|q| !q.reserve(1)) {
+                    return Err(SysError::ENOSPC);
                 }
+                let Some(new_page) = Page::try_new_uninit(page_offset) else {
+                    if let Some(q) = quota {
+                        q.release(1);
+                    }
+                    return Err(SysError::ENOMEM);
+                };
+                // Initialize the rest before publishing the page.
+                let write_len = cmp::min(PAGE_SIZE - within_page, buf.len() - written);
+                let page_slice = new_page.frame.range_ppn.get_slice_mut::<u8>();
+                if within_page > 0 {
+                    crate::utils::fast_zero(&mut page_slice[..within_page]);
+                }
+                if within_page + write_len < PAGE_SIZE {
+                    crate::utils::fast_zero(&mut page_slice[within_page + write_len..]);
+                }
+                Ok(new_page)
+            });
+            let page = match page {
+                Ok(page) => page,
+                Err(err) if written == 0 => return Err(err),
+                Err(_) => break,
             };
             written += page.write_at(within_page, &buf[written..]);
             page.set_dirty();
