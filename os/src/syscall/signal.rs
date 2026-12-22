@@ -59,7 +59,7 @@ pub fn sys_kill(pid: isize, signo: i32) -> SysResult {
         -1 => {
             if signo != 0 {
                 TASK_MANAGER.for_each_task(|task| {
-                    if task.tid() == INITPROC_PID {
+                    if task.tid() == INITPROC_PID || task.pid() == cur_task.pid() {
                         return;
                     }
                     if task.is_leader() {
@@ -97,7 +97,20 @@ pub fn sys_kill(pid: isize, signo: i32) -> SysResult {
             }
         }
         _ if pid > 0 => {
-            if let Some(task) = TASK_MANAGER.get_task(pid as usize) {
+            if pid as usize == cur_task.pid() {
+                if signo != 0 {
+                    let target = if cur_task.is_leader() {
+                        cur_task.clone()
+                    } else {
+                        cur_task.get_leader()
+                    };
+                    target.recv_sigs_process_level(SigInfo {
+                        si_signo: signo as usize,
+                        si_code: SigInfo::USER,
+                        si_pid: Some(cur_task.pid()),
+                    });
+                }
+            } else if let Some(task) = TASK_MANAGER.get_task(pid as usize) {
                 let target = if task.is_leader() {
                     task
                 } else {
@@ -301,6 +314,7 @@ pub fn sys_rt_sigprocmask(
         }
     }
     sig_manager.blocked_sigs.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
+    sig_manager.wake_sigs = !sig_manager.blocked_sigs;
     Ok(0)
 }
 
@@ -324,6 +338,7 @@ pub fn sys_rt_sigreturn() -> SysResult {
     let mut restored_mask = SigSet::from_bits_truncate(ucontext.uc_sigmask);
     restored_mask.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
     sig_manager.blocked_sigs = restored_mask;
+    sig_manager.wake_sigs = !restored_mask;
     drop(sig_manager);
 
     let cx = current_trap_cx(current_processor());

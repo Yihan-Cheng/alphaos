@@ -522,6 +522,32 @@ impl TcpSocket {
         Some(lb.try_recv(data, None).map(|n| (n, peer_addr)))
     }
 
+    #[inline]
+    pub fn poll_loopback_readable(&self) -> Option<SockResult<(usize, IpEndpoint)>> {
+        let lb = self.loopback_ref()?;
+        let shutdown = self.get_shutdown();
+        if shutdown & RCV_SHUTDOWN != 0 {
+            return Some(self.peer_addr().map(|peer| (0, peer)));
+        }
+        let state = self.state();
+        if state == SocketState::Connecting {
+            return Some(Err(SysError::EAGAIN));
+        }
+        if state != SocketState::Connected && shutdown == 0 {
+            return Some(Err(SysError::ENOTCONN));
+        }
+        let peer_addr = match self.peer_addr() {
+            Ok(a) => a,
+            Err(e) => return Some(Err(e)),
+        };
+        match lb.check_readable(None) {
+            Ok(avail) => Some(Ok((avail, peer_addr))),
+            Err(SysError::EAGAIN) if self.nonblock() => Some(Err(SysError::EAGAIN)),
+            Err(SysError::EAGAIN) => None,
+            Err(e) => Some(Err(e)),
+        }
+    }
+
     /// Wait until a loopback TCP socket has data (`Ok((avail > 0, peer))`) or EOF (`Ok((0, peer))`),
     /// without requiring any intermediate kernel buffer.
     pub async fn wait_loopback_readable(&self) -> Option<SockResult<(usize, IpEndpoint)>> {

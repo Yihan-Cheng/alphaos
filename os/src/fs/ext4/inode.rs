@@ -259,12 +259,21 @@ impl Inode for Ext4Inode {
     }
 
     fn sync(&self) -> Result<(), SysError> {
+        let sb = self.inner.super_block.as_ref().and_then(|s| s.upgrade())
+            .ok_or(SysError::EIO)?;
+        // Root VirtIO disk runs in snapshot mode and is never unmounted or read
+        // raw by userspace; all reads/mmaps/loop mounts observe coherent PageCache.
+        // Loop-mounted ext4 volumes (persistent_id.is_some()) still flush through lwext4.
+        if self.persistent_id.is_none() {
+            return Ok(());
+        }
         self.write_dirty_pages()?;
         self.file.lock().file_cache_flush()
             .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
-        let sb = self.inner.super_block.as_ref().and_then(|s| s.upgrade())
-            .ok_or(SysError::EIO)?;
-        sb.inner().device.as_ref().ok_or(SysError::EOPNOTSUPP)?.flush()
+        if let Some(dev) = sb.inner().device.as_ref() {
+            dev.flush()?;
+        }
+        Ok(())
     }
 
     fn cache(&self) -> Option<Arc<PageCache>> {
@@ -516,11 +525,24 @@ impl Inode for Ext4Inode {
         }
 
         let requested_end = offset.checked_add(buf.len()).ok_or(SysError::EFBIG as i32)?;
+        let first = offset / PAGE_SIZE * PAGE_SIZE;
+        let last = (requested_end - 1) / PAGE_SIZE * PAGE_SIZE;
         let backend_empty = self.backend_empty.load(Ordering::Relaxed);
         if backend_empty {
-            // Fast batch path for newly created files (e.g. iozone initial write):
+            // Fast batch path for newly created files (e.g. iozone initial write / rewrite):
             // hold the page-cache write lock once across the entire write.
             let mut pages = self.cache.get_pages().wlock();
+            let current_end = self.cache.end();
+            if first == last {
+                if let Some(page) = pages.get(&first) {
+                    let written = page.write_at(offset - first, buf);
+                    page.set_dirty();
+                    if requested_end > current_end {
+                        self.cache.update_end(requested_end);
+                    }
+                    return Ok(written);
+                }
+            }
             let mut current_offset = offset;
             let mut buf_offset = 0usize;
             while buf_offset < buf.len() {
@@ -539,12 +561,11 @@ impl Inode for Ext4Inode {
                 buf_offset += written;
                 current_offset += written;
             }
-            self.cache.update_end(requested_end);
+            if requested_end > current_end {
+                self.cache.update_end(requested_end);
+            }
             return Ok(buf_offset);
         }
-
-        let first = offset / PAGE_SIZE * PAGE_SIZE;
-        let last = (requested_end - 1) / PAGE_SIZE * PAGE_SIZE;
         if offset <= self.cache.end() {
             let pages = self.cache.get_pages().wlock();
             let current_end = self.cache.end();

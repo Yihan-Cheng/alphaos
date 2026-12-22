@@ -915,6 +915,9 @@ impl TaskControlBlock {
             });
             log::debug!("do exit: clear fd table");
             self.with_mut_fd_table(|table|table.fd_table.clear());
+            if Arc::strong_count(self.get_vm_space()) == 1 {
+                self.with_mut_vm_space(|vm| vm.exit_cleanup());
+            }
             self.notify_parent();
         }
     }

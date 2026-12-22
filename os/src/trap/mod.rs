@@ -86,8 +86,7 @@ pub(crate) fn enter_user_trap() -> Option<PendingTrap> {
         cx.set_ret_nth(0, result as usize);
         return (result == -SysError::EINTR.code()).then_some(PendingTrap::Interrupted);
     }
-    if !matches!(id, SYSCALL_SENDTO | SYSCALL_RECVFROM | SYSCALL_PREAD | SYSCALL_PWRITE
-        | SYSCALL_CLOCK_NANOSLEEP | SYSCALL_NANOSLEEP) {
+    if !matches!(id, SYSCALL_CLOCK_NANOSLEEP | SYSCALL_NANOSLEEP) {
         if let Some(result) = crate::syscall::sync_syscall(id, cx) {
             current_task().unwrap().get_trap_cx()
                 .set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
