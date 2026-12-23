@@ -122,13 +122,33 @@ impl PageCache {
         let requested_end = offset.checked_add(buf.len())?;
         let first_idx = offset / PAGE_SIZE;
         let last_idx = (requested_end - 1) / PAGE_SIZE;
-        if first_idx != last_idx {
+        let direct = self.direct.rlock();
+        if last_idx >= direct.len() {
             return None;
         }
-        let direct = self.direct.rlock();
-        let page = direct.get(first_idx)?.as_ref()?;
-        let written = page.write_at(offset & (PAGE_SIZE - 1), buf);
-        page.set_dirty();
+        let written = if first_idx == last_idx {
+            let page = direct[first_idx].as_ref()?;
+            let n = page.write_at(offset & (PAGE_SIZE - 1), buf);
+            page.set_dirty();
+            n
+        } else {
+            // Verify all target pages are present before writing any bytes.
+            for idx in first_idx..=last_idx {
+                if direct[idx].is_none() {
+                    return None;
+                }
+            }
+            let mut copied = 0usize;
+            let mut cur_off = offset;
+            for idx in first_idx..=last_idx {
+                let page = direct[idx].as_ref().unwrap();
+                let n = page.write_at(cur_off & (PAGE_SIZE - 1), &buf[copied..]);
+                page.set_dirty();
+                copied += n;
+                cur_off += n;
+            }
+            copied
+        };
         if requested_end > self.end.load(Ordering::Acquire) {
             self.update_end(requested_end);
         }
@@ -148,28 +168,29 @@ impl PageCache {
 
     fn evict_clean_unmapped(&self, limit: usize) -> usize {
         let mut removed = 0;
-        let mut evicted_offsets = Vec::new();
-        self.pages.wlock().retain(|&offset, page| {
+        let mut direct = self.direct.wlock();
+        let mut pages = self.pages.wlock();
+        pages.retain(|&offset, page| {
+            let idx = offset / PAGE_SIZE;
+            let in_direct = idx < direct.len()
+                && direct[idx]
+                    .as_ref()
+                    .is_some_and(|d| Arc::ptr_eq(d, page));
             // The temporary frame reference adds one owner. A third owner is
             // a mapping that must remain coherent with the cached frame.
-            let evict = removed < limit && !page.is_dirty() && Arc::strong_count(page) == 1
+            let expected_refs = 1 + usize::from(in_direct);
+            let evict = removed < limit
+                && !page.is_dirty()
+                && Arc::strong_count(page) == expected_refs
                 && page.frame().get_owners() == 2;
             if evict {
                 removed += 1;
-                if offset / PAGE_SIZE < DIRECT_MAX_PAGES {
-                    evicted_offsets.push(offset / PAGE_SIZE);
+                if in_direct {
+                    direct[idx] = None;
                 }
             }
             !evict
         });
-        if !evicted_offsets.is_empty() {
-            let mut direct = self.direct.wlock();
-            for idx in evicted_offsets {
-                if idx < direct.len() {
-                    direct[idx] = None;
-                }
-            }
-        }
         removed
     }
 
@@ -191,8 +212,17 @@ impl PageCache {
     /// insert the page at file offset
     pub fn insert_page(&self, offset: usize, page: Arc<Page>) {
         assert!(offset % PAGE_SIZE == 0);
-        self.set_direct(offset, &page);
-        self.pages.wlock().insert(offset, page);
+        let idx = offset / PAGE_SIZE;
+        if idx < DIRECT_MAX_PAGES {
+            let mut direct = self.direct.wlock();
+            if idx >= direct.len() {
+                direct.resize(idx + 1, None);
+            }
+            direct[idx] = Some(page.clone());
+            self.pages.wlock().insert(offset, page);
+        } else {
+            self.pages.wlock().insert(offset, page);
+        }
     }
     pub fn update_end(&self, offset: usize) {
         let end = self.end.load(Ordering::Acquire);
@@ -224,6 +254,11 @@ impl PageCache {
     /// reduce the cache size if given size is smaller
     pub fn truncate(&self, tsize: usize) -> usize {
         if self.end() > tsize {
+            let keep = tsize.div_ceil(PAGE_SIZE);
+            let mut direct = self.direct.wlock();
+            if direct.len() > keep {
+                direct.truncate(keep);
+            }
             let mut remove_page_idxs = Vec::new();
             let mut pages = self.pages.wlock();
             for (&offset, _) in pages.iter() {
@@ -234,12 +269,6 @@ impl PageCache {
             let removed = remove_page_idxs.len();
             for page_idx in remove_page_idxs {
                 pages.remove(&page_idx);
-            }
-            drop(pages);
-            let keep = tsize.div_ceil(PAGE_SIZE);
-            let mut direct = self.direct.wlock();
-            if direct.len() > keep {
-                direct.truncate(keep);
             }
             self.end.store(tsize, Ordering::Release);
             return removed;

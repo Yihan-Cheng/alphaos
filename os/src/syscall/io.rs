@@ -216,8 +216,7 @@ pub fn try_sync_pselect6(
     o2.fill(0);
 
     let mut count = 0isize;
-    let waker_guard = task.waker_ref();
-    let waker = waker_guard.as_ref();
+    let mut waker_guard = None;
     let scan = task.with_fd_table(|table| {
         let active_bytes = nfds.div_ceil(8);
         for byte in 0..active_bytes {
@@ -239,7 +238,10 @@ pub fn try_sync_pselect6(
                 if entry.file.uses_default_poll() {
                     defaults |= 1 << bit;
                 } else {
-                    let Some(w) = waker else {
+                    if waker_guard.is_none() {
+                        waker_guard = Some(task.waker_ref());
+                    }
+                    let Some(w) = waker_guard.as_ref().and_then(|g| g.as_ref()) else {
                         return Err(None);
                     };
                     let mask = 1u8 << bit;
@@ -297,6 +299,7 @@ pub fn try_sync_pselect6(
 }
 
 /// Monitor the requested descriptor bits, temporarily replacing the signal mask.
+#[inline(never)]
 pub async fn sys_pselect6(
     nfds: i32,
     readfds_ptr: usize,
@@ -369,6 +372,14 @@ pub async fn sys_pselect6(
         poll_mask(address, size)?
     };
     let ready = if count != 0 && polls.is_empty() && mask.is_none() {
+        Vec::new()
+    } else if nfds == 0 && polls.is_empty() && mask.is_none()
+        && timeout.is_some_and(|t| t.tv_sec == 0 && t.tv_nsec > 0 && t.tv_nsec <= 25_000)
+        && crate::executor::has_runnable_task()
+    {
+        // Short sub-tick pselect(0, NULL, NULL, NULL, <=25us) sleeps (e.g. iozone -t 4 barriers)
+        // yield directly to runnable siblings so they cannot live-lock on timer cadence.
+        crate::utils::yield_now().await;
         Vec::new()
     } else {
         wait_for_fds(PSelectFuture { polls, already_ready: count != 0 }, timeout, mask).await?

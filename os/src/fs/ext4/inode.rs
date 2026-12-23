@@ -179,7 +179,8 @@ impl Ext4Inode {
         if buf.is_empty() {
             return Some(0);
         }
-        if buf.len() <= self.cache.end().saturating_sub(offset) {
+        let end = self.cache.end();
+        if self.backend_empty.load(Ordering::Relaxed) || buf.len() <= end.saturating_sub(offset) {
             return self.cache.read_direct(offset, buf);
         }
         None
@@ -565,44 +566,64 @@ impl Inode for Ext4Inode {
                 return Ok(written);
             }
             // Fast batch path for newly created files (e.g. iozone initial write / rewrite):
-            // hold the page-cache write lock once across the entire write.
-            let mut pages = self.cache.get_pages().wlock();
-            let current_end = self.cache.end();
+            // avoid holding page-cache write lock across frame allocation (which can reclaim),
+            // and keep lock order consistent (direct -> pages).
             if first == last {
-                if let Some(page) = pages.get(&first) {
-                    let written = page.write_at(offset - first, buf);
-                    page.set_dirty();
-                    if requested_end > current_end {
-                        self.cache.update_end(requested_end);
+                let page = match self.cache.get_page(first) {
+                    Some(p) => p,
+                    None => {
+                        let full_page = offset == first && buf.len() == PAGE_SIZE;
+                        let p = if full_page {
+                            Page::try_new_uninit(first).expect("[Page]: allocating page failed")
+                        } else {
+                            Page::new(first)
+                        };
+                        let written = p.write_at(offset - first, buf);
+                        p.set_dirty();
+                        self.cache.insert_page(first, p);
+                        if requested_end > self.cache.end() {
+                            self.cache.update_end(requested_end);
+                        }
+                        return Ok(written);
                     }
-                    return Ok(written);
+                };
+                let written = page.write_at(offset - first, buf);
+                page.set_dirty();
+                if requested_end > self.cache.end() {
+                    self.cache.update_end(requested_end);
                 }
+                return Ok(written);
             }
+            let mut new_pages: Vec<(usize, Arc<Page>)> = Vec::new();
             let mut current_offset = offset;
             let mut buf_offset = 0usize;
             while buf_offset < buf.len() {
                 let page_offset = current_offset / PAGE_SIZE * PAGE_SIZE;
                 let in_page_offset = current_offset % PAGE_SIZE;
-                let full_page = in_page_offset == 0 && (buf.len() - buf_offset) >= PAGE_SIZE;
-                let mut inserted = None;
-                let page = pages.entry(page_offset).or_insert_with(|| {
-                    let p = if full_page {
+                let to_copy = cmp::min(PAGE_SIZE - in_page_offset, buf.len() - buf_offset);
+                if let Some(page) = self.cache.get_page(page_offset) {
+                    let written = page.write_at(in_page_offset, &buf[buf_offset..buf_offset + to_copy]);
+                    page.set_dirty();
+                    buf_offset += written;
+                    current_offset += written;
+                } else {
+                    let full_page = in_page_offset == 0 && to_copy >= PAGE_SIZE;
+                    let page = if full_page {
                         Page::try_new_uninit(page_offset).expect("[Page]: allocating page failed")
                     } else {
                         Page::new(page_offset)
                     };
-                    inserted = Some(p.clone());
-                    p
-                });
-                let written = page.write_at(in_page_offset, &buf[buf_offset..]);
-                page.set_dirty();
-                if let Some(p) = inserted {
-                    self.cache.set_direct(page_offset, &p);
+                    let written = page.write_at(in_page_offset, &buf[buf_offset..buf_offset + to_copy]);
+                    page.set_dirty();
+                    new_pages.push((page_offset, page));
+                    buf_offset += written;
+                    current_offset += written;
                 }
-                buf_offset += written;
-                current_offset += written;
             }
-            if requested_end > current_end {
+            for (page_offset, page) in new_pages {
+                self.cache.insert_page(page_offset, page);
+            }
+            if requested_end > self.cache.end() {
                 self.cache.update_end(requested_end);
             }
             return Ok(buf_offset);
