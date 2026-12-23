@@ -126,10 +126,15 @@ impl TaskControlBlock {
     /// before a task return form kernel to user
     /// and make correspond handle action
     /// if return true, need to restart the system call if it returns SIGINTR
-    pub fn check_and_handle(self: &Arc<Self>, mut is_intr: bool, old_a0: usize) {
-        if !self.signal_work.load(Ordering::Acquire) {
-            return;
+    #[inline(always)]
+    pub fn check_and_handle(self: &Arc<Self>, is_intr: bool, old_a0: usize) {
+        if self.signal_work.load(Ordering::Acquire) {
+            self.handle_pending_signals(is_intr, old_a0);
         }
+    }
+
+    #[inline(never)]
+    fn handle_pending_signals(self: &Arc<Self>, mut is_intr: bool, old_a0: usize) {
         loop {
             let mut sig_manager = self.sig_manager.lock();
             if let Some(sig) = sig_manager.dequeue_one() {
@@ -189,9 +194,11 @@ impl TaskControlBlock {
                         ucontext.uc_stack = stack;
                     }
 
+                    let mut vm = self.get_vm_space().lock();
                     let Some(dst) = UserPtrRaw::new(new_sp as *mut UContext)
-                        .ensure_write(&mut self.get_vm_space().lock())
+                        .ensure_write(&mut vm)
                     else {
+                        drop(vm);
                         drop(sig_manager);
                         log::warn!(
                             "[check_and_handle] invalid signal stack pointer {:#x}, terminating with SIGSEGV",
@@ -218,8 +225,9 @@ impl TaskControlBlock {
                         siginfo_v._pad[1] = sig.si_pid.unwrap_or(0) as i32;
                         new_sp = (new_sp - size_of::<LinuxSigInfo>()) & !0xf;
                         let Some(dst) = UserPtrRaw::new(new_sp as *mut LinuxSigInfo)
-                            .ensure_write(&mut self.get_vm_space().lock())
+                            .ensure_write(&mut vm)
                         else {
+                            drop(vm);
                             drop(sig_manager);
                             core_sig_handler(SIGSEGV as i32);
                             break;
@@ -227,6 +235,7 @@ impl TaskControlBlock {
                         dst.write(siginfo_v);
                         trap_cx.set_arg_nth(1, new_sp);
                     }
+                    drop(vm);
 
                     *trap_cx.sepc() = sig_action.sa.sa_handler;
                     *trap_cx.sp() = new_sp;
@@ -263,6 +272,7 @@ impl TaskControlBlock {
                 }
                 if let Some(saved) = sig_manager.saved_sigmask.take() {
                     sig_manager.blocked_sigs = saved;
+                    sig_manager.wake_sigs = !saved;
                 }
                 break;
             }

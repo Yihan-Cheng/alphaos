@@ -101,14 +101,22 @@ impl TrapContextHal for TrapContext {
         argv: usize,
         envp: usize,
     ) -> Self {
-        // set CPU privilege to User after trapping back
+        // set CPU privilege to User with interrupts enabled after trapping back
         unsafe {
             sstatus::set_spp(SPP::User);
+            sstatus::set_spie();
             Instruction::disable_interrupt();
+        }
+        let mut sstatus_val = sstatus::read();
+        // Reset FS from Dirty (0b11) to Clean (0b10) so new tasks do not trigger
+        // spurious FP saves before executing any floating-point instruction.
+        if sstatus_val.fs() == FS::Dirty {
+            let bits: usize = unsafe { core::mem::transmute(sstatus_val) };
+            sstatus_val = unsafe { core::mem::transmute((bits & !(0b11 << 13)) | (0b10 << 13)) };
         }
         let mut cx = Self {
             x: [0; 32],
-            sstatus: sstatus::read(),
+            sstatus: sstatus_val,
             sepc: entry,
             // saved in ___restore
             kernel_sp: 0,
@@ -177,6 +185,14 @@ impl TrapContextHal for TrapContext {
     #[inline]
     fn fx_yield_task(&mut self) {
         self.user_fx.yield_task();
+        // After saving (or when clean), mark saved sstatus.FS = Clean (0b10)
+        // so __restore re-enters userspace with FS=Clean. If userspace touches
+        // no FP registers in its next slice, hardware leaves FS=Clean and
+        // avoids a redundant 32-register fsd save on the next switch.
+        if self.sstatus.fs() == FS::Dirty {
+            let bits: usize = unsafe { core::mem::transmute(self.sstatus) };
+            self.sstatus = unsafe { core::mem::transmute((bits & !(0b11 << 13)) | (0b10 << 13)) };
+        }
     }
 
     fn fx_encounter_signal(&mut self){

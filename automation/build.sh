@@ -14,7 +14,7 @@ esac
 python3 automation/prepare_baseline.py
 python3 automation/prepare_native_tools.py
 # Pin target settings here; package build.rs chooses an immutable linker script.
-export RUSTFLAGS='-Cforce-frame-pointers=yes'
+export RUSTFLAGS='-Cforce-frame-pointers=no'
 if [[ "$arch" == loongarch64 ]]; then
   export RUSTFLAGS="$RUSTFLAGS -Ctarget-feature=-lsx,-lasx"
 fi

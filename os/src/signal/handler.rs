@@ -86,11 +86,7 @@ pub fn cont_sig_handler(signo: i32) {
         let mut resumed = false;
         for t in tg.iter() {
             if t.is_stopped() {
-                // The thread delivering SIGCONT is already running. Queuing
-                // it again would spuriously resume its next blocking call.
-                if t.tid() != task.tid() {
-                    t.wake();
-                }
+                t.wake();
                 t.set_running();
                 resumed = true;
             }

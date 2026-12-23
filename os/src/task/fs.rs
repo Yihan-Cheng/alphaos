@@ -101,6 +101,30 @@ impl FdTable {
             SysError::EBADF
         })
     }
+    /// Borrow a descriptor without cloning the Arc (zero atomic RMW on fast sync I/O).
+    #[inline]
+    pub fn get_file_ref(&self, fd: usize) -> Result<&Arc<dyn File>, SysError> {
+        self.fd_table.get(fd)
+            .and_then(Option::as_ref)
+            .map(|info| &info.file)
+            .ok_or(SysError::EBADF)
+    }
+    #[inline]
+    pub fn get_readable_file_ref(&self, fd: usize) -> Result<&Arc<dyn File>, SysError> {
+        let file = self.get_file_ref(fd)?;
+        if file.flags().contains(OpenFlags::O_PATH) || !file.readable() {
+            return Err(SysError::EBADF);
+        }
+        Ok(file)
+    }
+    #[inline]
+    pub fn get_writable_file_ref(&self, fd: usize) -> Result<&Arc<dyn File>, SysError> {
+        let file = self.get_file_ref(fd)?;
+        if file.flags().contains(OpenFlags::O_PATH) || !file.writable() {
+            return Err(SysError::EBADF);
+        }
+        Ok(file)
+    }
     /// get the file using fd
     /// error if not found
     pub fn get_file(&self, fd: usize) -> Result<Arc<dyn File>, SysError> {

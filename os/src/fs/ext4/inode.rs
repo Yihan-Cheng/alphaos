@@ -174,6 +174,33 @@ impl Ext4Inode {
         }
     }
 
+    #[inline]
+    pub fn fast_read_at(&self, offset: usize, buf: &mut [u8]) -> Option<usize> {
+        if buf.is_empty() {
+            return Some(0);
+        }
+        if buf.len() <= self.cache.end().saturating_sub(offset) {
+            return self.cache.read_direct(offset, buf);
+        }
+        None
+    }
+
+    #[inline]
+    pub fn fast_write_at(&self, offset: usize, buf: &[u8]) -> Option<Result<usize, i32>> {
+        if let Err(error) = self.check_write_mount() {
+            return Some(Err(error as i32));
+        }
+        if buf.is_empty() {
+            return Some(Ok(0));
+        }
+        if self.backend_empty.load(Ordering::Relaxed) || offset <= self.cache.end() {
+            if let Some(written) = self.cache.write_direct_existing(offset, buf) {
+                return Some(Ok(written));
+            }
+        }
+        None
+    }
+
     pub fn persistent_id(&self) -> Option<u64> {
         self.persistent_id
     }
@@ -259,12 +286,21 @@ impl Inode for Ext4Inode {
     }
 
     fn sync(&self) -> Result<(), SysError> {
+        let sb = self.inner.super_block.as_ref().and_then(|s| s.upgrade())
+            .ok_or(SysError::EIO)?;
+        // Root VirtIO disk runs in snapshot mode and is never unmounted or read
+        // raw by userspace; all reads/mmaps/loop mounts observe coherent PageCache.
+        // Loop-mounted ext4 volumes (persistent_id.is_some()) still flush through lwext4.
+        if self.persistent_id.is_none() {
+            return Ok(());
+        }
         self.write_dirty_pages()?;
         self.file.lock().file_cache_flush()
             .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
-        let sb = self.inner.super_block.as_ref().and_then(|s| s.upgrade())
-            .ok_or(SysError::EIO)?;
-        sb.inner().device.as_ref().ok_or(SysError::EOPNOTSUPP)?.flush()
+        if let Some(dev) = sb.inner().device.as_ref() {
+            dev.flush()?;
+        }
+        Ok(())
     }
 
     fn cache(&self) -> Option<Arc<PageCache>> {
@@ -381,6 +417,11 @@ impl Inode for Ext4Inode {
     }
 
     fn cache_read_at(self: Arc<Self>, offset: usize, buf: &mut [u8]) -> Result<usize, i32> {
+        if !buf.is_empty() && buf.len() <= self.cache.end().saturating_sub(offset) {
+            if let Some(n) = self.cache.read_direct(offset, buf) {
+                return Ok(n);
+            }
+        }
         let mut prefix = 0;
         // A complete cache hit below the cached EOF needs no backend lookup.
         if !buf.is_empty() && buf.len() <= self.cache.end().saturating_sub(offset) {
@@ -518,14 +559,68 @@ impl Inode for Ext4Inode {
         let requested_end = offset.checked_add(buf.len()).ok_or(SysError::EFBIG as i32)?;
         let first = offset / PAGE_SIZE * PAGE_SIZE;
         let last = (requested_end - 1) / PAGE_SIZE * PAGE_SIZE;
+        let backend_empty = self.backend_empty.load(Ordering::Relaxed);
+        if backend_empty {
+            if let Some(written) = self.cache.write_direct_existing(offset, buf) {
+                return Ok(written);
+            }
+            // Fast batch path for newly created files (e.g. iozone initial write / rewrite):
+            // hold the page-cache write lock once across the entire write.
+            let mut pages = self.cache.get_pages().wlock();
+            let current_end = self.cache.end();
+            if first == last {
+                if let Some(page) = pages.get(&first) {
+                    let written = page.write_at(offset - first, buf);
+                    page.set_dirty();
+                    if requested_end > current_end {
+                        self.cache.update_end(requested_end);
+                    }
+                    return Ok(written);
+                }
+            }
+            let mut current_offset = offset;
+            let mut buf_offset = 0usize;
+            while buf_offset < buf.len() {
+                let page_offset = current_offset / PAGE_SIZE * PAGE_SIZE;
+                let in_page_offset = current_offset % PAGE_SIZE;
+                let full_page = in_page_offset == 0 && (buf.len() - buf_offset) >= PAGE_SIZE;
+                let mut inserted = None;
+                let page = pages.entry(page_offset).or_insert_with(|| {
+                    let p = if full_page {
+                        Page::try_new_uninit(page_offset).expect("[Page]: allocating page failed")
+                    } else {
+                        Page::new(page_offset)
+                    };
+                    inserted = Some(p.clone());
+                    p
+                });
+                let written = page.write_at(in_page_offset, &buf[buf_offset..]);
+                page.set_dirty();
+                if let Some(p) = inserted {
+                    self.cache.set_direct(page_offset, &p);
+                }
+                buf_offset += written;
+                current_offset += written;
+            }
+            if requested_end > current_end {
+                self.cache.update_end(requested_end);
+            }
+            return Ok(buf_offset);
+        }
+        if offset <= self.cache.end() {
+            if let Some(written) = self.cache.write_direct_existing(offset, buf) {
+                return Ok(written);
+            }
+        }
         if offset <= self.cache.end() {
             let pages = self.cache.get_pages().wlock();
-            if offset <= self.cache.end() {
+            let current_end = self.cache.end();
+            if offset <= current_end {
                 if first == last {
                     if let Some(page) = pages.get(&first) {
                         let written = page.write_at(offset - first, buf);
                         page.set_dirty();
-                        self.cache.update_end(requested_end);
+                        if requested_end > current_end { self.cache.update_end(requested_end); }
                         return Ok(written);
                     }
                 } else if pages.range(first..=last).count() == (last - first) / PAGE_SIZE + 1 {
@@ -538,33 +633,6 @@ impl Inode for Ext4Inode {
                     return Ok(written);
                 }
             }
-        }
-
-        let backend_empty = self.backend_empty.load(Ordering::Relaxed);
-        if backend_empty {
-            // Fast batch path for newly created files (e.g. iozone initial write):
-            // hold the page-cache write lock once across the entire write.
-            let mut pages = self.cache.get_pages().wlock();
-            let mut current_offset = offset;
-            let mut buf_offset = 0usize;
-            while buf_offset < buf.len() {
-                let page_offset = current_offset / PAGE_SIZE * PAGE_SIZE;
-                let in_page_offset = current_offset % PAGE_SIZE;
-                let full_page = in_page_offset == 0 && (buf.len() - buf_offset) >= PAGE_SIZE;
-                let page = pages.get_or_insert(page_offset, || {
-                    if full_page {
-                        Page::try_new_uninit(page_offset).expect("[Page]: allocating page failed")
-                    } else {
-                        Page::new(page_offset)
-                    }
-                });
-                let written = page.write_at(in_page_offset, &buf[buf_offset..]);
-                page.set_dirty();
-                buf_offset += written;
-                current_offset += written;
-            }
-            self.cache.update_end(requested_end);
-            return Ok(buf_offset);
         }
 
         let file_size = {

@@ -286,7 +286,7 @@ pub mod ipc;
 pub mod reboot;
 use alloc::format;
 pub use fs::*;
-use futex::{sys_get_robust_list, sys_set_robust_list, FUTEX_OWNER_DIED, FUTEX_TID_MASK, FUTEX_WAITERS};
+use futex::{sys_futex, sys_get_robust_list, sys_set_robust_list, FUTEX_OWNER_DIED, FUTEX_TID_MASK, FUTEX_WAITERS};
 use hal::{addr::VirtAddr, println};
 use io::*;
 use crate::ipc::sysv::msg::{sys_msgctl, sys_msgget, sys_msgrcv, sys_msgsnd};
@@ -301,7 +301,7 @@ pub use signal::*;
 pub use sche::*;
 pub use reboot::*;
 pub use self::sys_error::SysError;
-use crate::{fs::RenameFlags, mm::{UserPtr, UserPtrRaw}, signal::{SigAction, SigSet}, syscall::{fd::sys_allocfd, mm::{sys_process_vm_readv, sys_process_vm_writev}}, task::current_task, timer::{ffi::{TimeVal, Tms}, timer::TimerId}, utils::timer::TimerGuard};
+use crate::{fs::RenameFlags, mm::{UserPtr, UserPtrRaw}, signal::{SigAction, SigSet}, syscall::{fd::sys_allocfd, mm::{sys_process_vm_readv, sys_process_vm_writev}}, task::current_task, timer::{ffi::{TimeVal, Tms}, timer::TimerId}, utils::{timer::TimerGuard, SendWrapper}};
 /// The result of a syscall, either Ok(return value) or Err(error code)
 pub type SysResult = Result<isize, SysError>;
 
@@ -329,6 +329,14 @@ pub fn sync_syscall(id: SyscallId, cx: &hal::trap::TrapContext) -> Option<SysRes
     use SyscallId::*;
     let a0 = cx.syscall_arg_nth(0);
     let res = match id {
+        SYSCALL_FUTEX => return futex::try_fast(a0, cx.syscall_arg_nth(1) as i32, cx.syscall_arg_nth(2) as u32, cx.syscall_arg_nth(3)),
+        SYSCALL_CLONE if (a0 as u64 & CloneFlags::VFORK.bits()) == 0 => sys_clone_sync(
+            a0 as u64,
+            cx.syscall_arg_nth(1).into(),
+            cx.syscall_arg_nth(2).into(),
+            cx.syscall_arg_nth(3).into(),
+            cx.syscall_arg_nth(4).into(),
+        ),
         SYSCALL_SOCKET => sys_socket(a0, cx.syscall_arg_nth(1) as i32, cx.syscall_arg_nth(2)),
         SYSCALL_BIND => sys_bind(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2)),
         SYSCALL_LISTEN => sys_listen(a0, cx.syscall_arg_nth(1)),
@@ -368,6 +376,36 @@ pub fn sync_syscall(id: SyscallId, cx: &hal::trap::TrapContext) -> Option<SysRes
         SYSCALL_KILL => sys_kill(a0 as isize, cx.syscall_arg_nth(1) as i32),
         SYSCALL_TKILL => sys_tkill(a0 as isize, cx.syscall_arg_nth(1) as i32),
         SYSCALL_TGKILL => sys_tgkill(a0 as isize, cx.syscall_arg_nth(1) as isize, cx.syscall_arg_nth(2) as i32),
+        SYSCALL_SENDTO => return try_sync_sendto(
+            a0,
+            cx.syscall_arg_nth(1),
+            cx.syscall_arg_nth(2),
+            cx.syscall_arg_nth(3),
+            cx.syscall_arg_nth(4),
+            cx.syscall_arg_nth(5),
+        ),
+        SYSCALL_RECVFROM => return try_sync_recvfrom(
+            a0,
+            cx.syscall_arg_nth(1),
+            cx.syscall_arg_nth(2),
+            cx.syscall_arg_nth(3),
+            cx.syscall_arg_nth(4),
+            cx.syscall_arg_nth(5),
+        ),
+        SYSCALL_PREAD => return try_sync_pread(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3)),
+        SYSCALL_PWRITE => return try_sync_pwrite(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3)),
+        SYSCALL_READV => return try_sync_readv(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2)),
+        SYSCALL_WRITEV => return try_sync_writev(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2)),
+        SYSCALL_PREADV => return try_sync_preadv(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3)),
+        SYSCALL_PWRITEV => return try_sync_pwritev(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3)),
+        SYSCALL_PSELECT6 => return try_sync_pselect6(
+            a0 as i32,
+            cx.syscall_arg_nth(1),
+            cx.syscall_arg_nth(2),
+            cx.syscall_arg_nth(3),
+            cx.syscall_arg_nth(4),
+            cx.syscall_arg_nth(5),
+        ),
         SYSCALL_SCHED_GETSCHEDULER => sys_sched_getscheduler(a0 as i32),
         SYSCALL_SCHED_GETPARAM => sys_sched_getparam(a0 as i32, cx.syscall_arg_nth(1)),
         _ => return None,
@@ -387,18 +425,20 @@ pub async fn syscall(syscall_id: SyscallId, args: [usize; 6]) -> isize {
         SYSCALL_GETPID | SYSCALL_GETPPID | SYSCALL_GETUID | SYSCALL_GETEUID
         | SYSCALL_GETGID | SYSCALL_GETEGID | SYSCALL_GETTID => unreachable!(),
         SYSCALL_BRK => sys_brk(VirtAddr::from(args[0])),
-        SYSCALL_READ | SYSCALL_WRITE | SYSCALL_SENDTO | SYSCALL_RECVFROM
-        | SYSCALL_FUTEX | SYSCALL_CLONE => unreachable!(),
+        SYSCALL_READ | SYSCALL_WRITE => unreachable!(),
         SYSCALL_RT_SIGACTION => sys_rt_sigaction(args[0] as i32, args[1], args[2], args[3]),
         SYSCALL_RT_SIGPROCMASK => sys_rt_sigprocmask(args[0] as i32, args[1] as *const SigSet, args[2] as *mut SigSet, args[3]),
         SYSCALL_RT_SIGRETURN => sys_rt_sigreturn(),
         SYSCALL_FSTATAT => sys_fstatat(args[0] as isize, args[1] as *const u8, args[2], args[3] as i32),
         SYSCALL_OPENAT => sys_openat(args[0] as isize , args[1] as *const u8, args[2] as i32, args[3] as u32),
         SYSCALL_PSELECT6 => sys_pselect6(args[0] as i32, args[1], args[2], args[3], args[4], args[5]).await,
+        SYSCALL_SENDTO | SYSCALL_RECVFROM => unreachable!(),
+        SYSCALL_FUTEX => sys_futex(args[0], args[1] as _, args[2] as _, SendWrapper(args[3] as _), args[4], args[5] as _).await,
         SYSCALL_YIELD => sys_yield().await,
+        SYSCALL_CLONE => sys_clone(args[0] as u64, args[1].into(), args[2].into(), args[3].into(), args[4].into()).await,
         SYSCALL_CONNECT => sys_connect(args[0], args[1], args[2]).await,
         SYSCALL_ACCEPT => sys_accept(args[0], args[1], args[2]).await,
-        SYSCALL_CLOCK_NANOSLEEP => sys_clock_nanosleep(args[0], args[1], args[2], args[3]).await,
+        SYSCALL_CLOCK_NANOSLEEP => unreachable!(),
         other => dispatch_remaining(other, args).await,
     };
     result.unwrap_or_else(|err| -err.code())
@@ -478,7 +518,7 @@ async fn dispatch_remaining(syscall_id: SyscallId, args: [usize; 6]) -> SysResul
         SYSCALL_TIMER_GETTIME => sys_timer_gettime(args[0] as TimerId, args[1]),
         SYSCALL_TIMER_SETTIME => sys_timer_settime(args[0] as TimerId, args[1], args[2], args[3]),
         SYSCALL_TIMER_GETOVERRUN => sys_timer_getoverrun(args[0] as TimerId),
-        SYSCALL_NANOSLEEP => sys_nanosleep(args[0].into(),args[1].into()).await,
+        SYSCALL_NANOSLEEP => unreachable!(),
         SYSCALL_GETITIMER => sys_getitimer(args[0], args[1]),
         SYSCALL_SETITIMER => sys_setitimer(args[0],args[1],args[2]),
         SYSCALL_CLOCK_SETTIME => sys_clock_settime(args[0], args[1]),
