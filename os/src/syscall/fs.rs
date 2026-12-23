@@ -1598,31 +1598,40 @@ pub fn try_sync_writev(fd: usize, iov: usize, iovcnt: usize) -> Option<SysResult
     let mut cx = core::task::Context::from_waker(waker);
 
     let mut local_iov = [IoVec { base: 0, len: 0 }; FAST_IOV_STACK];
+    let mut slices = core::array::from_fn::<_, FAST_IOV_STACK, _>(|_| None);
+    let limit = i32::MAX as usize & !(PAGE_SIZE - 1);
     {
         let mut vm = task.get_vm_space().lock();
         let Some(iovs) = UserSliceRaw::new(iov as *const IoVec, iovcnt).ensure_read(&mut vm) else {
             return Some(Err(SysError::EFAULT));
         };
         local_iov[..iovcnt].copy_from_slice(iovs.to_ref());
-    }
-    if local_iov[..iovcnt].iter().any(|e| (e.len as isize) < 0) {
-        return Some(Err(SysError::EINVAL));
+        let mut planned = 0usize;
+        for i in 0..iovcnt {
+            let entry = local_iov[i];
+            if (entry.len as isize) < 0 {
+                return Some(Err(SysError::EINVAL));
+            }
+            let len = entry.len.min(limit - planned);
+            if len == 0 {
+                continue;
+            }
+            let Some(data) = UserSliceRaw::new(entry.base as *const u8, len).ensure_read(&mut vm) else {
+                return Some(Err(SysError::EFAULT));
+            };
+            slices[i] = Some((data, len));
+            planned += len;
+            if planned == limit {
+                break;
+            }
+        }
     }
     let mut written = 0usize;
-    let limit = i32::MAX as usize & !(PAGE_SIZE - 1);
-    for entry in &local_iov[..iovcnt] {
-        let len = entry.len.min(limit - written);
-        if len == 0 {
-            continue;
-        }
-        let data = UserSliceRaw::new(entry.base as *const u8, len)
-            .ensure_read(&mut task.get_vm_space().lock());
-        let res = match data {
-            Some(d) => match io.poll_write(&mut cx, d.to_ref()) {
-                Poll::Ready(r) => r,
-                Poll::Pending => Err(SysError::EAGAIN),
-            },
-            None => Err(SysError::EFAULT),
+    for i in 0..iovcnt {
+        let Some((d, len)) = slices[i].take() else { continue };
+        let res = match io.poll_write(&mut cx, d.to_ref()) {
+            Poll::Ready(r) => r,
+            Poll::Pending => Err(SysError::EAGAIN),
         };
         match res {
             Ok(count) => {
