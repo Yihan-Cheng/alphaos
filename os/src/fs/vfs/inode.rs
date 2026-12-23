@@ -203,8 +203,8 @@ pub trait Inode: DowncastSync {
     fn rename(&self, _target: &str, _new_inode: Option<Arc<dyn Inode>>) -> Result<(), SysError> {
         Err(SysError::EINVAL)
     }
-    /// set all cached pages clean when unlink
-    fn clean_cached(&self) {
+    /// Called after the backend has successfully removed the name.
+    fn on_unlinked(&self) {
         // do nothing
     }
 }

@@ -259,17 +259,20 @@ impl PageCache {
             if direct.len() > keep {
                 direct.truncate(keep);
             }
-            let mut remove_page_idxs = Vec::new();
             let mut pages = self.pages.wlock();
-            for (&offset, _) in pages.iter() {
-                if offset >= tsize {
-                    remove_page_idxs.push(offset);
+            let before = pages.len();
+            if tsize == 0 {
+                pages.clear();
+            } else {
+                pages.retain(|&offset, _| offset < tsize);
+                let tail = tsize % PAGE_SIZE;
+                if tail != 0 {
+                    if let Some(page) = pages.get(&(tsize - tail)) {
+                        page.zero_tail(tail);
+                    }
                 }
             }
-            let removed = remove_page_idxs.len();
-            for page_idx in remove_page_idxs {
-                pages.remove(&page_idx);
-            }
+            let removed = before - pages.len();
             self.end.store(tsize, Ordering::Release);
             return removed;
         }

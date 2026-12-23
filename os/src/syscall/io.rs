@@ -154,7 +154,7 @@ pub fn try_sync_pselect6(
 ) -> Option<SysResult> {
     const MAX_FDS: usize = crate::task::fs::MAX_FDS;
     const SET_CAP: usize = MAX_FDS.div_ceil(8);
-    if sigmask_ptr != 0 {
+    if nfds == 0 || sigmask_ptr != 0 {
         return None;
     }
     if nfds < 0 || nfds as usize > MAX_FDS {
@@ -164,25 +164,16 @@ pub fn try_sync_pselect6(
     let nfds = nfds as usize;
     let bytes = nfds.div_ceil(usize::BITS as usize) * size_of::<usize>();
     let pointers = [readfds_ptr, writefds_ptr, exceptfds_ptr];
-    let mut sets = [
-        core::mem::MaybeUninit::<[u8; SET_CAP]>::uninit(),
-        core::mem::MaybeUninit::<[u8; SET_CAP]>::uninit(),
-        core::mem::MaybeUninit::<[u8; SET_CAP]>::uninit(),
-    ];
+    let mut sets = [[0u8; SET_CAP]; 3];
     let timeout;
     {
         let mut vm = task.get_vm_space().lock();
-        for (set_uninit, ptr) in sets.iter_mut().zip(pointers) {
-            let dst = unsafe {
-                core::slice::from_raw_parts_mut(set_uninit.as_mut_ptr() as *mut u8, bytes)
-            };
+        for (set, ptr) in sets.iter_mut().zip(pointers) {
             if ptr != 0 && bytes != 0 {
                 let Some(input) = UserSliceRaw::new(ptr as *const u8, bytes).ensure_read(&mut vm) else {
                     return Some(Err(SysError::EFAULT));
                 };
-                dst.copy_from_slice(input.to_ref());
-            } else if bytes != 0 {
-                dst.fill(0);
+                set[..bytes].copy_from_slice(input.to_ref());
             }
         }
         timeout = if timeout_ptr == 0 {
@@ -199,21 +190,9 @@ pub fn try_sync_pselect6(
         };
     }
 
-    let s0 = unsafe { core::slice::from_raw_parts(sets[0].as_ptr() as *const u8, bytes) };
-    let s1 = unsafe { core::slice::from_raw_parts(sets[1].as_ptr() as *const u8, bytes) };
-    let s2 = unsafe { core::slice::from_raw_parts(sets[2].as_ptr() as *const u8, bytes) };
-
-    let mut out_uninit = [
-        core::mem::MaybeUninit::<[u8; SET_CAP]>::uninit(),
-        core::mem::MaybeUninit::<[u8; SET_CAP]>::uninit(),
-        core::mem::MaybeUninit::<[u8; SET_CAP]>::uninit(),
-    ];
-    let o0 = unsafe { core::slice::from_raw_parts_mut(out_uninit[0].as_mut_ptr() as *mut u8, bytes) };
-    let o1 = unsafe { core::slice::from_raw_parts_mut(out_uninit[1].as_mut_ptr() as *mut u8, bytes) };
-    let o2 = unsafe { core::slice::from_raw_parts_mut(out_uninit[2].as_mut_ptr() as *mut u8, bytes) };
-    o0.fill(0);
-    o1.fill(0);
-    o2.fill(0);
+    let [s0, s1, s2] = &sets;
+    let mut output = [[0u8; SET_CAP]; 3];
+    let [o0, o1, o2] = &mut output;
 
     let mut count = 0isize;
     let mut waker_guard = None;
@@ -224,7 +203,9 @@ pub fn try_sync_pselect6(
             if bits == 0 {
                 continue;
             }
-            let mut defaults = 0u8;
+            let valid = 0xffu8 >> (8 - (nfds - byte * 8).min(8));
+            let mut defaults = table.default_poll_byte(byte) & valid;
+            bits &= !defaults;
             while bits != 0 {
                 let bit = bits.trailing_zeros() as usize;
                 let fd = byte * 8 + bit;
@@ -291,7 +272,7 @@ pub fn try_sync_pselect6(
                 let Some(dst) = UserSliceRaw::new(ptr as *mut u8, bytes).ensure_write(&mut vm) else {
                     return Some(Err(SysError::EFAULT));
                 };
-                dst.to_mut().copy_from_slice(out_slice);
+                dst.to_mut().copy_from_slice(&out_slice[..bytes]);
             }
         }
     }
@@ -314,6 +295,27 @@ pub async fn sys_pselect6(
     }
     let task = current_task().unwrap();
     let nfds = nfds as usize;
+    if nfds == 0 && sigmask_ptr == 0 && timeout_ptr != 0 {
+        let spec = poll_timeout(timeout_ptr)?.ok_or(SysError::EINVAL)?;
+        if spec.tv_sec == 0 && spec.tv_nsec <= 100_000 {
+            if spec.tv_nsec == 0 {
+                return Ok(0);
+            }
+            // A sub-tick sleep can expire before its first timer poll.
+            // Give peers a turn, then honor the original deadline and signals.
+            let duration: core::time::Duration = spec.into();
+            let deadline = get_current_time_duration() + duration;
+            if crate::executor::has_runnable_task() {
+                crate::utils::yield_now().await;
+            }
+            if task.with_sig_manager(|m| m.check_pending_flag(!(m.blocked_sigs | m.ignored_sets())))
+                || !crate::timer::timed_task::suspend_clock_sleep(task, deadline).await.is_zero()
+            {
+                return Err(SysError::EINTR);
+            }
+            return Ok(0);
+        }
+    }
     let bytes = nfds.div_ceil(usize::BITS as usize) * size_of::<usize>();
     let pointers = [readfds_ptr, writefds_ptr, exceptfds_ptr];
     let events = [PollEvents::IN, PollEvents::OUT, PollEvents::PRI];
@@ -331,7 +333,9 @@ pub async fn sys_pselect6(
     task.with_fd_table(|table| {
         for byte in 0..nfds.div_ceil(8) {
             let mut bits = sets[0][byte] | sets[1][byte] | sets[2][byte];
-            let mut defaults = 0u8;
+            let valid = 0xffu8 >> (8 - (nfds - byte * 8).min(8));
+            let mut defaults = table.default_poll_byte(byte) & valid;
+            bits &= !defaults;
             while bits != 0 {
                 let bit = bits.trailing_zeros() as usize;
                 let fd = byte * 8 + bit;
@@ -372,14 +376,6 @@ pub async fn sys_pselect6(
         poll_mask(address, size)?
     };
     let ready = if count != 0 && polls.is_empty() && mask.is_none() {
-        Vec::new()
-    } else if nfds == 0 && polls.is_empty() && mask.is_none()
-        && timeout.is_some_and(|t| t.tv_sec == 0 && t.tv_nsec > 0 && t.tv_nsec <= 25_000)
-        && crate::executor::has_runnable_task()
-    {
-        // Short sub-tick pselect(0, NULL, NULL, NULL, <=25us) sleeps (e.g. iozone -t 4 barriers)
-        // yield directly to runnable siblings so they cannot live-lock on timer cadence.
-        crate::utils::yield_now().await;
         Vec::new()
     } else {
         wait_for_fds(PSelectFuture { polls, already_ready: count != 0 }, timeout, mask).await?

@@ -182,6 +182,10 @@ pub trait Dentry: Send + Sync {
     fn name_eq(&self, expected: &str) -> bool {
         self.dentry_inner().location.lock().0.as_ref() == expected
     }
+    fn location_key(&self) -> (Arc<str>, Option<Arc<dyn Dentry>>) {
+        let location = self.dentry_inner().location.lock();
+        (location.0.clone(), location.1.as_ref().and_then(Weak::upgrade))
+    }
     fn location(&self) -> (String, Option<Arc<dyn Dentry>>) {
         let location = self.dentry_inner().location.lock();
         (location.0.to_string(), location.1.as_ref().and_then(Weak::upgrade))

@@ -49,14 +49,15 @@ pub fn user_path_to_stack(cpath: UserPtrRaw<u8>, vm: &mut crate::mm::vm::UserVmS
         return Err(SysError::EINVAL);
     }
     let slice = cpath.cstr_slice(vm)?;
-    let path = slice.to_str().map_err(|_| SysError::EINVAL)?;
-    let bytes = path.as_bytes();
+    let bytes = slice.to_ref();
+    // Validate the actual snapshot consumed by StackPath::as_str.
     if bytes.len() <= 64 {
         let mut buf = [0u8; 64];
         buf[..bytes.len()].copy_from_slice(bytes);
+        core::str::from_utf8(&buf[..bytes.len()]).map_err(|_| SysError::EINVAL)?;
         Ok(StackPath::Inline { buf, len: bytes.len() })
     } else {
-        Ok(StackPath::Heap(path.to_string()))
+        String::from_utf8(bytes.to_vec()).map(StackPath::Heap).map_err(|_| SysError::EINVAL)
     }
 }
 

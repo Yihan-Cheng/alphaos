@@ -123,6 +123,17 @@ impl UserPtrRaw<u8> {
                 .map_err(|_| SysError::EFAULT)?;
             let pg_end = ((cur as usize + Constant::PAGE_SIZE) & !(Constant::PAGE_SIZE - 1)) as *mut u8;
             while cur != pg_end {
+                // Aligned words stay inside this already faulted-in page.
+                if (cur as usize) & 7 == 0 && max_len - len >= 8 {
+                    let word = unsafe { cur.cast::<u64>().read() };
+                    let zeros = word.wrapping_sub(0x0101_0101_0101_0101)
+                        & !word & 0x8080_8080_8080_8080;
+                    if zeros == 0 {
+                        len += 8;
+                        cur = unsafe { cur.add(8) };
+                        continue;
+                    }
+                }
                 if unsafe { *cur != 0u8 } {
                     len += 1;
                 } else {
