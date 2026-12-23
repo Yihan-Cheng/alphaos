@@ -20,6 +20,7 @@
 | P03 | 杨启明 | cyclictest LA64 musl 零分 | 核对镜像、libc 包装、内核入口与有效输出 | 待认领 |
 | P04 | Yihan-Cheng | cyclictest 定时器、实时调度及唤醒 | 对照 P1/P8 有无压力时的最大延迟与样本完整性 | 待认领 |
 | P05 | 杨启明 | lmbench 管道、select 和小块系统调用 | 分开测单读写者、多等待者及多描述符 | 待认领 |
+| P06 | 杨启明（Codex） | LA64 文件批量删除后 hackbench 启动慢。仅隔离验证 `os/src/mm/allocator/cached_heap.rs` 的 `CachedHeap::drain_for` 及专项测试，避开队友的 `alloc` 和 `live_bytes` | 对比逐块归还与预合并，检查分配对齐、存活数据、内存统计、双架构压力及 cyclictest 采样。接入前共同确认 | 隔离验证 · `b-express-lane@f6483a2`，复核 `Express-lane@55c2aff`。P01 本地回放在该路径出现长延迟，暂未发布 |
 
 ### 同时开发时怎么配合
 
