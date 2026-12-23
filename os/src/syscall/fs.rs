@@ -152,53 +152,42 @@ impl StreamIo {
 pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: usize,
     write: bool) -> Result<core::ops::ControlFlow<isize, StreamIo>, SysError> {
     if !cfg!(feature = "smp") {
-        let fast = task.with_fd_table(|table| {
-            let file = if write {
-                table.get_writable_file_ref(fd)
-            } else {
-                table.get_readable_file_ref(fd)
-            }?;
-            if len == 0 {
-                return Ok(core::ops::ControlFlow::Break(0isize));
-            }
-            if file.uses_default_poll() && !fanotify::has_groups() {
-                if let (Some(io), Some(waker)) = (file.poll_io(), task.waker_ref().as_ref()) {
-                    let raw = UserSliceRaw::new(ptr as *mut u8, len);
-                    let mut cx = core::task::Context::from_waker(waker);
-                    let poll_res = if write {
-                        let user = raw.ensure_read(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
-                        io.poll_write(&mut cx, user.to_ref())
-                    } else {
-                        let user = raw.ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
-                        io.poll_read(&mut cx, user.to_mut())
-                    };
-                    if let Poll::Ready(res) = poll_res {
-                        let n = res?;
-                        return Ok(core::ops::ControlFlow::Break(n as isize));
-                    }
+        // Single-core: borrow the file through the first poll. Only pending
+        // operations need an owned reference and a retained user slice.
+        if !fanotify::has_groups() {
+            return task.with_fd_table(|table| {
+                use core::ops::ControlFlow::{Break, Continue};
+                let file = if write {
+                    table.get_writable_file_ref(fd)
+                } else {
+                    table.get_readable_file_ref(fd)
+                }?;
+                if len == 0 {
+                    return Ok(Break(0));
                 }
-            }
-            Ok(core::ops::ControlFlow::Continue(file.clone()))
-        })?;
-        let file = match fast {
-            core::ops::ControlFlow::Break(n) => return Ok(core::ops::ControlFlow::Break(n)),
-            core::ops::ControlFlow::Continue(file) => file,
-        };
-        let raw = UserSliceRaw::new(ptr as *mut u8, len);
-        let mut op = {
-            let mut vm = task.get_vm_space().lock();
-            if write {
-                StreamIo::Write(file, raw.ensure_read(&mut vm).ok_or(SysError::EFAULT)?, false)
-            } else {
-                StreamIo::Read(file, raw.ensure_write(&mut vm).ok_or(SysError::EFAULT)?, false)
-            }
-        };
-        if let Some(waker) = task.waker_ref().as_ref() {
-            if let Some(result) = op.try_now(&mut core::task::Context::from_waker(waker)) {
-                return result.map(core::ops::ControlFlow::Break);
-            }
+                let raw = UserSliceRaw::new(ptr as *mut u8, len);
+                let io = file.poll_io();
+                let waker = task.waker_ref();
+                let ready = io.zip(waker.as_ref());
+                if write {
+                    let user = raw.ensure_read(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+                    if let Some((io, w)) = ready {
+                        if let Poll::Ready(res) = io.poll_write(&mut core::task::Context::from_waker(w), user.to_ref()) {
+                            return Ok(Break(res? as isize));
+                        }
+                    }
+                    Ok(Continue(StreamIo::Write(file.clone(), user, ready.is_some())))
+                } else {
+                    let user = raw.ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+                    if let Some((io, w)) = ready {
+                        if let Poll::Ready(res) = io.poll_read(&mut core::task::Context::from_waker(w), user.to_mut()) {
+                            return Ok(Break(res? as isize));
+                        }
+                    }
+                    Ok(Continue(StreamIo::Read(file.clone(), user, ready.is_some())))
+                }
+            });
         }
-        return Ok(core::ops::ControlFlow::Continue(op));
     }
     let file = task.with_fd_table(|table| {
         if write { table.get_writable_file(fd) } else { table.get_readable_file(fd) }
@@ -228,7 +217,7 @@ pub fn sys_close(fd: usize) -> SysResult {
     log::debug!("[sys_close]: close on fd: {}", fd);
     let task = current_task().unwrap();
     let file = task.with_mut_fd_table(|table| {
-        table.fd_table.get_mut(fd).and_then(Option::take)
+        table.take_file(fd)
             .map(|info| info.file).ok_or(SysError::EBADF)
     })?;
     if fanotify::has_groups() && Arc::strong_count(&file) == 1 {
@@ -777,22 +766,14 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     if dentry.is_negative() {
         return Err(SysError::ENOENT);
     }
-    // Under the mount topology lock, borrow the last component only
-    // when it is the resolved entry name. Keep the original for aliases.
-    let basename = path_basename(path_str).unwrap_or("");
-    let owned;
-    let (name, parent) = if !basename.is_empty() && dentry.name_eq(basename) {
-        (basename, dentry.parent())
-    } else {
-        let location = dentry.location();
-        owned = location.0;
-        (owned.as_str(), location.1)
-    };
+    // Read the resolved name and parent under one lock, including aliases.
+    let (key, parent) = dentry.location_key();
+    let name = key.as_ref();
     let Some(parent) = parent else {
         warn!("cannot unlink root!");
         return Err(SysError::ENOENT);
     };
-    let inode = dentry.inode().unwrap();
+    let inode = dentry.inode().ok_or(SysError::ENOENT)?;
     inode.check_write_mount()?;
     inode.is_unlinkable()?;
     let inode_mode = inode.inode_inner().mode();
@@ -816,9 +797,9 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
     let is_tmpfs = inode.downcast_ref::<TmpInode>().is_some();
     if !is_tmpfs {
         let directory = parent.inode().ok_or(SysError::ENOENT)?;
-        inode.clean_cached();
         directory.remove(name, inode_mode)
             .map_err(|e| SysError::from_repr(e.abs()).unwrap_or(SysError::EIO))?;
+        inode.on_unlinked();
     }
     if is_dir {
         dentry::invalidate_parent();
@@ -937,7 +918,7 @@ pub fn sys_fchownat(dirfd: isize, pathname: *const u8, uid: i32, gid: i32, flags
     if dentry.is_negative() && dentry.inode().is_none() {
         return Err(SysError::ENOENT);
     }
-    let inode = dentry.inode().unwrap();
+    let inode = dentry.inode().ok_or(SysError::ENOENT)?;
     inode.check_write_mount()?;
     if gid != -1 {
         inode.inode_inner().set_gid(gid as u32);

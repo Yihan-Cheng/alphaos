@@ -43,6 +43,21 @@ impl Page {
         Some(Self::from_frame(index, frame))
     }
 
+    pub(crate) fn zero_tail(&self, from: usize) {
+        crate::utils::fast_zero(&mut self.frame.range_ppn.get_slice_mut::<u8>()[from..]);
+    }
+
+    pub(crate) fn try_from_write(index: usize, within: usize, src: &[u8]) -> Option<Arc<Self>> {
+        let page = Self::try_new_uninit(index)?;
+        let bytes = page.frame.range_ppn.get_slice_mut::<u8>();
+        let end = within + src.len();
+        crate::utils::fast_zero(&mut bytes[..within]);
+        crate::utils::fast_copy(&mut bytes[within..end], src);
+        crate::utils::fast_zero(&mut bytes[end..]);
+        page.set_dirty();
+        Some(page)
+    }
+
     pub(crate) fn from_frame(index: usize, frame: FrameTracker) -> Arc<Self> {
         Arc::new(Self {
             is_dirty: AtomicBool::new(false),

@@ -914,7 +914,7 @@ impl TaskControlBlock {
                 children.clear();
             });
             log::debug!("do exit: clear fd table");
-            self.with_mut_fd_table(|table|table.fd_table.clear());
+            self.with_mut_fd_table(|table|table.clear());
             self.notify_parent();
         }
     }
@@ -988,7 +988,7 @@ impl TaskControlBlock {
         });
 
         // leader will be removed by parent calling sys_waitpid
-        self.with_mut_fd_table(|table|table.fd_table.clear());
+        self.with_mut_fd_table(|table|table.clear());
         if self.is_leader() {
             self.set_zombie();
         }else {

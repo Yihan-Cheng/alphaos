@@ -239,8 +239,10 @@ pub fn waitpid(pid: usize, exit_code: &mut i32) -> isize {
     }
 }
 
+pub use syscall::sleep_seconds;
+
 pub fn waitpid_nb(pid: isize, exit_code: &mut i32) -> isize {
-    sys_waitpid(pid as isize, exit_code as *mut _)
+    sys_waitpid_nb(pid, exit_code as *mut _)
 }
 
 pub fn sleep(period_ms: usize) {

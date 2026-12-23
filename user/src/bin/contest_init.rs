@@ -14,9 +14,9 @@ const GROUPS: [&str; 12] = [
     "netperf",
     "iperf",
     "libcbench",
-    "iozone",
-    "lmbench",
     "ltp",
+    "lmbench",
+    "iozone",
     "extra",
 ];
 #[cfg(target_arch = "riscv64")]
@@ -55,11 +55,34 @@ fn run_stage(mode: &str, directory: &str) -> i32 {
     if child < 0 {
         return -1;
     }
+    // A sleeping sibling leaves the benchmark CPUs alone. PID 1 still
+    // reaps orphans while waiting. Cleanup kills the timer as well.
+    let limit = match mode {
+        "iozone" => 600,
+        "lmbench" => 1200,
+        "netperf" | "iperf" => 300,
+        _ => 0,
+    };
+    let guard = if limit == 0 { -1 } else { fork() };
+    if guard == 0 {
+        let mut result = user_lib::sleep_seconds(limit);
+        while result == EINTR {
+            result = user_lib::sleep_seconds(limit);
+        }
+        exit(if result == 0 { 124 } else { 125 });
+    }
+    if guard < 0 && limit != 0 {
+        user_lib::println!("[contest-init] cannot arm timeout for {} {}", mode, directory);
+    }
     let child_status = loop {
         let mut st = 0;
         let waited = waitpid(-1isize as usize, &mut st);
         if waited == child {
             break st;
+        }
+        if guard > 0 && waited == guard {
+            user_lib::println!("[contest-init] {} {} watchdog exited, status {} (limit {}s)", mode, directory, st, limit);
+            break 124 << 8;
         }
         if waited < 0 && waited != EINTR {
             break -1;

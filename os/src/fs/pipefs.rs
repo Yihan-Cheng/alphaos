@@ -287,6 +287,10 @@ impl File for PipeFile {
 
     async fn base_poll(&self, events: PollEvents) -> PollEvents {
         let waker = get_waker().await;
+        self.poll_now(&waker, events).unwrap_or_else(PollEvents::empty)
+    }
+
+    fn poll_now(&self, waker: &Waker, events: PollEvents) -> Option<PollEvents> {
         let mut meta = self.pipe.pipe_meta.lock();
         let mut ready = PollEvents::empty();
         if self.operate {
@@ -297,7 +301,7 @@ impl File for PipeFile {
                 ready |= PollEvents::IN;
             }
             if ready.is_empty() {
-                meta.read_waker.register(&waker);
+                meta.read_waker.register(waker);
             }
         } else {
             if meta.is_read_closed {
@@ -307,10 +311,10 @@ impl File for PipeFile {
                 ready |= PollEvents::OUT;
             }
             if ready.is_empty() {
-                meta.write_waker.register(&waker);
+                meta.write_waker.register(waker);
             }
         }
-        ready
+        Some(ready)
     }
 }
 
