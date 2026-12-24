@@ -909,6 +909,20 @@ impl UserVmSpace {
         return true;
     }
     
+    /// For scans that never cross a page without checking again. Validate
+    /// the original integer before canonicalization can discard upper bits.
+    #[inline(always)]
+    pub(crate) fn ensure_read_page(&mut self, addr: usize) -> Result<(), ()> {
+        if addr >= Constant::USER_ADDR_SPACE.end {
+            return Err(());
+        }
+        let vpn = VirtAddr(addr).floor();
+        if self.verified_read.iter().any(|r| r.contains(&vpn.0)) {
+            return Ok(());
+        }
+        self.verify_pages(vpn, vpn + 1, PageFaultAccessType::READ)
+    }
+
     #[inline]
     pub fn ensure_access(&mut self, va: VirtAddr, len: usize, access_type: PageFaultAccessType) -> Result<(), ()> {
         let limit = Constant::USER_ADDR_SPACE.end;

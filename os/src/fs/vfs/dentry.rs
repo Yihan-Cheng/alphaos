@@ -612,6 +612,7 @@ fn same_parent(a: &str, b: &str) -> bool {
 }
 
 #[cfg(not(feature = "smp"))]
+#[inline]
 pub(crate) fn resident_parent(prefix: &str) -> Option<Arc<dyn Dentry>> {
     if let Some((key, weak)) = LAST_PARENT.lock().as_ref() {
         if same_parent(key, prefix) {
@@ -620,6 +621,13 @@ pub(crate) fn resident_parent(prefix: &str) -> Option<Arc<dyn Dentry>> {
             }
         }
     }
+    walk_resident_parent(prefix)
+}
+
+// A cache hit needs no stack space for the directory walk or String.
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+fn walk_resident_parent(prefix: &str) -> Option<Arc<dyn Dentry>> {
     let mut dir = DCACHE.lock().get("/")?.clone();
     for part in prefix.split('/').filter(|part| !part.is_empty()) {
         if part == "." || part == ".." || !dir.stable_children() {

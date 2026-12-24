@@ -130,6 +130,7 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
         Some(range_ppn)
     }
     
+    #[inline(always)]
     fn dealloc_contiguous(&mut self, range_ppn: Range<PhysPageNum>) {
         let size = range_ppn.end.0 - range_ppn.start.0;
         if size == 0 {
@@ -141,7 +142,14 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
             self.last += 1;
             return;
         }
-        let start = range_ppn.start.0 - self.range.start.0;
+        self.return_to_bitmap(range_ppn.start, size);
+    }
+}
+
+impl BitMapFrameAllocator {
+    #[inline(never)]
+    fn return_to_bitmap(&mut self, page: PhysPageNum, size: usize) {
+        let start = page.0 - self.range.start.0;
         if size == 1 {
             assert!(self.inner.dealloc(start));
         } else {
@@ -149,10 +157,7 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
         }
         self.last += size;
     }
-    
-}
 
-impl BitMapFrameAllocator {
     #[inline(always)]
     fn take_one(&mut self) -> Option<usize> {
         let n = if self.cache_len != 0 {
@@ -202,6 +207,7 @@ impl FrameAllocatorHal for FrameAllocator {
         None
     }
 
+    #[inline(always)]
     fn dealloc(&self, range_ppn: Range<PhysPageNum>) {
         let mut alloc_guard = FRAME_ALLOCATOR.lock();
         alloc_guard.dealloc_contiguous(range_ppn)

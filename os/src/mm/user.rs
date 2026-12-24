@@ -135,14 +135,16 @@ impl UserPtrRaw<u8> {
         if addr & (Constant::PAGE_SIZE - 1) > Constant::PAGE_SIZE - 64 {
             return Ok(None);
         }
-        vm.ensure_access(addr.into(), 64, PageFaultAccessType::READ)
-            .map_err(|_| SysError::EFAULT)?;
+        vm.ensure_read_page(addr).map_err(|_| SysError::EFAULT)?;
         let _guard = SumGuard::new();
         let mut high = 0u64;
         for (i, out) in buf.0.chunks_exact_mut(8).enumerate() {
             let ptr = unsafe { self.ptr.add(i * 8).cast::<u64>() };
+            // The page was checked above. Keep aligned loads distinct from
+            // unaligned ones. A volatile word read also prevents LLVM from
+            // coalescing both into eight byte reads on strict-alignment CPUs.
             let w = unsafe {
-                if addr & 7 == 0 { ptr.read() } else { ptr.read_unaligned() }
+                if addr & 7 == 0 { ptr.read_volatile() } else { ptr.read_unaligned() }
             };
             // Bytes after NUL can only force an extra UTF-8 check.
             high |= w;
@@ -175,8 +177,7 @@ impl UserPtrRaw<u8> {
         let mut cur = self.ptr;
         let mut len = 0;
         loop {
-            vm.ensure_access((cur as usize).into(), 1, PageFaultAccessType::READ)
-                .map_err(|_| SysError::EFAULT)?;
+            vm.ensure_read_page(cur as usize).map_err(|_| SysError::EFAULT)?;
             let pg_end = ((cur as usize + Constant::PAGE_SIZE) & !(Constant::PAGE_SIZE - 1)) as *mut u8;
             while cur != pg_end {
                 // Aligned words stay inside this already faulted-in page.
