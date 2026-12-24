@@ -360,6 +360,45 @@ pub fn sys_memfd_create(name: *const u8, flags: u32) -> SysResult {
     Ok(fd as isize)
 }
 
+/// An absent name in a resident tmpfs directory needs no negative dentry
+/// round trip. Keep the ordinary path for existing entries, aliases, watches,
+/// special flags and all operations that can suspend or race another CPU.
+#[cfg(not(feature = "smp"))]
+fn create_resident_file(
+    task: &TaskControlBlock, path: &str, flags: OpenFlags, mode: u32,
+) -> Result<Option<Arc<dyn File>>, SysError> {
+    use crate::fs::tmpfs::dentry::TmpDentry;
+    use core::hash::BuildHasher;
+    use hashbrown::hash_map::RawEntryMut;
+
+    let Some((prefix, name)) = path.rsplit_once('/') else { return Ok(None); };
+    if !prefix.starts_with('/') || prefix.len() > 128 || name.is_empty()
+        || name == "." || name == ".." {
+        return Ok(None);
+    }
+    let Some(parent) = dentry::resident_parent(prefix) else { return Ok(None); };
+    let mut slot = parent.dentry_inner().children.lock();
+    let Some(map) = slot.as_mut() else { return Ok(None); };
+    // If the table needs to grow, let reserve_child handle it fallibly.
+    if map.len() == map.capacity() { return Ok(None); }
+    let hash = map.hasher().hash_one(name);
+    let RawEntryMut::Vacant(entry) = map.raw_entry_mut().from_key_hashed_nocheck(hash, name)
+        else { return Ok(None); };
+    if !crate::mm::allocator::heap_allocator::metadata_headroom() {
+        return Err(SysError::ENOMEM);
+    }
+    let parent_inode = parent.inode().ok_or(SysError::ENOENT)?;
+    let Some(dir) = parent_inode.downcast_ref::<TmpInode>() else { return Ok(None); };
+    let (mode, gid) = creation_attrs(task, mode, InodeMode::FILE, dir);
+    let inode = dir.create(name, mode)?;
+    inode.inode_inner().set_uid(task.euid() as u32);
+    inode.inode_inner().set_gid(gid);
+    let child = TmpDentry::new_child(name, parent.clone(), inode)?;
+    entry.insert_hashed_nocheck(hash, child.name_key(), child.clone());
+    drop(slot);
+    child.open_with_flags(flags).map(Some).ok_or(SysError::ENOENT)
+}
+
 /// syscall: openat
 /// If the pathname given in pathname is relative, 
 /// then it is interpreted relative to the directory referred to by the file descriptor dirfd 
@@ -377,6 +416,14 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> S
             &mut task.get_vm_space().lock()
     )?;
     let path_str = path.as_str();
+    #[cfg(not(feature = "smp"))]
+    if open_flags.contains(OpenFlags::O_CREAT)
+        && !open_flags.intersects(OpenFlags::O_DIRECTORY | OpenFlags::O_TMPFILE | OpenFlags::O_PATH)
+        && !fanotify::has_groups() {
+        if let Some(file) = create_resident_file(task, path_str, open_flags, mode)? {
+            return publish_open_file(task, file, open_flags);
+        }
+    }
     let dentry = lookup_path(task, dirfd, path_str, at_flags)?;
     let mut created = false;
     if open_flags.contains(OpenFlags::O_CREAT) {
@@ -408,6 +455,10 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> S
         return Err(SysError::ENOTDIR);
     }
     let file = dentry.open_with_flags(open_flags).ok_or(SysError::ENOENT)?;
+    publish_open_file(task, file, open_flags)
+}
+
+fn publish_open_file(task: &TaskControlBlock, file: Arc<dyn File>, open_flags: OpenFlags) -> SysResult {
     let need_fanotify = !open_flags.contains(OpenFlags::O_PATH) && fanotify::has_groups();
     let fanotify_file = if need_fanotify { Some(file.clone()) } else { None };
     let fd = task.with_mut_fd_table(|table| {

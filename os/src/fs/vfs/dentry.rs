@@ -22,7 +22,7 @@ pub struct Children(SpinLock<Option<Box<ChildMap>>>);
 impl Children {
     fn new() -> Self { Self(SpinLock::new(None)) }
 
-    pub(super) fn lock(&self) -> impl core::ops::DerefMut<Target = Option<Box<ChildMap>>> + '_ {
+    pub(crate) fn lock(&self) -> impl core::ops::DerefMut<Target = Option<Box<ChildMap>>> + '_ {
         self.0.lock()
     }
 
@@ -440,7 +440,7 @@ pub(crate) fn invalidate_parent() {
 }
 
 #[cfg(not(feature = "smp"))]
-fn resident_parent(prefix: &str) -> Option<Arc<dyn Dentry>> {
+pub(crate) fn resident_parent(prefix: &str) -> Option<Arc<dyn Dentry>> {
     if let Some((key, weak)) = LAST_PARENT.lock().as_ref() {
         if key == prefix {
             if let Some(parent) = weak.upgrade().filter(|p| !p.is_negative()) {

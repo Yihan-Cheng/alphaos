@@ -16,6 +16,17 @@ unsafe impl Send for TmpDentry {}
 unsafe impl Sync for TmpDentry {}
 
 impl TmpDentry {
+    /// Construct an unpublished regular file after reserving directory space.
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn new_child(
+        name: &str, parent: Arc<dyn Dentry>, inode: Arc<dyn crate::fs::vfs::Inode>,
+    ) -> Result<Arc<dyn Dentry>, SysError> {
+        let child = Arc::try_new(Self { inner: DentryInner::new(name, Some(parent)) })
+            .map_err(|_| SysError::ENOMEM)?;
+        child.set_inode(inode);
+        Ok(child)
+    }
+
     pub fn new(
         name: &str,
         parent: Option<Arc<dyn Dentry>>,

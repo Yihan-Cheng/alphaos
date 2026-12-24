@@ -542,6 +542,9 @@ impl Inode for TmpInode {
     fn getattr(&self) -> Kstat {
         let inner = self.inode_inner();
         let size = inner.size();
+        let atime = inner.atime();
+        let mtime = inner.mtime();
+        let ctime = inner.ctime();
         Kstat {
             st_dev: 0,
             st_ino: inner.ino as u64,
@@ -555,12 +558,12 @@ impl Inode for TmpInode {
             _pad1: 0,
             st_blksize: BLOCK_SIZE as _,
             st_blocks: (self.allocated_pages() * (PAGE_SIZE / 512)) as _,
-            st_atime_sec: inner.atime().tv_sec as _,
-            st_atime_nsec: inner.atime().tv_nsec as _,
-            st_mtime_sec: inner.mtime().tv_sec as _,
-            st_mtime_nsec: inner.mtime().tv_nsec as _,
-            st_ctime_sec: inner.ctime().tv_sec as _,
-            st_ctime_nsec: inner.ctime().tv_nsec as _,
+            st_atime_sec: atime.tv_sec as _,
+            st_atime_nsec: atime.tv_nsec as _,
+            st_mtime_sec: mtime.tv_sec as _,
+            st_mtime_nsec: mtime.tv_nsec as _,
+            st_ctime_sec: ctime.tv_sec as _,
+            st_ctime_nsec: ctime.tv_nsec as _,
         }
     }
 

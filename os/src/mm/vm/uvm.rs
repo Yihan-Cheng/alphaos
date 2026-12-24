@@ -940,30 +940,30 @@ impl UserVmSpace {
     fn load_dl_interp_if_needed<T: Reader + ?Sized>(&mut self, elf: &xmas_elf::ElfFile<'_, T>) -> Result<Option<(usize, usize)>, SysError> {
         let elf_header = elf.header;
         let ph_count = elf_header.pt2.ph_count();
-        let mut is_dl = false;
+        // PT_INTERP is the executable ABI. Section names are optional
+        // and looking them up faults in unrelated pages at the end of ELF.
+        let mut interp = None;
         for i in 0..ph_count {
-            let ph = elf.program_header(i).unwrap();
-            if ph.get_type().unwrap() == xmas_elf::program::Type::Interp {
-                is_dl = true;
+            let ph = elf.program_header(i).map_err(|_| SysError::ENOEXEC)?;
+            if ph.get_type().map_err(|_| SysError::ENOEXEC)? == xmas_elf::program::Type::Interp {
+                let len = ph.file_size() as usize;
+                if !(2..=4096).contains(&len) { return Err(SysError::ENOEXEC); }
+                let bytes = elf.input.read(ph.offset() as usize, len);
+                let path = bytes.strip_suffix(&[0]).ok_or(SysError::ENOEXEC)?;
+                if path.is_empty() || path.contains(&0) { return Err(SysError::ENOEXEC); }
+                interp = Some(core::str::from_utf8(path).map_err(|_| SysError::ENOEXEC)?);
                 break;
             }
+        }
+        let interp = match interp {
+            Some(path) => path,
+            None if elf_header.pt2.type_().as_type() == xmas_elf::header::Type::SharedObject => "/lib/libc.so",
+            None => return Ok(None),
         };
-        is_dl |= elf_header.pt2.type_().as_type() == xmas_elf::header::Type::SharedObject;
-        if !is_dl {
-            return Ok(None);
-        }
-
-        let mut interp: String;
-        if let Some(section) = elf.find_section_by_name(".interp") {
-            interp = String::from_utf8(section.raw_data(&elf).to_vec()).unwrap();
-            interp = interp.strip_suffix("\0").unwrap_or(&interp).to_string();   
-        } else {
-            interp = "/lib/libc.so".to_string();
-        }
         log::debug!("[load_dl] interp {}", interp);
 
         let interp_file;
-        let dentry = global_find_dentry(&interp).expect("cannot find interp dentry");
+        let dentry = global_find_dentry(interp)?;
         if dentry.is_negative() {
             log::warn!("[load_dl] missing dl {}", interp);
             return Err(SysError::ENOENT);
@@ -979,7 +979,7 @@ impl UserVmSpace {
         };
         
         // log::info!("follow symlink to {}", dentry.path());
-        interp_file = dentry.open(OpenFlags::O_RDWR).unwrap();
+        interp_file = dentry.open(OpenFlags::empty()).ok_or(SysError::EACCES)?;
 
         let reader = FileReader::new(interp_file.clone()).map_err(|_| SysError::ENOEXEC)?;
         let interp_elf = xmas_elf::ElfFile::new(&reader).map_err(|_| SysError::ENOEXEC)?;
@@ -1669,18 +1669,22 @@ impl UserLazyFaultHandler for UserMmapHandler {
             if start >= end {
                 return Ok(());
             }
-            for (next, (&off, page)) in ((vpn.0 + 1)..end_vpn).zip(pages.range(start..end)) {
-                if off != offset + (next - vpn.0) * PAGE_SIZE {
-                    break;
-                }
-                let next_vpn = VirtPageNum(next);
-                if vma.frames.contains_key(&next_vpn) || page_table.find_pte(next_vpn).is_some() {
-                    break;
-                }
-                if page_table.map(next_vpn, page.ppn(), perm, PageLevel::Small).is_err() {
-                    break;
-                }
-                vma.frames.insert(next_vpn, page.frame());
+            // The first fault already established the leaf. Only fill
+            // vacant consecutive slots, stopping at holes and COW pages.
+            let mut resident = pages.range(start..end);
+            let mut next = VirtPageNum(vpn.0 + 1);
+            while next.0 < end_vpn {
+                let run = (end_vpn - next.0).min(512 - (next.0 & 511));
+                let n = page_table.map_vacant_run(next, run, perm, false, |at| {
+                    let (&off, page) = resident.next()?;
+                    if off != offset + (at.0 - vpn.0) * PAGE_SIZE { return None; }
+                    let alloc::collections::btree_map::Entry::Vacant(slot) = vma.frames.entry(at)
+                        else { return None; };
+                    slot.insert(page.frame());
+                    Some(page.ppn())
+                });
+                if n < run { break; }
+                next.0 += n;
             }
             Ok(())
         } else if let UserVmFile::Shm(shm) = vma_file {

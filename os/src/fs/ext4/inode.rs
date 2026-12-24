@@ -765,17 +765,15 @@ impl Inode for Ext4Inode {
         let size = match ty {
             InodeTypes::EXT4_DE_REG_FILE => {
                 let fsize = inner.size();
-                if let Some(cache) = self.cache() {
-                    let page_cache_end = cache.end();
-                    cmp::max(page_cache_end, fsize)
-                } else {
-                    fsize
-                }
+                cmp::max(self.cache.end(), fsize)
             }
             InodeTypes::EXT4_DE_DIR => 1000, // TODOs: empty dir size should be 0?
             _ => 0
         };
         // log::info!("file size: {}", size);
+        let atime = inner.atime();
+        let mtime = inner.mtime();
+        let ctime = inner.ctime();
         Kstat {
             st_dev: 0,
             st_ino: inner.ino as u64,
@@ -789,12 +787,12 @@ impl Inode for Ext4Inode {
             _pad1: 0,
             st_blksize: BLOCK_SIZE as _,
             st_blocks: (size / BLOCK_SIZE) as _,
-            st_atime_sec: inner.atime().tv_sec as _,
-            st_atime_nsec: inner.atime().tv_nsec as _,
-            st_mtime_sec: inner.mtime().tv_sec as _,
-            st_mtime_nsec: inner.mtime().tv_nsec as _,
-            st_ctime_sec: inner.ctime().tv_sec as _,
-            st_ctime_nsec: inner.ctime().tv_nsec as _,
+            st_atime_sec: atime.tv_sec as _,
+            st_atime_nsec: atime.tv_nsec as _,
+            st_mtime_sec: mtime.tv_sec as _,
+            st_mtime_nsec: mtime.tv_nsec as _,
+            st_ctime_sec: ctime.tv_sec as _,
+            st_ctime_nsec: ctime.tv_nsec as _,
         }
     }
 
