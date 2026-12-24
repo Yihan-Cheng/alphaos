@@ -88,10 +88,23 @@ int main(void) {
     expect(p,0x93);
     CHECK(read(b,q,N)==N);
     expect(q,0x93);
+    CHECK(!fcntl(a,F_SETFL,O_NONBLOCK));
+    for (int i=0; i<8; ++i) {
+        p[0]=i;
+        CHECK(write(a,p,N)==N);
+    }
+    CHECK(write(a,p,N)==-1 && errno==EAGAIN);
+    for (int i=0; i<8; ++i) {
+        CHECK(read(b,q,N)==N && q[0]==i);
+        q[0]=0x93;
+        expect(q,0x93);
+    }
+    CHECK(!fcntl(a,F_SETFL,0));
+    p[0]=0x93;
     CHECK(write(a,p,N)==N && !shutdown(a,SHUT_WR));
     CHECK(read(b,q,N)==N && read(b,q,N)==0);
     expect(q,0x93);
     CHECK(!munmap(p,N) && !munmap(q,N));
     close(a);close(b);close(l);
-    puts("TCP PAGES PASS snapshot, COW, unmap, short read, mixed FIFO, fork and EOF");
+    puts("TCP PAGES PASS snapshot, COW, unmap, short read, mixed FIFO, fork, backpressure and EOF");
 }

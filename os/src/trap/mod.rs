@@ -51,6 +51,15 @@ pub(crate) enum PendingTrap {
     Other(TrapType),
 }
 
+#[inline(never)]
+fn resolve_user_fault(task: &Arc<TaskControlBlock>, addr: usize, access: PageFaultAccessType) {
+    if task.with_mut_vm_space(|vm| vm.handle_page_fault(VirtAddr::from(addr), access)).is_err() {
+        log::debug!("unhandled user fault pid={} tid={} addr={addr:#x} access={access:?} epc={:#x}",
+            task.pid(), task.tid(), *task.get_trap_cx().sepc());
+        task.recv_sigs(SigInfo { si_signo: SIGSEGV, si_code: SigInfo::KERNEL, si_pid: None });
+    }
+}
+
 /// Synchronous traps return to the scheduler without constructing or
 /// polling the asynchronous I/O dispatcher. Decode and advance the PC once.
 #[inline(always)]
@@ -67,11 +76,7 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTra
             TrapType::InstructionPageFault(addr) => (addr, PageFaultAccessType::EXECUTE),
             _ => return Some(PendingTrap::Other(trap_type)),
         };
-        if task.with_mut_vm_space(|vm| vm.handle_page_fault(VirtAddr::from(addr), access)).is_err() {
-            log::debug!("unhandled user fault pid={} tid={} addr={addr:#x} access={access:?} epc={:#x}",
-                task.pid(), task.tid(), *task.get_trap_cx().sepc());
-            task.recv_sigs(SigInfo { si_signo: SIGSEGV, si_code: SigInfo::KERNEL, si_pid: None });
-        }
+        resolve_user_fault(task, addr, access);
         return None;
     }
     let cx = task.get_trap_cx();
@@ -153,6 +158,17 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTra
         return None;
     }
     let _sum = SumGuard::new();
+    #[cfg(not(feature = "smp"))]
+    if id == SYSCALL_SENDTO && matches!(cx.syscall_arg_nth(3), 0 | 0x4000) {
+        let [fd, buf, len, _, addr, alen] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
+        if let Some(must_yield) = crate::syscall::net::try_local_datagram(task, fd, buf, len, addr, alen) {
+            if must_yield {
+                return Some(PendingTrap::Stream(crate::syscall::StreamIo::Sent(len)));
+            }
+            cx.set_ret_nth(0, len);
+            return None;
+        }
+    }
     if !matches!(id, SYSCALL_CLOCK_NANOSLEEP | SYSCALL_NANOSLEEP) {
         if let Some(result) = crate::syscall::sync_syscall(id, cx) {
             task.get_trap_cx()

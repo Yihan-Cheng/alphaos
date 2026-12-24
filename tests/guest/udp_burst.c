@@ -36,8 +36,17 @@ int main(void) {
         }
     }
     CHECK(!fcntl(r,F_SETFL,O_NONBLOCK));
+    CHECK(sendto(w,tx,64,0,(void *)&addr,2)==-1 && errno==EINVAL);
+    for (int i=0; i<130; ++i) {
+        int off = (i>>1)&1;
+        tx[off] = i;
+        ssize_t n = (i&1) ? send(w,tx+off,64,0) :
+            sendto(w,tx+off,64,0,(void *)&addr,sizeof(addr));
+        CHECK(n==64 && recv(r,rx+off,64,0)==64);
+        CHECK(!memcmp(tx+off,rx+off,64));
+    }
     CHECK(read(r,rx,sizeof rx) == -1 && (errno == EAGAIN || errno == EWOULDBLOCK));
     CHECK(!close(w) && !close(r));
-    puts("UDP PASS 132 ordered datagrams, truncation, burst yield and EMSGSIZE");
+    puts("UDP PASS 262 ordered datagrams, send/sendto, truncation, burst yield and EMSGSIZE");
     return 0;
 }

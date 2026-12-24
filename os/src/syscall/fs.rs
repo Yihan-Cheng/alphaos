@@ -156,6 +156,20 @@ impl StreamIo {
     }
 }
 
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+fn try_large_stream(task: &TaskControlBlock, file: &dyn File, ptr: usize, len: usize, write: bool)
+    -> Option<usize>
+{
+    use crate::net::socket::{Sock, Socket};
+    let Socket { sk: Sock::TCP(tcp), .. } = file.downcast_ref::<Socket>()? else { return None; };
+    if ptr >= Constant::USER_ADDR_SPACE.end || len > Constant::USER_ADDR_SPACE.end - ptr
+        || Arc::strong_count(task.get_vm_space()) != 1 {
+        return None;
+    }
+    tcp.try_stream_pages(&mut task.get_vm_space().lock(), ptr, len, write)
+}
+
 #[inline]
 pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: usize,
     write: bool) -> Result<core::ops::ControlFlow<isize, StreamIo>, SysError> {
@@ -176,16 +190,9 @@ pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: 
                 // Avoid creating a borrowed userspace slice before a
                 // potential remap. All other cases use normal stream I/O.
                 #[cfg(not(feature = "smp"))]
-                if len >= 4 * PAGE_SIZE && (ptr | len) & (PAGE_SIZE - 1) == 0
-                    && ptr < Constant::USER_ADDR_SPACE.end && len <= Constant::USER_ADDR_SPACE.end - ptr
-                    && Arc::strong_count(task.get_vm_space()) == 1
-                {
-                    use crate::net::socket::{Sock, Socket};
-                    if let Some(Socket { sk: Sock::TCP(tcp), .. }) = file.downcast_ref::<Socket>() {
-                        let mut vm = task.get_vm_space().lock();
-                        if let Some(n) = tcp.try_stream_pages(&mut vm, ptr, len, write) {
-                            return Ok(Break(n as isize));
-                        }
+                if len >= 4 * PAGE_SIZE && (ptr | len) & (PAGE_SIZE - 1) == 0 {
+                    if let Some(n) = try_large_stream(task, file.as_ref(), ptr, len, write) {
+                        return Ok(Break(n as isize));
                     }
                 }
                 let raw = UserSliceRaw::new(ptr as *mut u8, len);

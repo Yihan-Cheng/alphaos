@@ -43,8 +43,12 @@ const BULK_COUNT: usize = 4;
 const RECYCLE_SIZE: usize = 2048;
 const RECYCLE_COUNT: usize = 32;
 
+// Keep payloads naturally aligned even after moving into VecDeque.
+#[repr(align(8))]
+struct InlineBytes([u8; INLINE_DGRAM_CAP]);
+
 enum DatagramData {
-    Inline { len: u8, buf: [u8; INLINE_DGRAM_CAP] },
+    Inline { len: u8, buf: InlineBytes },
     Heap(Vec<u8>),
 }
 
@@ -52,8 +56,8 @@ impl DatagramData {
     #[inline]
     fn from_slice(src: &[u8], spare: &mut Vec<Vec<u8>>) -> Self {
         if src.len() <= INLINE_DGRAM_CAP {
-            let mut buf = [0u8; INLINE_DGRAM_CAP];
-            buf[..src.len()].copy_from_slice(src);
+            let mut buf = InlineBytes([0; INLINE_DGRAM_CAP]);
+            crate::utils::fast_copy(&mut buf.0[..src.len()], src);
             Self::Inline { len: src.len() as u8, buf }
         } else {
             let mut v = if src.len() <= BULK_SIZE {
@@ -76,7 +80,7 @@ impl DatagramData {
     #[inline]
     fn as_slice(&self) -> &[u8] {
         match self {
-            Self::Inline { len, buf } => &buf[..*len as usize],
+            Self::Inline { len, buf } => &buf.0[..*len as usize],
             Self::Heap(b) => b,
         }
     }

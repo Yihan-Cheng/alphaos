@@ -128,7 +128,7 @@ impl UserPtrRaw<u8> {
     /// Snapshot short strings from one readable page in a single scan.
     /// On a page boundary or a long string, use the normal faulting walk.
     #[inline]
-    pub(crate) fn short_cstr(&self, vm: &mut UserVmSpace, buf: &mut [u8; 64])
+    pub(crate) fn short_cstr(&self, vm: &mut UserVmSpace, buf: &mut crate::utils::path::PathBuffer)
         -> Result<Option<(usize, bool)>, SysError>
     {
         let addr = self.ptr as usize;
@@ -139,7 +139,7 @@ impl UserPtrRaw<u8> {
             .map_err(|_| SysError::EFAULT)?;
         let _guard = SumGuard::new();
         let mut high = 0u64;
-        for (i, out) in buf.chunks_exact_mut(8).enumerate() {
+        for (i, out) in buf.0.chunks_exact_mut(8).enumerate() {
             let ptr = unsafe { self.ptr.add(i * 8).cast::<u64>() };
             let w = unsafe {
                 if addr & 7 == 0 { ptr.read() } else { ptr.read_unaligned() }
@@ -147,7 +147,8 @@ impl UserPtrRaw<u8> {
             // Bytes after NUL can only force an extra UTF-8 check.
             high |= w;
             let zeros = w.wrapping_sub(0x0101_0101_0101_0101) & !w & 0x8080_8080_8080_8080;
-            out.copy_from_slice(&w.to_le_bytes());
+            // PathBuffer is 8-byte aligned and each chunk is exactly one word.
+            unsafe { out.as_mut_ptr().cast::<u64>().write(w); }
             if zeros != 0 {
                 return Ok(Some((i * 8 + first_zero_byte(zeros), high & 0x8080_8080_8080_8080 == 0)));
             }
