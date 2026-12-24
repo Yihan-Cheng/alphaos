@@ -122,8 +122,12 @@ fn run_stage(mode: &str, directory: &str) -> i32 {
 #[no_mangle]
 fn main() -> i32 {
     #[cfg(embedded_mkfs_ext)]
-    if !install_formatter() {
+    if !install_file("/tmp/alphaos-mkfs-ext\0", include_bytes!(env!("ALPHAOS_MKFS_EXT"))) {
         user_lib::println!("[contest-init] failed to install the ext formatter");
+    }
+    #[cfg(embedded_sched_compat)]
+    if !install_file("/tmp/libalpha_sched.so\0", include_bytes!(env!("ALPHAOS_SCHED_COMPAT"))) {
+        user_lib::println!("[contest-init] failed to install LA64 scheduler support");
     }
     let mut overall_status = run_stage("setup", "/");
     if overall_status != 0 {
@@ -145,14 +149,12 @@ fn main() -> i32 {
     }
 }
 
-#[cfg(embedded_mkfs_ext)]
-fn install_formatter() -> bool {
+#[cfg(any(embedded_mkfs_ext, embedded_sched_compat))]
+fn install_file(path: &str, bytes: &[u8]) -> bool {
     use user_lib::{close, open_with_mode, write, OpenFlags};
 
-    const PATH: &str = "/tmp/alphaos-mkfs-ext\0";
-    let bytes = include_bytes!(env!("ALPHAOS_MKFS_EXT"));
     let flags = OpenFlags::WRONLY | OpenFlags::EXCL | OpenFlags::CREATE;
-    let fd = open_with_mode(PATH, flags, 0o755);
+    let fd = open_with_mode(path, flags, 0o755);
     if fd < 0 {
         return false;
     }

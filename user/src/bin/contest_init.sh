@@ -48,6 +48,11 @@ cd "$directory" || exit 1
 export PATH="${directory%/}:/bin:/usr/bin"
 export LD_LIBRARY_PATH="${directory%/}/lib"
 
+# Provide the four missing scheduler syscalls to all LA64 musl dynamic programs.
+if [ "$ALPHAOS_ARCH" = loongarch64 ] && [ "$directory" = /musl ] && [ -f /tmp/libalpha_sched.so ]; then
+    export LD_PRELOAD=/tmp/libalpha_sched.so
+fi
+
 status=0
 run_script() {
     echo "[contest-init] running ${directory%/}/${script#./}"

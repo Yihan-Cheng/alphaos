@@ -758,6 +758,12 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
         return Err(SysError::EINVAL)
     }
     let _topology = MOUNT_TOPOLOGY.lock();
+    #[cfg(not(feature = "smp"))]
+    if flags == 0 && !fanotify::has_groups() {
+        if let Some(result) = dentry::unlink_resident(path_str) {
+            return result;
+        }
+    }
     log::debug!("[sys_unlinkat]: task {} unlink {}", task.tid(), path_str);
     let dentry = lookup_path(task, dirfd, path_str, AtFlags::AT_SYMLINK_NOFOLLOW)?;
     if dentry.is_mount_root() {

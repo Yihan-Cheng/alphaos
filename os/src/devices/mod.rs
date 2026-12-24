@@ -249,6 +249,9 @@ pub fn init() {
     //     println!("Bootargs: {:?}", bootargs);
     // }
 
+    #[cfg(all(target_arch = "riscv64", not(feature = "smp")))]
+    crate::utils::zero_rv64::init(&device_tree);
+
     // find all devices
     DEVICE_MANAGER.lock().map_devices(&device_tree);
 

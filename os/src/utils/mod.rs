@@ -8,6 +8,8 @@ pub mod ring_buffer;
 pub mod macro_utils;
 pub mod round;
 pub mod timer;
+#[cfg(all(target_arch = "riscv64", not(feature = "smp")))]
+pub(crate) mod zero_rv64;
 
 pub use async_utils::*;
 pub use path::*;
@@ -15,6 +17,29 @@ pub use string::*;
 pub use ring_buffer::*;
 pub use macro_utils::*;
 pub use round::*;
+
+#[cfg(target_arch = "loongarch64")]
+core::arch::global_asm!(include_str!("bulk_la64.S"));
+
+#[cfg(target_arch = "loongarch64")]
+#[inline]
+fn bulk_la64(dst: &mut [u8], src: Option<&[u8]>) -> usize {
+    unsafe extern "C" {
+        fn alpha_bulk_la64(dst: *mut u8, src: *const u8, len: usize);
+    }
+    let caps: usize;
+    unsafe { core::arch::asm!("cpucfg {}, {}", out(reg) caps, in(reg) 2usize, options(nostack, nomem)); }
+    if caps & 0xc0 != 0xc0 { return 0; }
+    let len = dst.len() & !511;
+    // Bound the time with interrupts masked. Caller has already validated
+    // both ranges, including user pages, before providing the slices.
+    for i in (0..len).step_by(4096) {
+        let n = (len - i).min(4096);
+        let input = src.map_or(core::ptr::null(), |s| s[i..i+n].as_ptr());
+        unsafe { alpha_bulk_la64(dst[i..i+n].as_mut_ptr(), input, n); }
+    }
+    len
+}
 
 /// 16x-unrolled 128-byte word copy optimized for QEMU TCG (minimizes branch overhead).
 #[inline]
@@ -29,6 +54,14 @@ pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
     }
     let mut d = dst.as_mut_ptr();
     let mut s = src.as_ptr();
+    #[cfg(target_arch = "loongarch64")]
+    if len >= 512 {
+        let n = bulk_la64(dst, Some(src));
+        if n != 0 {
+            if n != len { dst[n..].copy_from_slice(&src[n..]); }
+            return;
+        }
+    }
     if len >= 72 && ((d as usize) & 7) == ((s as usize) & 7) {
         let prefix = (8 - ((d as usize) & 7)) & 7;
         if prefix != 0 {
@@ -124,7 +157,17 @@ pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
 #[inline]
 pub fn fast_zero(dst: &mut [u8]) {
     let len = dst.len();
+    #[cfg(all(target_arch = "riscv64", not(feature = "smp")))]
+    if len >= 256 && zero_rv64::clear(dst) { return; }
     let mut d = dst.as_mut_ptr();
+    #[cfg(target_arch = "loongarch64")]
+    if len >= 512 {
+        let n = bulk_la64(dst, None);
+        if n != 0 {
+            dst[n..].fill(0);
+            return;
+        }
+    }
     if len >= 64 && ((d as usize) & 7) == 0 {
         let mut rem = len;
         unsafe {

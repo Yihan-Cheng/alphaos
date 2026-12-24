@@ -69,6 +69,12 @@ impl TaskControlBlock {
     pub fn recv_sigs_process_level(&self, sig_info: SigInfo) {
         log::debug!("[TCB::recv_sigs_process_level]: tid {} recv signo {} at process level",self.tid(),sig_info.si_signo);
         self.with_mut_thread_group(|tg| {
+            // With only this task in the group it is also the fallback
+            // recipient of a blocked signal. Keep the normal pending queue.
+            if tg.len() == 1 && tg.iter_tid().next() == Some(&self.tid()) {
+                self.recv_sigs(sig_info);
+                return;
+            }
             let mut signal_delivered = false;
             for thread in tg.iter() {
                 if thread.sig_manager.lock().blocked_sigs.contain_sig(sig_info.si_signo) {

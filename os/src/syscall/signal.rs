@@ -36,11 +36,11 @@ pub fn sys_kill(pid: isize, signo: i32) -> SysResult {
     }
     let cur_task = current_task().unwrap().clone();
     log::debug!("[sys_kill]: task {} sending signo: {} to pid: {}", cur_task.tid(), signo, pid);
-    let pgid = cur_task.pgid();
+
     match pid {
         0 => {
             let group = PROCESS_GROUP_MANAGER
-                .get_group(pgid)
+                .get_group(cur_task.pgid())
                 .ok_or(SysError::ESRCH)?;
             if signo != 0 {
                 for process in group
@@ -330,10 +330,12 @@ pub fn sys_rt_sigreturn() -> SysResult {
     if ucontext_ptr == 0 {
         return Err(SysError::EINVAL);
     }
-    let ucontext = *UserPtrRaw::new(ucontext_ptr as *const UContext)
+    let frame = UserPtrRaw::new(ucontext_ptr as *const UContext)
         .ensure_read(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?
-        .to_ref();
+        .ok_or(SysError::EFAULT)?;
+    // Only the saved mask, PC and registers are consumed. Keep the user
+    // access guard live without copying the unused ABI padding and FP area.
+    let ucontext = frame.to_ref();
     // restore the old sig mask (never block SIGKILL or SIGSTOP)
     let mut restored_mask = SigSet::from_bits_truncate(ucontext.uc_sigmask);
     restored_mask.remove(SigSet::SIGKILL | SigSet::SIGSTOP);

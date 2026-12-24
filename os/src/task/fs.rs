@@ -154,6 +154,12 @@ impl FdTable {
         Ok(file)
     }
 
+    pub fn default_poll_word(&self, index: usize) -> u64 {
+        let start = index * 8;
+        u64::from_le_bytes(self.default_poll[start..start + 8].try_into().unwrap())
+    }
+
+    #[inline]
     pub fn default_poll_byte(&self, byte: usize) -> u8 {
         self.default_poll[byte]
     }

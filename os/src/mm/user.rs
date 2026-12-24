@@ -110,6 +110,29 @@ impl<T> UserPtrRaw<T> {
 }
 
 impl UserPtrRaw<u8> {
+    /// Snapshot short strings from one readable page in a single scan.
+    /// On a page boundary or a long string, use the normal faulting walk.
+    pub(crate) fn short_cstr(&self, vm: &mut UserVmSpace, buf: &mut [u8; 64])
+        -> Result<Option<usize>, SysError>
+    {
+        let addr = self.ptr as usize;
+        if addr & (Constant::PAGE_SIZE - 1) > Constant::PAGE_SIZE - 64 {
+            return Ok(None);
+        }
+        vm.ensure_access(addr.into(), 64, PageFaultAccessType::READ)
+            .map_err(|_| SysError::EFAULT)?;
+        let _guard = SumGuard::new();
+        for (i, out) in buf.chunks_exact_mut(8).enumerate() {
+            let w = unsafe { self.ptr.add(i * 8).cast::<u64>().read_unaligned() };
+            let zeros = w.wrapping_sub(0x0101_0101_0101_0101) & !w & 0x8080_8080_8080_8080;
+            out.copy_from_slice(&w.to_le_bytes());
+            if zeros != 0 {
+                return Ok(Some(i * 8 + zeros.trailing_zeros() as usize / 8));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn cstr_slice(self, vm: &mut UserVmSpace) -> Result<UserSlice<u8, ReadMark>, SysError> {
         self.cstr_slice_with_limit(vm, 4096)
     }

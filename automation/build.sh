@@ -35,6 +35,12 @@ export ALPHAOS_MKFS_EXT="$native/mkfs-ext"
   -I"$lwext4/include" -I"$native/include" -I"$lwext4/blockdev/linux" \
   user/src/mkfs_ext.c "$lwext4/blockdev/linux/file_dev.c" "$native/src/liblwext4.a" \
   -o "$ALPHAOS_MKFS_EXT"
+unset ALPHAOS_SCHED_COMPAT
+if [[ "$arch" == loongarch64 ]]; then
+  export ALPHAOS_SCHED_COMPAT="$native/libalpha_sched.so"
+  "$ALPHAOS_NATIVE_CC" -Os -fPIC -shared -nostdlib -Wl,-soname,libalpha_sched.so \
+    -Wl,--hash-style=both -o "$ALPHAOS_SCHED_COMPAT" user/src/sched_compat.c
+fi
 cargo build --locked --offline --release --target "$target" -p user_lib --bin contest_init
 export ALPHAOS_CONTEST_INIT="$CARGO_TARGET_DIR/$target/release/contest_init"
 cargo build --locked --offline --release --target "$target" -p alphaos-kernel --features "$features"

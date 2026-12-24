@@ -467,6 +467,47 @@ fn resident_parent(prefix: &str) -> Option<Arc<dyn Dentry>> {
     Some(dir)
 }
 
+/// Remove a resident regular tmpfs file with a single directory hash lookup.
+/// Caller holds MOUNT_TOPOLOGY. No sleeping operations, bind traversal or
+/// notifications here. Keep the inode attached for surviving open handles.
+#[cfg(not(feature = "smp"))]
+pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
+    use crate::fs::tmpfs::inode::TmpInode;
+    use hashbrown::hash_map::EntryRef;
+
+    let (prefix, name) = path.rsplit_once('/')?;
+    if !prefix.starts_with('/') || prefix.len() > 128 || name.is_empty()
+        || name == "." || name == ".." {
+        return None;
+    }
+    // resident_parent only caches fully resolved, dot-free directory walks.
+    let parent = resident_parent(prefix)?;
+    let mut slot = parent.dentry_inner().children.lock();
+    let children = slot.as_mut()?;
+    let EntryRef::Occupied(entry) = children.entry_ref(name) else { return None; };
+    let child = entry.get();
+    if child.is_negative() || child.dentry_inner().has_mount.load(Ordering::Acquire)
+        || child.is_mount_root() || super::bind::mounted_at(child.as_ref()).is_some() {
+        return None;
+    }
+    {
+        let inode = child.dentry_inner().inode.lock();
+        let tmp = inode.as_ref()?.downcast_ref::<TmpInode>()?;
+        if tmp.inode_type() != InodeMode::FILE { return None; }
+        if let Err(err) = tmp.check_write_mount().and_then(|()| tmp.is_unlinkable()) {
+            return Some(Err(err));
+        }
+        let inner = tmp.inode_inner();
+        inner.set_nlink(inner.nlink().saturating_sub(1));
+    }
+    child.clear_inode();
+    let removed = entry.remove_entry();
+    if children.is_empty() && children.capacity() > 128 { *slot = None; }
+    drop(slot);
+    drop(removed);
+    Some(Ok(0))
+}
+
 /// helper function: Search from root using absolute path,
 /// return the target dentry: maybe negative
 /// first lookup in the dcache

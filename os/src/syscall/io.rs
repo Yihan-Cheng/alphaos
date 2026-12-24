@@ -141,7 +141,7 @@ pub async fn sys_ppoll(fds: usize, nfds: usize, timeout_ts: usize, sigmask: usiz
     Ok(count as isize)
 }
 
-/// Synchronous zero-alloc fast-path for `pselect6` when `sigmask_ptr == 0` and all
+/// Synchronous zero-alloc fast-path for `pselect6` when no signal mask is installed and all
 /// monitored descriptors use default immediate readiness (e.g. regular files in
 /// `lmbench Select on 100 fd's`) or when timeout is zero with only default descriptors.
 pub fn try_sync_pselect6(
@@ -154,7 +154,7 @@ pub fn try_sync_pselect6(
 ) -> Option<SysResult> {
     const MAX_FDS: usize = crate::task::fs::MAX_FDS;
     const SET_CAP: usize = MAX_FDS.div_ceil(8);
-    if nfds == 0 || sigmask_ptr != 0 {
+    if nfds == 0 {
         return None;
     }
     if nfds < 0 || nfds as usize > MAX_FDS {
@@ -168,6 +168,12 @@ pub fn try_sync_pselect6(
     let timeout;
     {
         let mut vm = task.get_vm_space().lock();
+        // Some libc wrappers pass {NULL, sizeof(sigset_t)} for select.
+        // Only real mask changes require the asynchronous signal protocol.
+        if sigmask_ptr != 0 {
+            let desc = UserPtrRaw::new(sigmask_ptr as *const [usize; 2]).ensure_read(&mut vm)?;
+            if desc.to_ref()[0] != 0 { return None; }
+        }
         for (set, ptr) in sets.iter_mut().zip(pointers) {
             if ptr != 0 && bytes != 0 {
                 let Some(input) = UserSliceRaw::new(ptr as *const u8, bytes).ensure_read(&mut vm) else {
@@ -197,6 +203,29 @@ pub fn try_sync_pselect6(
     let mut count = 0isize;
     let mut waker_guard = None;
     let scan = task.with_fd_table(|table| {
+        // A word of regular files can be completed as a unit. Fall back
+        // before touching outputs if any bit needs per-file validation.
+        if exceptfds_ptr == 0 && (readfds_ptr == 0 || writefds_ptr == 0) {
+            let (src, dst) = if readfds_ptr != 0 { (s0, &mut *o0) } else { (s1, &mut *o1) };
+            let mut all_default = true;
+            for (i, chunk) in src[..bytes].chunks_exact(8).enumerate() {
+                let valid = u64::MAX >> (64 - (nfds - i * 64).min(64));
+                let bits = u64::from_le_bytes(chunk.try_into().unwrap()) & valid;
+                if bits & !table.default_poll_word(i) != 0 {
+                    all_default = false;
+                    break;
+                }
+            }
+            if all_default {
+                for (i, chunk) in src[..bytes].chunks_exact(8).enumerate() {
+                    let valid = u64::MAX >> (64 - (nfds - i * 64).min(64));
+                    let bits = u64::from_le_bytes(chunk.try_into().unwrap()) & valid;
+                    count += bits.count_ones() as isize;
+                    dst[i*8..i*8+8].copy_from_slice(&bits.to_le_bytes());
+                }
+                return Ok(());
+            }
+        }
         let active_bytes = nfds.div_ceil(8);
         for byte in 0..active_bytes {
             let mut bits = s0[byte] | s1[byte] | s2[byte];
