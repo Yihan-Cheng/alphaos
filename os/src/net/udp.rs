@@ -157,7 +157,11 @@ impl UdpSocket {
 
     #[inline]
     pub(crate) fn try_connected_write(&self, data: &[u8]) -> Option<bool> {
-        let peer = self.peer_addr().ok()?;
+        self.try_bound_write(self.peer_addr().ok()?, data)
+    }
+
+    #[inline]
+    pub(crate) fn try_bound_write(&self, peer: IpEndpoint, data: &[u8]) -> Option<bool> {
         if peer.port == 0 || peer.addr != LOCAL_IPV4 || data.len() > 65507 {
             return None;
         }

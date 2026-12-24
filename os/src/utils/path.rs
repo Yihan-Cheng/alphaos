@@ -55,9 +55,8 @@ pub fn user_path_to_stack<'a>(
     if cpath.is_null() {
         return Err(SysError::EINVAL);
     }
-    let buf = &mut storage.0;
-    if let Some((len, ascii)) = cpath.short_cstr(vm, buf)? {
-        let bytes = &buf[..len];
+    if let Some((len, ascii)) = cpath.short_cstr(vm, storage)? {
+        let bytes = &storage.0[..len];
         let s = if ascii {
             // Each word of this local snapshot was checked for high bits.
             unsafe { core::str::from_utf8_unchecked(bytes) }
@@ -66,7 +65,7 @@ pub fn user_path_to_stack<'a>(
         };
         return Ok(StackPath::Inline(s));
     }
-    long_path(buf, cpath, vm)
+    long_path(&mut storage.0, cpath, vm)
 }
 
 #[inline(never)]

@@ -80,3 +80,69 @@ alpha_bulk_la64:
     csrxchg $t4, $t3, 0
     jr $ra
 .size alpha_bulk_la64, .-alpha_bulk_la64
+
+# Compiler generated memcpy. Keep the destination in a0 and use only GPRs.
+# Do not assume that unaligned doublewords can be accessed.
+.balign 16
+.global memcpy
+.type memcpy, @function
+memcpy:
+    beqz $a2, .Lmc_done
+    move $a3, $a0
+    or $t0, $a0, $a1
+    andi $t0, $t0, 7
+    bnez $t0, .Lmc_misaligned
+.Lmc_aligned:
+    ori $t0, $zero, 64
+    bltu $a2, $t0, .Lmc_words
+.Lmc_blocks:
+    .set mc_off, 0
+    .rept 8
+    ld.d $t1, $a1, mc_off
+    st.d $t1, $a3, mc_off
+    .set mc_off, mc_off+8
+    .endr
+    addi.d $a1, $a1, 64
+    addi.d $a3, $a3, 64
+    addi.d $a2, $a2, -64
+    bgeu $a2, $t0, .Lmc_blocks
+.Lmc_words:
+    .irp size,32,16,8
+    andi $t0, $a2, \size
+    beqz $t0, 1f
+    .set mc_off, 0
+    .rept (\size / 8)
+    ld.d $t1, $a1, mc_off
+    st.d $t1, $a3, mc_off
+    .set mc_off, mc_off+8
+    .endr
+    addi.d $a1, $a1, \size
+    addi.d $a3, $a3, \size
+1:
+    .endr
+    andi $a2, $a2, 7
+    beqz $a2, .Lmc_done
+.Lmc_bytes:
+    ld.bu $t1, $a1, 0
+    st.b $t1, $a3, 0
+    addi.d $a1, $a1, 1
+    addi.d $a3, $a3, 1
+    addi.d $a2, $a2, -1
+    bnez $a2, .Lmc_bytes
+.Lmc_done:
+    jr $ra
+.Lmc_misaligned:
+    xor $t0, $a1, $a3
+    andi $t0, $t0, 7
+    bnez $t0, .Lmc_bytes
+.Lmc_peel:
+    ld.bu $t1, $a1, 0
+    st.b $t1, $a3, 0
+    addi.d $a1, $a1, 1
+    addi.d $a3, $a3, 1
+    addi.d $a2, $a2, -1
+    beqz $a2, .Lmc_done
+    andi $t0, $a3, 7
+    bnez $t0, .Lmc_peel
+    b .Lmc_aligned
+.size memcpy, .-memcpy

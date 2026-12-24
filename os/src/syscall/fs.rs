@@ -156,6 +156,20 @@ impl StreamIo {
     }
 }
 
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+fn try_large_stream(task: &TaskControlBlock, file: &dyn File, ptr: usize, len: usize, write: bool)
+    -> Option<usize>
+{
+    use crate::net::socket::{Sock, Socket};
+    let Socket { sk: Sock::TCP(tcp), .. } = file.downcast_ref::<Socket>()? else { return None; };
+    if ptr >= Constant::USER_ADDR_SPACE.end || len > Constant::USER_ADDR_SPACE.end - ptr
+        || Arc::strong_count(task.get_vm_space()) != 1 {
+        return None;
+    }
+    tcp.try_stream_pages(&mut task.get_vm_space().lock(), ptr, len, write)
+}
+
 #[inline]
 pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: usize,
     write: bool) -> Result<core::ops::ControlFlow<isize, StreamIo>, SysError> {
@@ -165,13 +179,20 @@ pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: 
         if !fanotify::has_groups() {
             return task.with_fd_table(|table| {
                 use core::ops::ControlFlow::{Break, Continue};
-                let file = if write {
-                    table.get_writable_file_ref(fd)
-                } else {
-                    table.get_readable_file_ref(fd)
-                }?;
+                let file = table.get_file_ref(fd)?;
+                if !file.allows_stream(write) {
+                    return Err(SysError::EBADF);
+                }
                 if len == 0 {
                     return Ok(Break(0));
+                }
+                // Avoid creating a borrowed userspace slice before a
+                // potential remap. All other cases use normal stream I/O.
+                #[cfg(not(feature = "smp"))]
+                if len >= 4 * PAGE_SIZE && (ptr | len) & (PAGE_SIZE - 1) == 0 {
+                    if let Some(n) = try_large_stream(task, file.as_ref(), ptr, len, write) {
+                        return Ok(Break(n as isize));
+                    }
                 }
                 let raw = UserSliceRaw::new(ptr as *mut u8, len);
                 let io = file.poll_io();
@@ -385,7 +406,6 @@ fn create_resident_file(
     task: &TaskControlBlock, path: &str, flags: OpenFlags, mode: u32,
 ) -> Result<Option<Arc<dyn File>>, SysError> {
     use crate::fs::tmpfs::dentry::TmpDentry;
-    use core::hash::BuildHasher;
     use hashbrown::hash_map::RawEntryMut;
 
     let Some((prefix, name)) = split_parent(path) else { return Ok(None); };
@@ -395,11 +415,19 @@ fn create_resident_file(
     }
     let Some(parent) = dentry::resident_parent(prefix) else { return Ok(None); };
     let mut slot = parent.dentry_inner().children.lock();
+    // Keep first insert and growth on the same fallible creation path.
+    // An existing name must not fail with ENOMEM on a full directory.
+    if slot.as_ref().is_none_or(|map| map.len() == map.capacity()) {
+        if slot.as_ref().is_some_and(|map| map.contains_key(name)) {
+            return Ok(None);
+        }
+        drop(slot);
+        parent.reserve_child()?;
+        slot = parent.dentry_inner().children.lock();
+    }
     let Some(map) = slot.as_mut() else { return Ok(None); };
-    // If the table needs to grow, let reserve_child handle it fallibly.
-    if map.len() == map.capacity() { return Ok(None); }
-    let hash = map.hasher().hash_one(name);
-    let RawEntryMut::Vacant(entry) = map.raw_entry_mut().from_key_hashed_nocheck(hash, name)
+    let hash = dentry::name_hash(name.as_bytes());
+    let RawEntryMut::Vacant(entry) = map.raw_entry_mut().from_hash(hash, |key| key.matches_name(name))
         else { return Ok(None); };
     if !crate::mm::allocator::heap_allocator::metadata_headroom() {
         return Err(SysError::ENOMEM);

@@ -33,6 +33,43 @@ int main(void)
     assert(munmap((void *)p, len) == 0);
     assert(madvise((void *)p, page, MADV_DONTNEED) == -1 && errno == ENOMEM);
 
+    // Discard non-contiguous resident pages inside a VMA. Leave live
+    // pages on both sides and repeat on an already sparse interval.
+    p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(p != MAP_FAILED);
+    for (size_t i = 0; i < 1024; i += 3) p[i * page] = 73;
+    for (int pass = 0; pass < 2; ++pass)
+        assert(madvise((void *)(p + 4 * page), 1016 * page, MADV_DONTNEED) == 0);
+    for (size_t i = 0; i < 1024; ++i)
+        assert(p[i * page] == ((i % 3 == 0 && (i < 4 || i >= 1020)) ? 73 : 0));
+    assert(munmap((void *)p, len) == 0);
+    puts("VM partial sparse discard and both boundaries passed");
+
+    // Exceed both the old cache and the current cache. A held mapping
+    // must survive reuse of its neighbour. Refaults must not leak data.
+    const size_t pages = 34 * 1024, bytes = page * pages;
+    for (int round = 0; round < 2; ++round) {
+        volatile unsigned *words = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
+                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        assert(words != MAP_FAILED);
+        size_t step = page / sizeof(*words);
+        for (size_t i = 0; i < pages; ++i) {
+            words[i * step] = 1 + i + round;
+            assert(words[i * step + 1] == 0);
+            words[i * step + 1] = ~i;
+        }
+        for (size_t i = pages; i-- > 0;)
+            assert(words[i * step] == 1 + i + round && words[i * step + 1] == (unsigned)~i);
+        assert(madvise((void *)words, bytes / 2, MADV_DONTNEED) == 0);
+        for (size_t i = 0; i < pages / 2; ++i) {
+            words[i * step] = 0xbeef;
+            assert(words[i * step + 1] == 0);
+            assert(words[(i + pages / 2) * step] == 1 + i + pages / 2 + round);
+        }
+        assert(munmap((void *)words, bytes) == 0);
+    }
+    puts("VM 136 MiB page ownership and zero on reuse passed");
+
     // Reuse fragmented gaps without overwriting any live mappings.
     volatile unsigned char *blocks[256];
     for (int pass = 0; pass < 2; ++pass) {

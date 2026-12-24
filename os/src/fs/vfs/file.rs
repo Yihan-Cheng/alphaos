@@ -107,6 +107,12 @@ pub trait File: Send + Sync + DowncastSync {
     fn readable(&self) -> bool;
     /// If writable
     fn writable(&self) -> bool;
+    /// Check both the descriptor kind and direction in one virtual call.
+    #[inline]
+    fn allows_stream(&self, write: bool) -> bool {
+        !self.flags().contains(OpenFlags::O_PATH)
+            && if write { self.writable() } else { self.readable() }
+    }
     /// Read file, will adjust file offset
     async fn read(&self, buf: &mut [u8]) -> Result<usize, SysError>;
     /// Write file, will adjust file offset

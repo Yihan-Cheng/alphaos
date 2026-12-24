@@ -115,39 +115,52 @@ impl<T> UserPtrRaw<T> {
 #[inline]
 fn first_zero_byte(mask: u64) -> usize {
     debug_assert_ne!(mask, 0);
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(all(target_arch = "riscv64", not(target_feature = "zbb")))]
     {
         let byte = (mask & mask.wrapping_neg()) >> 7;
         (byte.wrapping_mul(0x0001_0203_0405_0607) >> 56) as usize
     }
-    #[cfg(not(target_arch = "riscv64"))]
+    #[cfg(any(not(target_arch = "riscv64"), target_feature = "zbb"))]
     { mask.trailing_zeros() as usize / 8 }
 }
 
 impl UserPtrRaw<u8> {
     /// Snapshot short strings from one readable page in a single scan.
     /// On a page boundary or a long string, use the normal faulting walk.
-    #[inline]
-    pub(crate) fn short_cstr(&self, vm: &mut UserVmSpace, buf: &mut [u8; 64])
+    #[inline(always)]
+    pub(crate) fn short_cstr(&self, vm: &mut UserVmSpace, buf: &mut crate::utils::path::PathBuffer)
         -> Result<Option<(usize, bool)>, SysError>
     {
         let addr = self.ptr as usize;
         if addr & (Constant::PAGE_SIZE - 1) > Constant::PAGE_SIZE - 64 {
             return Ok(None);
         }
-        vm.ensure_access(addr.into(), 64, PageFaultAccessType::READ)
-            .map_err(|_| SysError::EFAULT)?;
+        vm.ensure_read_page(addr).map_err(|_| SysError::EFAULT)?;
         let _guard = SumGuard::new();
         let mut high = 0u64;
-        for (i, out) in buf.chunks_exact_mut(8).enumerate() {
+        for (i, out) in buf.0.chunks_exact_mut(8).enumerate() {
             let ptr = unsafe { self.ptr.add(i * 8).cast::<u64>() };
+            // The page was checked above. Keep aligned loads distinct from
+            // unaligned ones. A volatile word read also prevents LLVM from
+            // coalescing both into eight byte reads on strict-alignment CPUs.
             let w = unsafe {
-                if addr & 7 == 0 { ptr.read() } else { ptr.read_unaligned() }
+                if addr & 7 == 0 { ptr.read_volatile() } else { ptr.read_unaligned() }
             };
             // Bytes after NUL can only force an extra UTF-8 check.
             high |= w;
+            #[cfg(all(target_arch = "riscv64", target_feature = "zbb"))]
+            let zeros = {
+                let nonzero: u64;
+                unsafe {
+                    core::arch::asm!("orc.b {nz}, {word}", nz = out(reg) nonzero,
+                        word = in(reg) w, options(nomem, nostack, pure));
+                }
+                !nonzero
+            };
+            #[cfg(not(all(target_arch = "riscv64", target_feature = "zbb")))]
             let zeros = w.wrapping_sub(0x0101_0101_0101_0101) & !w & 0x8080_8080_8080_8080;
-            out.copy_from_slice(&w.to_le_bytes());
+            // PathBuffer is 8-byte aligned and each chunk is exactly one word.
+            unsafe { out.as_mut_ptr().cast::<u64>().write(w); }
             if zeros != 0 {
                 return Ok(Some((i * 8 + first_zero_byte(zeros), high & 0x8080_8080_8080_8080 == 0)));
             }
@@ -164,8 +177,7 @@ impl UserPtrRaw<u8> {
         let mut cur = self.ptr;
         let mut len = 0;
         loop {
-            vm.ensure_access((cur as usize).into(), 1, PageFaultAccessType::READ)
-                .map_err(|_| SysError::EFAULT)?;
+            vm.ensure_read_page(cur as usize).map_err(|_| SysError::EFAULT)?;
             let pg_end = ((cur as usize + Constant::PAGE_SIZE) & !(Constant::PAGE_SIZE - 1)) as *mut u8;
             while cur != pg_end {
                 // Aligned words stay inside this already faulted-in page.

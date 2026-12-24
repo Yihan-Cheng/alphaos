@@ -206,16 +206,16 @@ impl<U: Ord + Copy + Add<usize, Output = U>, V, A: Allocator + Clone> RangeMap<U
         value
     }
 
-    /// Extend a segment from back.
-    ///
-    /// # Panic
-    ///
-    /// The segment pointed by `start` must exist.
+    /// Grow an existing segment at its upper end. Reject missing
+    /// starts, non-growth and collisions without modifying the map.
     pub fn extend_back(&mut self, range: Range<U>) -> Result<&mut V, ()> {
-        let node = self.0.get(&range.start).unwrap();
-        self.is_range_free(node.end..range.end)?;
-
-        let node = self.0.get_mut(&range.start).unwrap();
+        // Ranges never overlap. The last start before the proposed end
+        // must be the segment being extended. An adjacent start at the
+        // new end is allowed. Use the same lookup to perform the update.
+        let (&start, node) = self.0.range_mut(..range.end).next_back().ok_or(())?;
+        if start != range.start || range.end <= node.end {
+            return Err(());
+        }
         node.end = range.end;
         Ok(&mut node.value)
     }

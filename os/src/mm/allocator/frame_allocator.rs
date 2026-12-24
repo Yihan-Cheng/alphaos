@@ -27,7 +27,7 @@ trait FrameAllocatorTrait {
 
 // Keep the page numbers of recently returned single frames. No frames
 // are pinned: a failed contiguous request drains the cache to the bitmap.
-const FRAME_CACHE_CAP: usize = 8192;
+const FRAME_CACHE_CAP: usize = 32768;
 
 /// Bitmap Frame Allocator, the supported maximum memory space is 64GiB
 struct BitMapFrameAllocator {
@@ -36,6 +36,9 @@ struct BitMapFrameAllocator {
     inner: bitmap_allocator::BitAlloc16M,
     total: usize,
     last: usize,
+    // [next, range.end) is free and never appears in the bitmap or cache.
+    // The bitmap holds returned frames and alignment gaps below next.
+    next: usize,
     /// O(1) hot LIFO cache for single-page allocations/frees
     free_cache: [usize; FRAME_CACHE_CAP],
     cache_len: usize,
@@ -50,6 +53,7 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
         last: 0,
         free_cache: [0; FRAME_CACHE_CAP],
         cache_len: 0,
+        next: 0,
     };
 
     fn init(&mut self, range_pa: Range<PhysAddr>) {
@@ -65,38 +69,54 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
         self.total = end - beg;
         self.last = self.total;
         info!("[FrameAllocator] pages: {}", self.last);
-        self.inner.insert(beg..end);
+        self.next = start.0;
     }
     
     fn alloc_contiguous(&mut self, size: usize, align_log2: usize) -> Option<Range<PhysPageNum>> {
-        if size == 1 && align_log2 == 0 && self.cache_len > 0 {
-            self.cache_len -= 1;
-            let ppn = self.free_cache[self.cache_len];
-            self.last -= 1;
-            return Some(PhysPageNum(ppn)..PhysPageNum(ppn + 1));
+        if size == 1 && align_log2 == 0 {
+            let n = self.take_one()?;
+            return Some(PhysPageNum(n)..PhysPageNum(n + 1));
         }
-        if align_log2 > self.align_log2 {
-            log::warn!("BitMapFrameAllocator cannot support align to {:#x}", 1 << align_log2);
+        if size == 0 || size > self.last || align_log2 >= usize::BITS as usize {
+            return None;
         }
-        // Use the bitmap summary tree directly for ordinary page faults.
-        let mut allocation = if size == 1 && align_log2 == 0 {
-            self.inner.alloc()
-        } else {
-            self.inner.alloc_contiguous(None, size, align_log2)
+        let base = self.range.start.0;
+        if self.next < self.range.end.0 {
+            let mask = (1usize << align_log2) - 1;
+            let start = self.next.checked_add(mask)? & !mask;
+            if start + size <= self.range.end.0 {
+                if self.next < start {
+                    self.inner.insert(self.next - base..start - base);
+                }
+                self.next = start + size;
+                self.last -= size;
+                return Some(PhysPageNum(start)..PhysPageNum(self.next));
+            }
+            // A large allocation may span the frontier. Expose the tail
+            // exactly once before looking for contiguous returned pages.
+            self.inner.insert(self.next - base..self.range.end.0 - base);
+            self.next = self.range.end.0;
+        }
+        // The slow path aligns relative to base. A larger alignment needs
+        // an absolute page boundary even when base is not suitably aligned.
+        let search = |bitmap: &mut BitAlloc16M| {
+            if align_log2 <= self.align_log2 {
+                bitmap.alloc_contiguous(None, size, align_log2)
+            } else {
+                let step = 1usize << align_log2;
+                let start = base.checked_add(step - 1)? & !(step - 1);
+                (start..=self.range.end.0 - size).step_by(step)
+                    .find_map(|n| bitmap.alloc_contiguous(Some(n - base), size, 0))
+            }
         };
+        let mut allocation = search(&mut self.inner);
         if allocation.is_none() && self.cache_len > 0 {
-            // Flush hot single-page cache back to bitmap to satisfy contiguous/fallback alloc.
-            let base = self.range.start.0;
             while self.cache_len > 0 {
                 self.cache_len -= 1;
                 let ppn = self.free_cache[self.cache_len];
                 assert!(self.inner.dealloc(ppn - base));
             }
-            allocation = if size == 1 && align_log2 == 0 {
-                self.inner.alloc()
-            } else {
-                self.inner.alloc_contiguous(None, size, align_log2)
-            };
+            allocation = search(&mut self.inner);
         }
         let mut start = match allocation {
             Some(v) => v,
@@ -110,6 +130,7 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
         Some(range_ppn)
     }
     
+    #[inline(always)]
     fn dealloc_contiguous(&mut self, range_ppn: Range<PhysPageNum>) {
         let size = range_ppn.end.0 - range_ppn.start.0;
         if size == 0 {
@@ -121,7 +142,14 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
             self.last += 1;
             return;
         }
-        let start = range_ppn.start.0 - self.range.start.0;
+        self.return_to_bitmap(range_ppn.start, size);
+    }
+}
+
+impl BitMapFrameAllocator {
+    #[inline(never)]
+    fn return_to_bitmap(&mut self, page: PhysPageNum, size: usize) {
+        let start = page.0 - self.range.start.0;
         if size == 1 {
             assert!(self.inner.dealloc(start));
         } else {
@@ -129,7 +157,22 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
         }
         self.last += size;
     }
-    
+
+    #[inline(always)]
+    fn take_one(&mut self) -> Option<usize> {
+        let n = if self.cache_len != 0 {
+            self.cache_len -= 1;
+            self.free_cache[self.cache_len]
+        } else if self.next < self.range.end.0 {
+            let n = self.next;
+            self.next += 1;
+            n
+        } else {
+            self.inner.alloc()? + self.range.start.0
+        };
+        self.last -= 1;
+        Some(n)
+    }
 }
 
 /// frame allocator (never called from IRQ handlers)
@@ -164,6 +207,7 @@ impl FrameAllocatorHal for FrameAllocator {
         None
     }
 
+    #[inline(always)]
     fn dealloc(&self, range_ppn: Range<PhysPageNum>) {
         let mut alloc_guard = FRAME_ALLOCATOR.lock();
         alloc_guard.dealloc_contiguous(range_ppn)
@@ -202,12 +246,25 @@ pub fn init_frame_allocator() {
 /// or drop a frame while the allocator is locked.
 pub(crate) fn reserve_fault_frames(slots: &mut [Option<FrameTracker>]) {
     let mut allocator = FRAME_ALLOCATOR.lock();
-    for slot in slots {
-        if allocator.last <= 8192 {
-            break;
-        }
-        let Some(range) = allocator.alloc_contiguous(1, 0) else { break };
-        *slot = Some(FrameTracker::new_in(range, FrameAllocator));
+    let count = slots.len().min(allocator.last.saturating_sub(8192));
+    // Consume the cache from the top, then carve the fresh suffix with
+    // one accounting update. Unused trackers still drop outside the lock.
+    let cached = allocator.cache_len.min(count);
+    let split = allocator.cache_len - cached;
+    for (slot, &n) in slots.iter_mut().zip(allocator.free_cache[split..allocator.cache_len].iter().rev()) {
+        *slot = Some(FrameTracker::new_in(PhysPageNum(n)..PhysPageNum(n + 1), FrameAllocator));
+    }
+    allocator.cache_len = split;
+    let fresh = (count - cached).min(allocator.range.end.0 - allocator.next);
+    let end = allocator.next + fresh;
+    for (slot, n) in slots[cached..].iter_mut().zip(allocator.next..end) {
+        *slot = Some(FrameTracker::new_in(PhysPageNum(n)..PhysPageNum(n + 1), FrameAllocator));
+    }
+    allocator.next = end;
+    allocator.last -= cached + fresh;
+    for slot in &mut slots[cached + fresh..count] {
+        let Some(n) = allocator.take_one() else { break };
+        *slot = Some(FrameTracker::new_in(PhysPageNum(n)..PhysPageNum(n + 1), FrameAllocator));
     }
 }
 

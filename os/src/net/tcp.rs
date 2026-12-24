@@ -123,6 +123,15 @@ impl TcpSocket {
         self.loopback_ref().is_some()
     }
 
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn try_stream_pages(
+        &self, vm: &mut crate::mm::UserVmSpace, addr: usize, len: usize, send: bool,
+    ) -> Option<usize> {
+        if self.state() != SocketState::Connected || self.get_shutdown() != 0
+            || self.get_timeout().is_some() { return None; }
+        self.loopback_ref()?.transfer_pages(vm, addr, len, send)
+    }
+
     #[inline]
     pub fn poll_loopback_read(
         &self,

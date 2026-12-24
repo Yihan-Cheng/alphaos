@@ -14,32 +14,39 @@ use log::{info, warn};
 use hashbrown::HashMap;
 
 
-// Directory keys are always a single str, including borrowed lookups.
-// Encode 1..=3 bytes plus the length as one integer for the existing
-// hasher. Keep its normal byte path for longer names, and always compare
-// complete keys (including after a resize or a hash collision).
+// ChildMap only accepts a single str. Hash the same bytes for borrowed
+// lookups, owned keys, raw entries and resizes. Mix both ends of the hash:
+// hashbrown uses the high bits for the tag and low bits for the bucket.
+#[inline]
+pub(crate) fn name_hash(bytes: &[u8]) -> u64 {
+    let key = match bytes {
+        [a] => 0x01000000 | u32::from(*a),
+        [a, b] => u32::from_le_bytes([*a, *b, 0, 2]),
+        [a, b, c] => u32::from_le_bytes([*a, *b, *c, 3]),
+        _ => {
+            use core::hash::{BuildHasher, Hasher};
+            let mut h = hashbrown::hash_map::DefaultHashBuilder::default().build_hasher();
+            h.write(bytes);
+            return h.finish();
+        }
+    };
+    let product = u64::from(key).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    product ^ product.rotate_right(29)
+}
+
 #[derive(Default)]
-pub(crate) struct NameHasher(
-    <hashbrown::hash_map::DefaultHashBuilder as core::hash::BuildHasher>::Hasher,
-);
+pub(crate) struct NameHasher(u64);
 
 impl core::hash::Hasher for NameHasher {
     #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        match bytes {
-            [a] => self.0.write_u32(0x01000000 | *a as u32),
-            [a, b] => self.0.write_u32(u32::from_le_bytes([*a, *b, 0, 2])),
-            [a, b, c] => self.0.write_u32(u32::from_le_bytes([*a, *b, *c, 3])),
-            _ => self.0.write(bytes),
-        }
-    }
+    fn write(&mut self, bytes: &[u8]) { self.0 = name_hash(bytes); }
     #[inline]
     fn write_u8(&mut self, n: u8) {
-        // str::hash ends in a fixed 0xff, and no composite keys are used.
-        if n != 0xff { self.0.write_u8(n); }
+        // The single str ends in a fixed 0xff.
+        debug_assert_eq!(n, 0xff);
     }
     #[inline]
-    fn finish(&self) -> u64 { self.0.finish() }
+    fn finish(&self) -> u64 { self.0 }
 }
 
 /// Keep short names in the same space as a shared string. The directory
@@ -55,13 +62,39 @@ enum NameStorage {
 
 const _: () = assert!(size_of::<EntryName>() == size_of::<Arc<str>>());
 
+impl EntryName {
+    /// A raw bucket match still requires exact byte equality. Compare
+    /// short names in place without a call to a variable-length memcmp.
+    #[inline]
+    pub(crate) fn matches_name(&self, name: &str) -> bool {
+        if let NameStorage::Inline(len, bytes) = &self.0 {
+            if *len as usize != name.len() { return false; }
+            match name.as_bytes() {
+                [a] => return bytes[0] == *a,
+                [a, b] => return bytes[0] == *a && bytes[1] == *b,
+                [a, b, c] => return bytes[0] == *a && bytes[1] == *b && bytes[2] == *c,
+                _ => {}
+            }
+        }
+        self.as_ref() == name
+    }
+}
+
 impl From<&str> for EntryName {
     #[inline]
     fn from(name: &str) -> Self {
         let len = name.len();
         if len <= 7 {
-            let mut bytes = [0; 7];
-            bytes[..len].copy_from_slice(name.as_bytes());
+            let bytes = match name.as_bytes() {
+                [a] => [*a, 0, 0, 0, 0, 0, 0],
+                [a, b] => [*a, *b, 0, 0, 0, 0, 0],
+                [a, b, c] => [*a, *b, *c, 0, 0, 0, 0],
+                rest => {
+                    let mut bytes = [0; 7];
+                    bytes[..len].copy_from_slice(rest);
+                    bytes
+                }
+            };
             Self(NameStorage::Inline(len as u8, bytes))
         } else {
             Self(NameStorage::Shared(Arc::from(name)))
@@ -579,6 +612,7 @@ fn same_parent(a: &str, b: &str) -> bool {
 }
 
 #[cfg(not(feature = "smp"))]
+#[inline]
 pub(crate) fn resident_parent(prefix: &str) -> Option<Arc<dyn Dentry>> {
     if let Some((key, weak)) = LAST_PARENT.lock().as_ref() {
         if same_parent(key, prefix) {
@@ -587,6 +621,13 @@ pub(crate) fn resident_parent(prefix: &str) -> Option<Arc<dyn Dentry>> {
             }
         }
     }
+    walk_resident_parent(prefix)
+}
+
+// A cache hit needs no stack space for the directory walk or String.
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+fn walk_resident_parent(prefix: &str) -> Option<Arc<dyn Dentry>> {
     let mut dir = DCACHE.lock().get("/")?.clone();
     for part in prefix.split('/').filter(|part| !part.is_empty()) {
         if part == "." || part == ".." || !dir.stable_children() {
@@ -623,7 +664,9 @@ pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
     let parent = resident_parent(prefix)?;
     let mut slot = parent.dentry_inner().children.lock();
     let children = slot.as_mut()?;
-    let RawEntryMut::Occupied(entry) = children.raw_entry_mut().from_key(name) else { return None; };
+    let hash = name_hash(name.as_bytes());
+    let RawEntryMut::Occupied(entry) = children.raw_entry_mut().from_hash(hash, |key| key.matches_name(name))
+        else { return None; };
     let child = entry.get();
     let child_inner = child.dentry_inner();
     if child_inner.state.load(Ordering::Acquire) == DentryState::NEGATIVE as u8
@@ -632,8 +675,8 @@ pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
         || super::bind::has_bindings() {
         return None;
     }
-    let detached = {
-        let mut inode = child_inner.inode.lock();
+    {
+        let inode = child_inner.inode.lock();
         let tmp = inode.as_ref()?.downcast_ref::<TmpInode>()?;
         if tmp.inode_type() != InodeMode::FILE { return None; }
         if let Err(err) = tmp.check_write_mount().and_then(|()| tmp.is_unlinkable()) {
@@ -641,16 +684,12 @@ pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
         }
         let inner = tmp.inode_inner();
         inner.set_nlink(inner.nlink().saturating_sub(1));
-        // Detach under the same lock. Existing open files keep their own
-        // reference. Defer the last drop until after unlocking the map.
-        let detached = inode.take();
+        // Only remove the name. Existing handles keep the original inode.
         child_inner.state.store(DentryState::NEGATIVE as u8, Ordering::Release);
-        detached
-    };
+    }
     let removed = entry.remove_entry();
     if children.is_empty() && children.capacity() > 128 { *slot = None; }
     drop(slot);
-    drop(detached);
     drop(removed);
     Some(Ok(0))
 }

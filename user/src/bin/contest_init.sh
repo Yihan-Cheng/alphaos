@@ -17,6 +17,13 @@ if [ "$mode" = setup ]; then
         done
     fi
 
+    # Provide standard protocol names for libc getprotobyname(3) on
+    # minimal images. Leave any supplied database intact.
+    if [ ! -e /etc/protocols ] && "$bb" mkdir -p /etc; then
+        printf '%s\n' 'ip 0 IP' 'icmp 1 ICMP' 'tcp 6 TCP' 'udp 17 UDP' \
+            'ipv6 41 IPv6' 'ipv6-icmp 58 ICMPv6' 'sctp 132 SCTP' > /etc/protocols
+    fi
+
     # Install the ELF interpreter names used on the public disk.
     arch=$ALPHAOS_ARCH
     case "$arch" in

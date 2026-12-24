@@ -17,6 +17,10 @@ python3 automation/prepare_native_tools.py
 export RUSTFLAGS='-Cforce-frame-pointers=no'
 if [[ "$arch" == loongarch64 ]]; then
   export RUSTFLAGS="$RUSTFLAGS -Ctarget-feature=-lsx,-lasx"
+elif [[ "${ALPHAOS_RV_GENERIC:-0}" != 1 ]]; then
+  # Contest QEMU virt advertises Zba/Zbb/Zbs. Use ALPHAOS_RV_GENERIC=1
+  # when targeting an older RV64GC CPU without the bit-manipulation ISA.
+  export RUSTFLAGS="$RUSTFLAGS -Ctarget-feature=+zba,+zbb,+zbs"
 fi
 export CARGO_TARGET_DIR="$PROJECT_ROOT/target/baseline"
 export IP="${IP:-10.250.225.200}" GATEWAY="${GATEWAY:-10.250.0.1}"

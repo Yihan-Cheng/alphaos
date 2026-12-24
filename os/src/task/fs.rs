@@ -115,7 +115,7 @@ impl FdTable {
     #[inline]
     pub fn get_readable_file_ref(&self, fd: usize) -> Result<&Arc<dyn File>, SysError> {
         let file = self.get_file_ref(fd)?;
-        if file.flags().contains(OpenFlags::O_PATH) || !file.readable() {
+        if !file.allows_stream(false) {
             return Err(SysError::EBADF);
         }
         Ok(file)
@@ -123,7 +123,7 @@ impl FdTable {
     #[inline]
     pub fn get_writable_file_ref(&self, fd: usize) -> Result<&Arc<dyn File>, SysError> {
         let file = self.get_file_ref(fd)?;
-        if file.flags().contains(OpenFlags::O_PATH) || !file.writable() {
+        if !file.allows_stream(true) {
             return Err(SysError::EBADF);
         }
         Ok(file)
@@ -139,7 +139,7 @@ impl FdTable {
     /// Resolve a descriptor for reading before touching user buffers or file state.
     pub fn get_readable_file(&self, fd: usize) -> Result<Arc<dyn File>, SysError> {
         let file = self.get_file(fd)?;
-        if file.flags().contains(OpenFlags::O_PATH) || !file.readable() {
+        if !file.allows_stream(false) {
             return Err(SysError::EBADF);
         }
         Ok(file)
@@ -148,7 +148,7 @@ impl FdTable {
     /// Resolve a descriptor for writing before touching user buffers or file state.
     pub fn get_writable_file(&self, fd: usize) -> Result<Arc<dyn File>, SysError> {
         let file = self.get_file(fd)?;
-        if file.flags().contains(OpenFlags::O_PATH) || !file.writable() {
+        if !file.allows_stream(true) {
             return Err(SysError::EBADF);
         }
         Ok(file)

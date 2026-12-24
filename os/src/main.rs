@@ -19,6 +19,7 @@
 //! userspace.
 
 #![feature(negative_impls)]
+#![feature(btree_cursors)]
 #![feature(trait_upcasting)]
 // #![deny(missing_docs)]
 // #![deny(warnings)]

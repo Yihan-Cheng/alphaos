@@ -328,6 +328,39 @@ pub async fn sys_accept(fd: usize, addr: usize, addr_len: usize) -> SysResult {
     Ok(new_fd as isize)
 }
 
+/// A successful enqueue returns the scheduling decision. No fd-table
+/// borrow survives a yield. On a miss, the usual path handles errors,
+/// automatic binding, other address families and non-local traffic.
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+pub(crate) fn try_local_datagram(
+    task: &TaskControlBlock, fd: usize, buf: usize, len: usize, addr: usize, addr_len: usize,
+) -> Option<bool> {
+    if buf == 0 || (buf as isize) < 0 || !(1..=65507).contains(&len) {
+        return None;
+    }
+    task.with_fd_table(|table| {
+        let socket = table.get_file_ref(fd).ok()?.downcast_ref::<socket::Socket>()?;
+        if socket.sk_type != SocketType::DGRAM || socket.domain != SaFamily::AfInet {
+            return None;
+        }
+        let Sock::UDP(udp) = &socket.sk else { return None; };
+        let mut vm = task.get_vm_space().lock();
+        let src = UserSliceRaw::new(buf as *mut u8, len).ensure_read(&mut vm)?;
+        if addr == 0 {
+            drop(vm);
+            return udp.try_connected_write(src.to_ref());
+        }
+        if addr_len < mem::size_of::<SockAddrIn4>() || addr % mem::align_of::<SockAddrIn4>() != 0 {
+            return None;
+        }
+        let to = *UserPtrRaw::new(addr as *const SockAddrIn4).ensure_read(&mut vm)?.to_ref();
+        drop(vm);
+        if to.sin_family != SaFamily::AfInet as u16 { return None; }
+        udp.try_bound_write(to.into(), src.to_ref())
+    })
+}
+
 /// Synchronous zero-future fast-path for non-blocking / immediately-ready loopback `send`/`sendto`.
 pub fn try_sync_sendto(
     fd: usize,
