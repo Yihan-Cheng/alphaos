@@ -27,6 +27,7 @@
 | P10 | 杨启明（Codex） | B 线 automation/eval_official.py 固定 shift=3，syscall/io.rs 零描述符 pselect6 短等待 | 核对超时、信号和同级任务进展，双架构短探针 | 隔离验证 · b-p07-path@455835e + P07–09，已对照 Wave24，不改调度算法 |
 | P11 | 杨启明（Codex） | B 独立整合 Wave25，移植 P07–10 的路径、range-map、mmap 和零 fd 等待，核对 lmbench 文件、映射与程序启动，限 B 线 vfs、uvm、syscall/fs、io、mm、utils/path、评测入口及专项 | 同镜像双架构检查，shift=3 压力、shift=1 估分分开，确认后再接入 | 隔离验证 · b-wave25-2790@002f655（同 415f86e）与 b-p07-path@455835e 工作树，不改 Express-lane |
 | P12 | 杨启明（Codex） | B 隔离整合延续 P01 磁盘回收和 P06 drain_for，移植 B 原有 futex 重排超时清理，限 syscall/futex.rs 等待、重排和专项 | 保留 Wave25 的快速唤醒与队列复用，核对两次重排和无残留 | b-wave25-2790@002f655 + P11，未合入队友线 |
+| P13 | 杨启明（Codex） | B 线 LA64 动态加载器别名与脚本失败状态，限 user/src/bin/contest_init.sh 现有链接和错误输出，保持原测试编排 | 自编动态调度探针、公开 cyclictest 与 IOzone | b-wave25-2790 本地隔离 |
 
 ### 同时开发时怎么配合
 
