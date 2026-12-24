@@ -87,10 +87,23 @@ impl UContextHal for UContext {
         self.uc_sigmask = old_blocked_sigs;
         self.uc_mcontext.user_x = cx.x;
         self.uc_mcontext.user_x[0] = cx.sepc;
+        let fx = &cx.user_fx;
+        if fx.signal_dirty != 0 {
+            let state = &mut self.uc_mcontext.fpstate;
+            state[..32].copy_from_slice(&fx.fx.map(|f| f.to_bits() as usize));
+            state[32] = fx.fcsr as usize;
+        }
     }
     fn restore_old_context(&self, cx: &mut TrapContext) {
         cx.sepc = self.uc_mcontext.user_x[0];
         cx.x = self.uc_mcontext.user_x;
+        let state = &self.uc_mcontext.fpstate;
+        let fx = &mut cx.user_fx;
+        fx.fx = core::array::from_fn(|i| f64::from_bits(state[i] as u64));
+        fx.fcsr = state[32] as u32;
+        fx.need_save = 0;
+        fx.need_restore = 1;
+        fx.signal_dirty = 1;
     }
 }
  

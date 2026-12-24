@@ -333,8 +333,7 @@ pub fn sys_rt_sigreturn() -> SysResult {
     let frame = UserPtrRaw::new(ucontext_ptr as *const UContext)
         .ensure_read(&mut task.get_vm_space().lock())
         .ok_or(SysError::EFAULT)?;
-    // Only the saved mask, PC and registers are consumed. Keep the user
-    // access guard live without copying the unused ABI padding and FP area.
+    // Read the saved mask, PC, integer and floating-point registers in place.
     let ucontext = frame.to_ref();
     // restore the old sig mask (never block SIGKILL or SIGSTOP)
     let mut restored_mask = SigSet::from_bits_truncate(ucontext.uc_sigmask);

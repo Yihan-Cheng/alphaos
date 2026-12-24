@@ -337,7 +337,17 @@ impl UserVmSpace {
             }
             #[cfg(feature = "smp")]
             let _ = changed;
-            ret.push_area(new_area, None);
+            // A freshly cloned resident frame is already shared with
+            // the parent. Build the child's PTEs without loading its Arc
+            // count for every page. MAP_SHARED keeps its original access.
+            let private = !new_area.map_flags.contains(MapFlags::SHARED);
+            ret.page_table.map_small_pages(
+                new_area.frames.iter().map(|(&vpn, frame)| (vpn, frame.range_ppn.start, private)),
+                new_area.map_perm,
+            );
+            if ret.areas.try_insert(new_area.range_vpn(), new_area).is_err() {
+                panic!("overlapping VMA during fork");
+            }
         }
         // With one CPU, the parent cannot resume and the child cannot start
         // until the syscall returns. Flush once after the PTE changes.

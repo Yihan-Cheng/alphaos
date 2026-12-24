@@ -672,7 +672,7 @@ impl TaskControlBlock {
             tid: tid_handle,
             leader,
             is_leader,
-            trap_context: UPSafeCell::new(self.get_trap_cx().clone()),
+            trap_context: UPSafeCell::new(self.get_trap_cx().fork_context()),
             waker: UPSafeCell::new(None),
             vfork_waker,
             tid_address: UPSafeCell::new(TidAddress::new()),

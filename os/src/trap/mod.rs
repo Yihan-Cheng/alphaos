@@ -54,16 +54,36 @@ pub(crate) enum PendingTrap {
 /// Synchronous traps return to the scheduler without constructing or
 /// polling the asynchronous I/O dispatcher. Decode and advance the PC once.
 #[inline(always)]
-pub(crate) fn enter_user_trap() -> Option<PendingTrap> {
+pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTrap> {
     set_kernel_trap_entry();
     let trap_type = TrapType::get();
     unsafe { Instruction::enable_interrupt() };
     if !matches!(trap_type, TrapType::Syscall) {
         return Some(PendingTrap::Other(trap_type));
     }
-    let cx = current_task().unwrap().get_trap_cx();
+    let cx = task.get_trap_cx();
     let syscall_id = cx.syscall_id();
     *cx.sepc() += 4;
+    // Bypass the sparse syscall-number decoder for the most common calls.
+    // Return through the normal signal, scheduling and accounting path.
+    use crate::syscall::SyscallId::*;
+    if syscall_id == SYSCALL_GETPID as usize {
+        cx.set_ret_nth(0, task.pid());
+        return None;
+    }
+    if syscall_id == SYSCALL_READ as usize || syscall_id == SYSCALL_WRITE as usize {
+        let _sum = SumGuard::new();
+        use core::ops::ControlFlow;
+        let [fd, ptr, len] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
+        let write = syscall_id == SYSCALL_WRITE as usize;
+        let result = match crate::syscall::start_stream(task, fd, ptr, len, write) {
+            Ok(ControlFlow::Continue(op)) => return Some(PendingTrap::Stream(op)),
+            Ok(ControlFlow::Break(n)) => n,
+            Err(e) => -e.code(),
+        };
+        cx.set_ret_nth(0, result as usize);
+        return (result == -SysError::EINTR.code()).then_some(PendingTrap::Interrupted);
+    }
     let Some(id) = crate::syscall::SyscallId::from_repr(syscall_id) else {
         log::warn!("Syscall number not included: {syscall_id}");
         cx.set_ret_nth(0, (-SysError::ENOSYS.code()) as usize);
@@ -74,21 +94,9 @@ pub(crate) fn enter_user_trap() -> Option<PendingTrap> {
         return None;
     }
     let _sum = SumGuard::new();
-    use crate::syscall::SyscallId::*;
-    if matches!(id, SYSCALL_READ | SYSCALL_WRITE) {
-        use core::ops::ControlFlow;
-        let [fd, ptr, len] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
-        let result = match crate::syscall::start_stream(current_task().unwrap(), fd, ptr, len, id == SYSCALL_WRITE) {
-            Ok(ControlFlow::Continue(op)) => return Some(PendingTrap::Stream(op)),
-            Ok(ControlFlow::Break(n)) => n,
-            Err(e) => -e.code(),
-        };
-        cx.set_ret_nth(0, result as usize);
-        return (result == -SysError::EINTR.code()).then_some(PendingTrap::Interrupted);
-    }
     if !matches!(id, SYSCALL_CLOCK_NANOSLEEP | SYSCALL_NANOSLEEP) {
         if let Some(result) = crate::syscall::sync_syscall(id, cx) {
-            current_task().unwrap().get_trap_cx()
+            task.get_trap_cx()
                 .set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
             return None;
         }
@@ -97,7 +105,7 @@ pub(crate) fn enter_user_trap() -> Option<PendingTrap> {
 }
 
 pub async fn user_trap_handler() -> bool {
-    match enter_user_trap() {
+    match enter_user_trap(current_task().unwrap()) {
         None => false,
         Some(work) => handle_pending_trap(work).await,
     }

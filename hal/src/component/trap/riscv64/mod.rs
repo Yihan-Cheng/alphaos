@@ -220,7 +220,7 @@ pub struct FloatContext {
 
 impl FloatContextHal for FloatContext {
     fn new() -> Self{
-        unsafe {core::mem::zeroed()}
+        Self { need_restore: 1, ..unsafe { core::mem::zeroed() } }
     }
     fn save(&mut self) {
         if self.need_save == 0 {

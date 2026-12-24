@@ -132,7 +132,7 @@ pub async fn run_tasks(task: Arc<TaskControlBlock>) {
         let cx = task.get_trap_cx();
         let old_a0 = cx.ret_nth(0);
         // back from user space
-        is_interrupted = match crate::trap::enter_user_trap() {
+        is_interrupted = match crate::trap::enter_user_trap(&task) {
             None => false,
             Some(work) => crate::trap::handle_pending_trap(work).await,
         };

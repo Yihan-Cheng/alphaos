@@ -105,3 +105,15 @@ mod loongarch64;
 #[cfg(target_arch = "loongarch64")]
 #[allow(unused)]
 pub use loongarch64::*;
+
+
+impl TrapContext {
+    /// The running thread may have newer registers than its saved image.
+    /// The child must load its snapshot, never save the previous occupant.
+    pub fn fork_context(&mut self) -> Self {
+        self.user_fx.save();
+        let mut child = *self;
+        child.user_fx.need_restore = 1;
+        child
+    }
+}

@@ -1,6 +1,6 @@
 use loongArch64::register::{self, ecfg::LineBasedInterrupt};
 
-use crate::{constant::{Constant, ConstantsHal}, println, trap::FP_REG_DIRTY};
+use crate::{constant::{Constant, ConstantsHal}, println, trap::FP_ACTIVE};
 
 const POWEROFF_REG_MMIO: usize = 0x8000_0000_100e_001c;
 const POWEROFF_VALUE: u8 = 0x34;
@@ -113,12 +113,9 @@ impl InstructionHal for Instruction {
         let cpuid = register::cpuid::read().core_id();
         #[allow(static_mut_refs)]
         unsafe {
-            let desired = if FP_REG_DIRTY[cpuid] {
-                FP_REG_DIRTY[cpuid] = false;
-                true
-            } else {
-                false
-            };
+            // Keep this task's FP unit enabled across ordinary syscalls.
+            // Scheduling and exec revoke ownership before another user runs.
+            let desired = FP_ACTIVE[cpuid];
             if register::euen::read().fpe() != desired {
                 register::euen::set_fpe(desired);
             }
