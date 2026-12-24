@@ -28,6 +28,7 @@
 | P11 | 杨启明（Codex） | B 独立整合 Wave25，移植 P07–10 的路径、range-map、mmap 和零 fd 等待，核对 lmbench 文件、映射与程序启动，限 B 线 vfs、uvm、syscall/fs、io、mm、utils/path、评测入口及专项 | 同镜像双架构检查，shift=3 压力、shift=1 估分分开，确认后再接入 | 隔离验证 · b-wave25-2790@002f655（同 415f86e）与 b-p07-path@455835e 工作树，不改 Express-lane |
 | P12 | 杨启明（Codex） | B 隔离整合延续 P01 磁盘回收和 P06 drain_for，移植 B 原有 futex 重排超时清理，限 syscall/futex.rs 等待、重排和专项 | 保留 Wave25 的快速唤醒与队列复用，核对两次重排和无残留 | b-wave25-2790@002f655 + P11，未合入队友线 |
 | P13 | 杨启明（Codex） | B 线 LA64 动态加载器别名与脚本失败状态，限 user/src/bin/contest_init.sh 现有链接和错误输出，保持原测试编排 | 自编动态调度探针、公开 cyclictest 与 IOzone | b-wave25-2790 本地隔离 |
+| P14 | 杨启明（Codex） | B 线更新到 Wave28，移植 P11–13 并核对 statx、连续映射、tmpfs 读与子进程执行错误，限 B 线原范围及 fs/tmpfs/inode.rs 的 read_cached、fs/page/cache.rs 和 ELF 加载 | 比较新基线与候选，双架构范围回归 | b-wave28-2790@f59f3e8，本地独立，不改 Express-lane |
 
 ### 同时开发时怎么配合
 
