@@ -75,6 +75,75 @@ impl UserVmSpace {
         self.verified_write = [0..0, 0..0];
     }
 
+    /// Share only fully resident, privately owned mmap pages with local
+    /// streams. The caller holds the VM lock, has a single VM user, and
+    /// reserves the queue before entry. No access fault or sleep here.
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn stream_pages(
+        &mut self, addr: usize, count: usize, send: bool,
+        queue: &mut alloc::collections::VecDeque<StrongArc<FrameTracker>>,
+    ) -> Option<()> {
+        let start = VirtAddr(addr).floor();
+        let end = start + count;
+        let area = self.areas.get_mut(start)?;
+        let required = MapPerm::U | MapPerm::R | MapPerm::W;
+        if area.vma_type != UserVmAreaType::Mmap || area.map_flags.contains(MapFlags::SHARED)
+            || !area.map_perm.contains(required) || area.map_perm.contains(MapPerm::X)
+            || matches!(area.file, UserVmFile::Shm(_)) || end > area.range_vpn().end
+        {
+            return None;
+        }
+        // Ordinary private file reads can still alias the file cache.
+        // Accept only detached writable pages or our own prior snapshots.
+        // Prove the whole range before modifying any entry.
+        let mut next = start;
+        for (&vpn, frame) in area.frames.range(start..end) {
+            if vpn != next { return None; }
+            let (pte, _) = self.page_table.find_pte(vpn)?;
+            if !pte.is_valid() || !pte.is_user() || !pte.is_readable()
+                || pte.ppn() != frame.range_ppn.start
+                || (!pte.is_cow() && (!pte.is_writable() || frame.get_owners() != 1))
+            {
+                return None;
+            }
+            next += 1;
+        }
+        if next != end { return None; }
+        let mut changed = false;
+        if send {
+            for (_, frame) in area.frames.range(start..end) {
+                queue.push_back(frame.clone());
+            }
+            self.page_table.visit_small_pages(start..end, |pte| {
+                if pte.is_writable() {
+                    changed = true;
+                    pte.set_writable(false).set_dirty(false).set_cow(true);
+                }
+            });
+        } else {
+            // Exchange old references with the queued pages. The queue
+            // pins displaced frames through the TLB invalidation below.
+            let mut frames = area.frames.range_mut(start..end);
+            let mut incoming = queue.iter_mut();
+            self.page_table.visit_small_pages(start..end, |pte| {
+                let (_, frame) = frames.next().unwrap();
+                core::mem::swap(frame, incoming.next().unwrap());
+                if pte.ppn() != frame.range_ppn.start || pte.is_writable() {
+                    changed = true;
+                    pte.set_ppn(frame.range_ppn.start).set_writable(false).set_dirty(false).set_cow(true);
+                }
+            });
+        }
+        if changed {
+            self.invalidate_verified_cache();
+            unsafe {
+                if self.asid != 0 { Instruction::tlb_flush_asid(self.asid); }
+                else { Instruction::tlb_flush_all(); }
+            }
+        }
+        Some(())
+    }
+
     pub fn enable(&self) {
         if self.page_table.enabled() {
             return;

@@ -173,6 +173,21 @@ pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: 
                 if len == 0 {
                     return Ok(Break(0));
                 }
+                // Avoid creating a borrowed userspace slice before a
+                // potential remap. All other cases use normal stream I/O.
+                #[cfg(not(feature = "smp"))]
+                if len >= 4 * PAGE_SIZE && (ptr | len) & (PAGE_SIZE - 1) == 0
+                    && ptr < Constant::USER_ADDR_SPACE.end && len <= Constant::USER_ADDR_SPACE.end - ptr
+                    && Arc::strong_count(task.get_vm_space()) == 1
+                {
+                    use crate::net::socket::{Sock, Socket};
+                    if let Some(Socket { sk: Sock::TCP(tcp), .. }) = file.downcast_ref::<Socket>() {
+                        let mut vm = task.get_vm_space().lock();
+                        if let Some(n) = tcp.try_stream_pages(&mut vm, ptr, len, write) {
+                            return Ok(Break(n as isize));
+                        }
+                    }
+                }
                 let raw = UserSliceRaw::new(ptr as *mut u8, len);
                 let io = file.poll_io();
                 let waker = task.waker_ref();
