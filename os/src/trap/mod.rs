@@ -59,7 +59,20 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTra
     let trap_type = TrapType::get();
     unsafe { Instruction::enable_interrupt() };
     if !matches!(trap_type, TrapType::Syscall) {
-        return Some(PendingTrap::Other(trap_type));
+        // Fault handling cannot suspend. Stay in the current trap frame
+        // and use the common return path for signals and preemption.
+        let (addr, access) = match trap_type {
+            TrapType::StorePageFault(addr) => (addr, PageFaultAccessType::WRITE),
+            TrapType::LoadPageFault(addr) => (addr, PageFaultAccessType::READ),
+            TrapType::InstructionPageFault(addr) => (addr, PageFaultAccessType::EXECUTE),
+            _ => return Some(PendingTrap::Other(trap_type)),
+        };
+        if task.with_mut_vm_space(|vm| vm.handle_page_fault(VirtAddr::from(addr), access)).is_err() {
+            log::debug!("unhandled user fault pid={} tid={} addr={addr:#x} access={access:?} epc={:#x}",
+                task.pid(), task.tid(), *task.get_trap_cx().sepc());
+            task.recv_sigs(SigInfo { si_signo: SIGSEGV, si_code: SigInfo::KERNEL, si_pid: None });
+        }
+        return None;
     }
     let cx = task.get_trap_cx();
     let syscall_id = cx.syscall_id();
@@ -100,6 +113,32 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTra
             } else {
                 crate::syscall::sys_openat(fd as isize, path, flags, cx.syscall_arg_nth(3) as u32)
             }
+        };
+        task.get_trap_cx().set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
+        return None;
+    }
+    // All these calls complete synchronously. Reuse the same handlers
+    // and SUM guard without a second enum dispatch on each invocation.
+    if matches!(syscall_id, n if n == SYSCALL_CLOCK_GETTIME as usize
+        || n == SYSCALL_GETTIMEOFDAY as usize || n == SYSCALL_FSTAT as usize
+        || n == SYSCALL_KILL as usize || n == SYSCALL_RT_SIGACTION as usize
+        || n == SYSCALL_RT_SIGPROCMASK as usize)
+    {
+        let _sum = SumGuard::new();
+        let a0 = cx.syscall_arg_nth(0);
+        let a1 = cx.syscall_arg_nth(1);
+        let result = if syscall_id == SYSCALL_CLOCK_GETTIME as usize {
+            crate::syscall::sys_clock_gettime(a0, a1)
+        } else if syscall_id == SYSCALL_GETTIMEOFDAY as usize {
+            crate::syscall::sys_gettimeofday(a0)
+        } else if syscall_id == SYSCALL_FSTAT as usize {
+            crate::syscall::sys_fstat(a0, a1)
+        } else if syscall_id == SYSCALL_KILL as usize {
+            crate::syscall::sys_kill(a0 as isize, a1 as i32)
+        } else if syscall_id == SYSCALL_RT_SIGACTION as usize {
+            crate::syscall::sys_rt_sigaction(a0 as i32, a1, cx.syscall_arg_nth(2), cx.syscall_arg_nth(3))
+        } else {
+            crate::syscall::sys_rt_sigprocmask(a0 as i32, a1 as *const _, cx.syscall_arg_nth(2) as *mut _, cx.syscall_arg_nth(3))
         };
         task.get_trap_cx().set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
         return None;
@@ -204,34 +243,6 @@ pub(crate) async fn handle_pending_trap(work: PendingTrap) -> bool {
             let task = current_task().unwrap().clone();
             // task.set_stopped();
             task.recv_sigs(SigInfo { si_signo: SIGTRAP, si_code: SigInfo::KERNEL, si_pid: None });
-        }
-        TrapType::StorePageFault(stval)
-        | TrapType::InstructionPageFault(stval)
-        | TrapType::LoadPageFault(stval) => {
-            log::debug!(
-                "[user_trap_handler] encounter page fault, addr {stval:#x}",
-            );
-
-            let access_type = match trap_type {
-                TrapType::StorePageFault(_) => PageFaultAccessType::WRITE,
-                TrapType::LoadPageFault(_) => PageFaultAccessType::READ,
-                TrapType::InstructionPageFault(_) => PageFaultAccessType::EXECUTE,
-                _ => unreachable!(),
-            };
-
-            let task = current_task().unwrap();
-            let res = task.with_mut_vm_space(|vm_space| vm_space.handle_page_fault(VirtAddr::from(stval), access_type));
-            match res {
-                Ok(()) => {}
-                Err(()) => {
-                    let epc = *task.get_trap_cx().sepc();
-                    log::debug!(
-                        "[user_trap_handler] task pid {}, tid {}, cannot handle page fault, addr {stval:#x} access_type: {access_type:?} epc: {epc:#x}",
-                        task.pid(), task.tid()
-                    );
-                    task.recv_sigs(SigInfo { si_signo: SIGSEGV, si_code: SigInfo::KERNEL, si_pid: None });
-                }
-            }
         }
         TrapType::IllegalInstruction(_) => {
             println!("[trap_handler] IllegalInstruction in application, kernel killed it.");

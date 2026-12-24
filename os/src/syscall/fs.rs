@@ -385,7 +385,6 @@ fn create_resident_file(
     task: &TaskControlBlock, path: &str, flags: OpenFlags, mode: u32,
 ) -> Result<Option<Arc<dyn File>>, SysError> {
     use crate::fs::tmpfs::dentry::TmpDentry;
-    use core::hash::BuildHasher;
     use hashbrown::hash_map::RawEntryMut;
 
     let Some((prefix, name)) = split_parent(path) else { return Ok(None); };
@@ -398,7 +397,7 @@ fn create_resident_file(
     let Some(map) = slot.as_mut() else { return Ok(None); };
     // If the table needs to grow, let reserve_child handle it fallibly.
     if map.len() == map.capacity() { return Ok(None); }
-    let hash = map.hasher().hash_one(name);
+    let hash = dentry::name_hash(name.as_bytes());
     let RawEntryMut::Vacant(entry) = map.raw_entry_mut().from_key_hashed_nocheck(hash, name)
         else { return Ok(None); };
     if !crate::mm::allocator::heap_allocator::metadata_headroom() {

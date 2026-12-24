@@ -417,8 +417,8 @@ impl TmpInode {
                         return Err(SysError::ENOMEM);
                     };
                     let bytes = frame.range_ppn.get_slice_mut::<u8>();
-                    crate::utils::fast_zero(&mut bytes[..offset]);
-                    crate::utils::fast_zero(&mut bytes[end..]);
+                    if offset != 0 { crate::utils::fast_zero(&mut bytes[..offset]); }
+                    if end != PAGE_SIZE { crate::utils::fast_zero(&mut bytes[end..]); }
                     *first = Some(frame);
                 }
                 let dst = first.as_ref().unwrap().range_ppn.get_slice_mut::<u8>();

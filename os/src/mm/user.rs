@@ -115,12 +115,12 @@ impl<T> UserPtrRaw<T> {
 #[inline]
 fn first_zero_byte(mask: u64) -> usize {
     debug_assert_ne!(mask, 0);
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(all(target_arch = "riscv64", not(target_feature = "zbb")))]
     {
         let byte = (mask & mask.wrapping_neg()) >> 7;
         (byte.wrapping_mul(0x0001_0203_0405_0607) >> 56) as usize
     }
-    #[cfg(not(target_arch = "riscv64"))]
+    #[cfg(any(not(target_arch = "riscv64"), target_feature = "zbb"))]
     { mask.trailing_zeros() as usize / 8 }
 }
 

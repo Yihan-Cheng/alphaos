@@ -1610,12 +1610,20 @@ fn map_anon_fault(
     // A large run is only worthwhile on an established sequential stream.
     // Preserve demand paging for sparse allocations.
     const MAX_RUN: usize = 32;
-    let limit = if vma.frames.len() >= 16 && vma.frames.last_key_value()
-        .is_some_and(|(last, _)| last.0 + 1 == vpn.0) { MAX_RUN } else { 8 };
+    // One or two allocator metadata writes need not touch the intervening
+    // pages. Expand speculation only after consecutive faults.
+    let extending = vma.frames.last_key_value().is_some_and(|(last, _)| last.0 + 1 == vpn.0);
+    let limit = if extending && vma.frames.len() >= 16 {
+        MAX_RUN
+    } else if vma.frames.len() >= 3 {
+        8
+    } else {
+        1
+    };
     let count = (vma.range_va.end.ceil().0 - vpn.0).min(limit).min(512 - (vpn.0 & 511));
     if count > 1 && vpn > vma.range_va.start.floor()
         && !vma.map_flags.contains(MapFlags::SHARED)
-        && vma.frames.contains_key(&(vpn - 1))
+        && (extending || vma.frames.contains_key(&(vpn - 1)))
     {
         let mut perm = vma.map_perm;
         let write = access.contains(PageFaultAccessType::WRITE);
@@ -1625,6 +1633,10 @@ fn map_anon_fault(
         } else {
             perm.remove(MapPerm::W);
         }
+        // The table supplies monotonically increasing VPNs. Keep one
+        // cursor per run and refuse to replace an existing frame, even
+        // if the corresponding hardware PTE happens to be invalid.
+        let mut cursor = vma.frames.lower_bound_mut(core::ops::Bound::Included(&vpn));
         let installed = table.map_vacant_run(vpn, count, perm, write, |page| {
             let frame = if write {
                 let frame = slots[page.0 - vpn.0].take()?;
@@ -1634,7 +1646,7 @@ fn map_anon_fault(
                 ZERO_PAGE_ARC.clone()
             };
             let ppn = frame.range_ppn.start;
-            vma.frames.insert(page, frame);
+            cursor.insert_before(page, frame).ok()?;
             Some(ppn)
         });
         if installed != 0 {
@@ -1678,15 +1690,14 @@ fn map_resident_neighbors(
     }
     // Fill vacant consecutive slots, stopping at holes and COW pages.
     let mut resident = pages.range(start..end);
+    let mut cursor = vma.frames.lower_bound_mut(core::ops::Bound::Excluded(&vpn));
     let mut next = VirtPageNum(vpn.0 + 1);
     while next.0 < end_vpn {
         let run = (end_vpn - next.0).min(512 - (next.0 & 511));
         let n = page_table.map_vacant_run(next, run, perm, false, |at| {
             let (&off, page) = resident.next()?;
             if off != offset + (at.0 - vpn.0) * PAGE_SIZE { return None; }
-            let alloc::collections::btree_map::Entry::Vacant(slot) = vma.frames.entry(at)
-                else { return None; };
-            slot.insert(page.frame());
+            cursor.insert_before(at, page.frame()).ok()?;
             Some(page.ppn())
         });
         #[cfg(target_arch = "loongarch64")]
