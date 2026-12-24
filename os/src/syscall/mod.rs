@@ -352,6 +352,8 @@ pub fn sync_syscall(id: SyscallId, cx: &hal::trap::TrapContext) -> Option<SysRes
         SYSCALL_SET_ROBUST_LIST => sys_set_robust_list(a0 as _, cx.syscall_arg_nth(1)),
         SYSCALL_CLOSE => sys_close(a0),
         SYSCALL_FSTAT => sys_fstat(a0, cx.syscall_arg_nth(1)),
+        SYSCALL_STATX => sys_statx(a0 as isize, cx.syscall_arg_nth(1) as *const u8,
+            cx.syscall_arg_nth(2) as i32, cx.syscall_arg_nth(3) as u32, VirtAddr(cx.syscall_arg_nth(4))),
         SYSCALL_CLOCK_GETTIME => sys_clock_gettime(a0, cx.syscall_arg_nth(1)),
         SYSCALL_GETTIMEOFDAY => sys_gettimeofday(a0),
         SYSCALL_BRK => sys_brk(VirtAddr::from(a0)),

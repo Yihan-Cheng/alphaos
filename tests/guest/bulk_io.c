@@ -76,6 +76,10 @@ int main(void)
     CHECK(fresh_fd >= 0 && write(fresh_fd, "new", 3) == 3);
     CHECK(pread(keep,dst,3,0) == 3 && !memcmp(dst,"old",3));
     CHECK(pread(fresh_fd,dst,3,0) == 3 && !memcmp(dst,"new",3));
+    struct stat old_attr, new_attr;
+    CHECK(!fstatat(keep,"",&old_attr,AT_EMPTY_PATH) && old_attr.st_nlink == 0);
+    CHECK(!fstatat(fresh_fd,"",&new_attr,AT_EMPTY_PATH) && new_attr.st_nlink == 1);
+    CHECK(old_attr.st_ino != new_attr.st_ino);
     CHECK(!close(keep) && !close(fresh_fd) && !unlink(short_name));
     puts("BULK PASS inline/shared UTF-8 rename and recreate");
     int fd = fds[1];

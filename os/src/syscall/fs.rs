@@ -566,12 +566,21 @@ fn create_entry(
 pub fn sys_fstatat(dirfd: isize, pathname: *const u8, stat_buf: usize, flags: i32) -> SysResult {
     let _sum_guard= SumGuard::new();
     let at_flags = AtFlags::from_bits_truncate(flags);
-    let o_flags = OpenFlags::from_bits_truncate(flags);
     let task = current_task().unwrap();
-    let dentry = at_helper(task.clone(), dirfd, pathname, at_flags)?;
-    log::debug!("fstatat dirfd {}, path {}, at_flags {:?}, oflags {:?}", dirfd, dentry.path(), at_flags, o_flags);
-    let inode = dentry.inode().ok_or(SysError::ENOENT)?;
-    // debug_assert!(dentry.is_negative() == false);
+    if pathname.is_null() && !at_flags.contains(AtFlags::AT_EMPTY_PATH) {
+        return Err(SysError::EFAULT);
+    }
+    let mut storage = PathBuffer([0; 64]);
+    let path = if pathname.is_null() {
+        StackPath::Inline("")
+    } else {
+        user_path_to_stack(&mut storage, UserPtrRaw::new(pathname), &mut task.get_vm_space().lock())?
+    };
+    let inode = if path.as_str().is_empty() && at_flags.contains(AtFlags::AT_EMPTY_PATH) {
+        descriptor_inode(task, dirfd)?
+    } else {
+        lookup_path(task, dirfd, path.as_str(), at_flags)?.inode().ok_or(SysError::ENOENT)?
+    };
     let stat = inode.getattr();
     // log::info!("[sys_fstatat]: {} size {}", dentry.path(), stat.st_size);
     let stat_ptr = UserPtrRaw::new(stat_buf as *const Kstat)
@@ -727,6 +736,17 @@ fn write_statfs(task: &TaskControlBlock, inode: Arc<dyn crate::fs::vfs::Inode>, 
     Ok(0)
 }
 
+// AT_EMPTY_PATH refers to the open description. Its directory entry
+// may have been detached or replaced since open (including by rename).
+#[inline]
+fn descriptor_inode(task: &TaskControlBlock, dirfd: isize) -> Result<Arc<dyn Inode>, SysError> {
+    if dirfd as i32 == AtFlags::AT_FDCWD.bits() {
+        return task.cwd().inode().ok_or(SysError::ENOENT);
+    }
+    let file = task.with_fd_table(|table| table.get_file(dirfd as usize))?;
+    file.inode()
+}
+
 /// syscall statx
 pub fn sys_statx(dirfd: isize, pathname: *const u8, flags: i32, mask: u32, statx_buf: VirtAddr) -> SysResult {
     const STATX_RESERVED: u32 = 0x8000_0000;
@@ -739,18 +759,19 @@ pub fn sys_statx(dirfd: isize, pathname: *const u8, flags: i32, mask: u32, statx
         return Err(SysError::EINVAL);
     }
     let task = current_task().unwrap();
-    let path = if pathname.is_null() && at_flags.contains(AtFlags::AT_EMPTY_PATH) {
-        String::new()
+    let mut storage = PathBuffer([0; 64]);
+    let path = if pathname.is_null() {
+        if !at_flags.contains(AtFlags::AT_EMPTY_PATH) { return Err(SysError::EFAULT); }
+        StackPath::Inline("")
     } else {
-        user_path_to_string(UserPtrRaw::new(pathname), &mut task.get_vm_space().lock())?
+        user_path_to_stack(&mut storage, UserPtrRaw::new(pathname), &mut task.get_vm_space().lock())?
     };
-    let dentry = if path.is_empty() && at_flags.contains(AtFlags::AT_EMPTY_PATH) {
-        at_helper1(task.clone(), dirfd, &path, at_flags)?
+    let inode = if path.as_str().is_empty() && at_flags.contains(AtFlags::AT_EMPTY_PATH) {
+        descriptor_inode(task, dirfd)?
     } else {
-        resolve_search_path(&task, dirfd, &path, at_flags.contains(AtFlags::AT_SYMLINK_NOFOLLOW),
-            (task.euid(), task.egid()))?
+        resolve_search_path(task, dirfd, path.as_str(), at_flags.contains(AtFlags::AT_SYMLINK_NOFOLLOW),
+            (task.euid(), task.egid()))?.inode().ok_or(SysError::ENOENT)?
     };
-    let inode = dentry.inode().ok_or(SysError::ENOENT)?;
     let statx = inode.getxattr(XstatMask::from_bits_truncate(mask));
     UserPtrRaw::new(statx_buf.0 as *mut Xstat)
         .ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?.write(statx);
