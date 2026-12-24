@@ -393,10 +393,12 @@ fn create_resident_file(
     let inode = dir.create(name, mode)?;
     inode.inode_inner().set_uid(task.euid() as u32);
     inode.inode_inner().set_gid(gid);
-    let child = TmpDentry::new_child(name, parent.clone(), inode)?;
-    entry.insert_hashed_nocheck(hash, child.name_key(), child.clone());
-    drop(slot);
-    child.open_with_flags(flags).map(Some).ok_or(SysError::ENOENT)
+    let key: Arc<str> = Arc::from(name);
+    let child = TmpDentry::new_child(key.clone(), &parent, inode.clone())?;
+    let file = crate::fs::tmpfs::file::TmpFile::with_inode(child.clone(), flags, Some(inode));
+    let file = Arc::try_new(file).map_err(|_| SysError::ENOMEM)?;
+    entry.insert_hashed_nocheck(hash, key, child);
+    Ok(Some(file))
 }
 
 /// syscall: openat

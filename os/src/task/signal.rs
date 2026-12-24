@@ -243,6 +243,11 @@ impl TaskControlBlock {
                     }
                     drop(vm);
 
+                    // Avoid a second, empty dequeue on sigreturn. New signals
+                    // set the hint while holding this same manager lock.
+                    if sig_manager.pending_sigs.is_empty() && sig_manager.pending_rt_sigs.is_empty() {
+                        self.signal_work.store(false, Ordering::Release);
+                    }
                     *trap_cx.sepc() = sig_action.sa.sa_handler;
                     *trap_cx.sp() = new_sp;
                     let restorer = if sa_flags.contains(SigActionFlag::SA_RESTORER)

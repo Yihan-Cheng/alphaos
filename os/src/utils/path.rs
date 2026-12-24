@@ -49,8 +49,8 @@ pub fn user_path_to_stack(cpath: UserPtrRaw<u8>, vm: &mut crate::mm::vm::UserVmS
         return Err(SysError::EINVAL);
     }
     let mut buf = [0u8; 64];
-    if let Some(len) = cpath.short_cstr(vm, &mut buf)? {
-        if !buf[..len].is_ascii() {
+    if let Some((len, ascii)) = cpath.short_cstr(vm, &mut buf)? {
+        if !ascii {
             core::str::from_utf8(&buf[..len]).map_err(|_| SysError::EINVAL)?;
         }
         return Ok(StackPath::Inline { buf, len });

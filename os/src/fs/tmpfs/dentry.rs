@@ -19,11 +19,10 @@ impl TmpDentry {
     /// Construct an unpublished regular file after reserving directory space.
     #[cfg(not(feature = "smp"))]
     pub(crate) fn new_child(
-        name: &str, parent: Arc<dyn Dentry>, inode: Arc<dyn crate::fs::vfs::Inode>,
+        name: Arc<str>, parent: &Arc<dyn Dentry>, inode: Arc<dyn crate::fs::vfs::Inode>,
     ) -> Result<Arc<dyn Dentry>, SysError> {
-        let child = Arc::try_new(Self { inner: DentryInner::new(name, Some(parent)) })
+        let child = Arc::try_new(Self { inner: DentryInner::positive(name, parent, inode) })
             .map_err(|_| SysError::ENOMEM)?;
-        child.set_inode(inode);
         Ok(child)
     }
 

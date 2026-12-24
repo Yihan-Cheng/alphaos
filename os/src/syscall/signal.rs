@@ -34,7 +34,7 @@ pub fn sys_kill(pid: isize, signo: i32) -> SysResult {
     if signo < 0 || signo as usize > SIGRTMAX {
         return Err(SysError::EINVAL);
     }
-    let cur_task = current_task().unwrap().clone();
+    let cur_task = current_task().unwrap();
     log::debug!("[sys_kill]: task {} sending signo: {} to pid: {}", cur_task.tid(), signo, pid);
 
     match pid {
@@ -99,16 +99,16 @@ pub fn sys_kill(pid: isize, signo: i32) -> SysResult {
         _ if pid > 0 => {
             if pid as usize == cur_task.pid() {
                 if signo != 0 {
-                    let target = if cur_task.is_leader() {
-                        cur_task.clone()
-                    } else {
-                        cur_task.get_leader()
-                    };
-                    target.recv_sigs_process_level(SigInfo {
+                    let info = SigInfo {
                         si_signo: signo as usize,
                         si_code: SigInfo::USER,
-                        si_pid: Some(cur_task.pid()),
-                    });
+                        si_pid: Some(pid as usize),
+                    };
+                    if cur_task.is_leader() {
+                        cur_task.recv_sigs_process_level(info);
+                    } else {
+                        cur_task.get_leader().recv_sigs_process_level(info);
+                    }
                 }
             } else if let Some(task) = TASK_MANAGER.get_task(pid as usize) {
                 let target = if task.is_leader() {
@@ -321,7 +321,7 @@ pub fn sys_rt_sigprocmask(
 /// syscall: rt_sigreturn
 pub fn sys_rt_sigreturn() -> SysResult {
     let _sum_guard = SumGuard::new();
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     let mut sig_manager = task.sig_manager.lock();
     let ucontext_ptr = sig_manager
         .pop_ucontext()

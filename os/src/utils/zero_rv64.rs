@@ -43,7 +43,20 @@ pub(super) fn clear(dst: &mut [u8]) -> bool {
         return false;
     }
     // Each instruction writes exactly one cache block. Never round up.
-    let mut blocks = dst.chunks_exact_mut(64);
+    let mut runs = dst.chunks_exact_mut(512);
+    for run in &mut runs {
+        unsafe {
+            core::arch::asm!(
+                ".rept 8",
+                ".word 0x0045200f",
+                "addi a0, a0, 64",
+                ".endr",
+                inout("a0") run.as_mut_ptr() => _,
+                options(nostack)
+            );
+        }
+    }
+    let mut blocks = runs.into_remainder().chunks_exact_mut(64);
     for block in &mut blocks {
         unsafe {
             core::arch::asm!(".word 0x0045200f", in("a0") block.as_mut_ptr(), options(nostack));

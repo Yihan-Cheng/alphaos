@@ -333,7 +333,7 @@ impl<A: FrameAllocatorHal + Clone> PageTable<A> {
             // don't use is_valid() because we can't set flags
             if pte.bits == 0 {
                 let frame = self.alloc.alloc_tracker(1).unwrap();
-                frame.range_ppn.get_slice_mut::<u8>().fill(0);
+                self.alloc.zero_frame(frame.range_ppn.get_slice_mut::<u8>());
                 *pte = PageTableEntry {
                     bits: (frame.range_ppn.start.0 << Constant::PAGE_SIZE_BITS) // can't set flags
                 };
@@ -383,7 +383,7 @@ impl<A: FrameAllocatorHal + Clone> PageTableHal<PageTableEntry, A> for PageTable
  
     fn new_in(asid: usize, alloc: A) -> Self {
         let frame = alloc.alloc_tracker(1).unwrap();
-        frame.range_ppn.get_slice_mut::<u8>().fill(0);
+        alloc.zero_frame(frame.range_ppn.get_slice_mut::<u8>());
         Self {
             root_ppn: frame.range_ppn.start,
             asid: asid & 0x3ff,

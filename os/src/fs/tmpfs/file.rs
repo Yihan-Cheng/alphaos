@@ -24,6 +24,12 @@ impl TmpFile {
 
     pub(super) fn with_flags(dentry: Arc<dyn Dentry>, flags: OpenFlags) -> Self {
         let inode = dentry.inode();
+        Self::with_inode(dentry, flags, inode)
+    }
+
+    pub(crate) fn with_inode(
+        dentry: Arc<dyn Dentry>, flags: OpenFlags, inode: Option<Arc<dyn Inode>>,
+    ) -> Self {
         let mount = inode.as_ref().and_then(|inode| {
             inode.inode_inner().super_block.as_ref().and_then(|sb| sb.upgrade())
         });

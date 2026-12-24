@@ -70,6 +70,21 @@ impl DentryInner {
         }
     }
 
+    /// Build a positive entry privately. The directory lock publishes
+    /// name, parent, state and inode together with the hash table insertion.
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn positive(name: Arc<str>, parent: &Arc<dyn Dentry>, inode: Arc<dyn Inode>) -> Self {
+        Self {
+            location: SpinLock::new((name, Some(Arc::downgrade(parent)))),
+            inode: SpinLock::new(Some(inode)),
+            children: Children::new(),
+            state: AtomicU8::new(DentryState::USED as u8),
+            has_mount: AtomicBool::new(false),
+            is_mount_root_flag: AtomicBool::new(false),
+            mounted: SpinLock::new(None),
+        }
+    }
+
     pub fn set_mounted(&self, sb: Option<Arc<dyn SuperBlock>>) {
         invalidate_parent();
         let is_some = sb.is_some();
@@ -486,12 +501,16 @@ pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
     let children = slot.as_mut()?;
     let EntryRef::Occupied(entry) = children.entry_ref(name) else { return None; };
     let child = entry.get();
-    if child.is_negative() || child.dentry_inner().has_mount.load(Ordering::Acquire)
-        || child.is_mount_root() || super::bind::mounted_at(child.as_ref()).is_some() {
+    let child_inner = child.dentry_inner();
+    if child_inner.state.load(Ordering::Acquire) == DentryState::NEGATIVE as u8
+        || child_inner.has_mount.load(Ordering::Acquire)
+        || child_inner.is_mount_root_flag.load(Ordering::Acquire)
+        || super::bind::cover_of(child.as_ref()).is_some()
+        || super::bind::mounted_at(child.as_ref()).is_some() {
         return None;
     }
     {
-        let inode = child.dentry_inner().inode.lock();
+        let inode = child_inner.inode.lock();
         let tmp = inode.as_ref()?.downcast_ref::<TmpInode>()?;
         if tmp.inode_type() != InodeMode::FILE { return None; }
         if let Err(err) = tmp.check_write_mount().and_then(|()| tmp.is_unlinkable()) {

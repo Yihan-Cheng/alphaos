@@ -113,7 +113,7 @@ impl UserPtrRaw<u8> {
     /// Snapshot short strings from one readable page in a single scan.
     /// On a page boundary or a long string, use the normal faulting walk.
     pub(crate) fn short_cstr(&self, vm: &mut UserVmSpace, buf: &mut [u8; 64])
-        -> Result<Option<usize>, SysError>
+        -> Result<Option<(usize, bool)>, SysError>
     {
         let addr = self.ptr as usize;
         if addr & (Constant::PAGE_SIZE - 1) > Constant::PAGE_SIZE - 64 {
@@ -122,12 +122,18 @@ impl UserPtrRaw<u8> {
         vm.ensure_access(addr.into(), 64, PageFaultAccessType::READ)
             .map_err(|_| SysError::EFAULT)?;
         let _guard = SumGuard::new();
+        let mut high = 0u64;
         for (i, out) in buf.chunks_exact_mut(8).enumerate() {
-            let w = unsafe { self.ptr.add(i * 8).cast::<u64>().read_unaligned() };
+            let ptr = unsafe { self.ptr.add(i * 8).cast::<u64>() };
+            let w = unsafe {
+                if addr & 7 == 0 { ptr.read() } else { ptr.read_unaligned() }
+            };
+            // Bytes after NUL can only force an extra UTF-8 check.
+            high |= w;
             let zeros = w.wrapping_sub(0x0101_0101_0101_0101) & !w & 0x8080_8080_8080_8080;
             out.copy_from_slice(&w.to_le_bytes());
             if zeros != 0 {
-                return Ok(Some(i * 8 + zeros.trailing_zeros() as usize / 8));
+                return Ok(Some((i * 8 + zeros.trailing_zeros() as usize / 8, high & 0x8080_8080_8080_8080 == 0)));
             }
         }
         Ok(None)

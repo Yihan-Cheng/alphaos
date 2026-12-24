@@ -143,6 +143,11 @@ pub struct FrameAllocator;
 pub type FrameTracker = hal::common::FrameTracker<FrameAllocator>;
 
 impl FrameAllocatorHal for FrameAllocator {
+    #[inline]
+    fn zero_frame(&self, bytes: &mut [u8]) {
+        crate::utils::fast_zero(bytes);
+    }
+
 
     fn alloc_with_align(&self, cnt: usize, align_log2: usize) -> Option<Range<PhysPageNum>> {
         if cnt == 0 {

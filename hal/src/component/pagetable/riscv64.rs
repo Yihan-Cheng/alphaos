@@ -322,7 +322,7 @@ impl<A: FrameAllocatorHal + Clone> PageTable<A> {
             let pte = &mut table[idx];
             if !pte.is_valid() {
                 let frame = self.alloc.alloc(1).unwrap();
-                frame.get_slice_mut::<u8>().fill(0);
+                self.alloc.zero_frame(frame.get_slice_mut::<u8>());
                 *pte = PageTableEntry::new(frame.start, MapPerm::empty());
                 pte.set_valid(true);
                 self.frames.push(FrameTracker::new_in(frame, self.alloc.clone()));
@@ -351,7 +351,7 @@ impl<A: FrameAllocatorHal + Clone> PageTableHal<PageTableEntry, A> for PageTable
 
     fn new_in(asid: usize, alloc: A) -> Self {
         let frame = alloc.alloc_tracker(1).unwrap();
-        frame.range_ppn.get_slice_mut::<u8>().fill(0);
+        alloc.zero_frame(frame.range_ppn.get_slice_mut::<u8>());
         Self {
             root_ppn: frame.range_ppn.start,
             asid: asid & 0xffff,

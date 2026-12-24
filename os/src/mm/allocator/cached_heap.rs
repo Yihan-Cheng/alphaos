@@ -105,37 +105,50 @@ impl CachedHeap {
         allocated.saturating_sub(cached)
     }
 
-    pub(super) fn alloc(&mut self, mut layout: Layout) -> Result<NonNull<u8>, ()> {
+    #[inline(always)]
+    pub(super) fn alloc(&mut self, layout: Layout) -> Result<NonNull<u8>, ()> {
         if let Some(class) = Self::class(layout) {
             if let Some(ptr) = self.pop(class) {
                 return Ok(ptr);
             }
-            layout = Self::layout(class);
-            // Refill a hot small class from one aligned buddy block. Each
-            // piece is itself a normalized buddy block. drain_for returns
-            // them individually, with the same total actual and user bytes.
-            if layout.size() <= 512 {
-                let batch = Layout::from_size_align(4096, 4096).unwrap();
-                if let Ok(block) = self.buddy.alloc(batch) {
-                    let base = block.as_ptr() as usize;
-                    let size = layout.size();
-                    let mut head = 0usize;
-                    for offset in (size..batch.size()).step_by(size).rev() {
-                        unsafe { *((base + offset) as *mut usize) = head; }
-                        head = base + offset;
-                    }
-                    self.heads[class] = head;
-                    self.counts[class] = batch.size() / size - 1;
-                    return Ok(block);
+            return self.refill(class);
+        }
+        self.alloc_buddy(layout)
+    }
+
+    #[inline(never)]
+    fn refill(&mut self, class: usize) -> Result<NonNull<u8>, ()> {
+        let layout = Self::layout(class);
+        // Refill a hot small class from one aligned buddy block. Each
+        // piece is itself a normalized buddy block. drain_for returns
+        // them individually, with the same total actual and user bytes.
+        if layout.size() <= 512 {
+            let batch = Layout::from_size_align(4096, 4096).unwrap();
+            if let Ok(block) = self.buddy.alloc(batch) {
+                let base = block.as_ptr() as usize;
+                let size = layout.size();
+                let mut head = 0usize;
+                for offset in (size..batch.size()).step_by(size).rev() {
+                    unsafe { *((base + offset) as *mut usize) = head; }
+                    head = base + offset;
                 }
+                self.heads[class] = head;
+                self.counts[class] = batch.size() / size - 1;
+                return Ok(block);
             }
         }
+        self.alloc_buddy(layout)
+    }
+
+    #[inline(never)]
+    fn alloc_buddy(&mut self, layout: Layout) -> Result<NonNull<u8>, ()> {
         self.buddy.alloc(layout).or_else(|_| {
             // Let the buddy coalesce cached neighbors before reporting OOM.
             self.drain_for(layout)
         })
     }
 
+    #[inline(always)]
     pub(super) unsafe fn dealloc(&mut self, ptr: NonNull<u8>, mut layout: Layout) {
         if let Some(class) = Self::class(layout) {
             if self.counts[class] < class_cap(class) {
@@ -147,6 +160,11 @@ impl CachedHeap {
             }
             layout = Self::layout(class);
         }
+        self.free_buddy(ptr, layout);
+    }
+
+    #[inline(never)]
+    unsafe fn free_buddy(&mut self, ptr: NonNull<u8>, layout: Layout) {
         self.buddy.dealloc(ptr, layout);
     }
 }
