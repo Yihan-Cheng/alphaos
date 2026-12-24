@@ -62,6 +62,24 @@ enum NameStorage {
 
 const _: () = assert!(size_of::<EntryName>() == size_of::<Arc<str>>());
 
+impl EntryName {
+    /// A raw bucket match still requires exact byte equality. Compare
+    /// short names in place without a call to a variable-length memcmp.
+    #[inline]
+    pub(crate) fn matches_name(&self, name: &str) -> bool {
+        if let NameStorage::Inline(len, bytes) = &self.0 {
+            if *len as usize != name.len() { return false; }
+            match name.as_bytes() {
+                [a] => return bytes[0] == *a,
+                [a, b] => return bytes[0] == *a && bytes[1] == *b,
+                [a, b, c] => return bytes[0] == *a && bytes[1] == *b && bytes[2] == *c,
+                _ => {}
+            }
+        }
+        self.as_ref() == name
+    }
+}
+
 impl From<&str> for EntryName {
     #[inline]
     fn from(name: &str) -> Self {
@@ -639,7 +657,7 @@ pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
     let mut slot = parent.dentry_inner().children.lock();
     let children = slot.as_mut()?;
     let hash = name_hash(name.as_bytes());
-    let RawEntryMut::Occupied(entry) = children.raw_entry_mut().from_key_hashed_nocheck(hash, name)
+    let RawEntryMut::Occupied(entry) = children.raw_entry_mut().from_hash(hash, |key| key.matches_name(name))
         else { return None; };
     let child = entry.get();
     let child_inner = child.dentry_inner();

@@ -102,6 +102,17 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTra
         cx.set_ret_nth(0, result as usize);
         return (result == -SysError::EINTR.code()).then_some(PendingTrap::Interrupted);
     }
+    if syscall_id == SYSCALL_BRK as usize || syscall_id == SYSCALL_MADVISE as usize {
+        let _sum = SumGuard::new();
+        let addr = VirtAddr::from(cx.syscall_arg_nth(0));
+        let result = if syscall_id == SYSCALL_BRK as usize {
+            crate::syscall::sys_brk(addr)
+        } else {
+            crate::syscall::mm::sys_madvise(addr, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2) as i32)
+        };
+        cx.set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
+        return None;
+    }
     // These descriptor operations never suspend. Keep the original VFS
     // entry points, including their access checks and error translation.
     if syscall_id == SYSCALL_UNLINKAT as usize || syscall_id == SYSCALL_OPENAT as usize

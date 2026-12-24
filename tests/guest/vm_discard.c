@@ -33,6 +33,18 @@ int main(void)
     assert(munmap((void *)p, len) == 0);
     assert(madvise((void *)p, page, MADV_DONTNEED) == -1 && errno == ENOMEM);
 
+    // Discard non-contiguous resident pages inside a VMA. Leave live
+    // pages on both sides and repeat on an already sparse interval.
+    p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(p != MAP_FAILED);
+    for (size_t i = 0; i < 1024; i += 3) p[i * page] = 73;
+    for (int pass = 0; pass < 2; ++pass)
+        assert(madvise((void *)(p + 4 * page), 1016 * page, MADV_DONTNEED) == 0);
+    for (size_t i = 0; i < 1024; ++i)
+        assert(p[i * page] == ((i % 3 == 0 && (i < 4 || i >= 1020)) ? 73 : 0));
+    assert(munmap((void *)p, len) == 0);
+    puts("VM partial sparse discard and both boundaries passed");
+
     // Exceed both the old cache and the current cache. A held mapping
     // must survive reuse of its neighbour. Refaults must not leak data.
     const size_t pages = 34 * 1024, bytes = page * pages;

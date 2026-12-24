@@ -353,8 +353,7 @@ impl UserVmSpace {
                 return new_brk;
             }
             match self.areas.extend_back(new_range) {
-                Ok(_) => {
-                    let heap = self.areas.get_mut(range.start).unwrap();
+                Ok(heap) => {
                     heap.range_va.end = new_brk;
                     self.brk.end = new_brk;
                     return new_brk;
@@ -607,30 +606,61 @@ impl UserVmSpace {
                     start = end;
                     continue;
                 }
-                // A large reserved thread stack often has only one resident
-                // page. Iterate the populated keys instead of the reservation,
-                // batching TLB invalidation when discarding many pages.
-                let mut flushed_pages = [VirtPageNum(0); 8];
-                let mut unmapped = 0usize;
-                while let Some((&vpn, _)) = area.frames.range(start..end).next() {
-                    self.page_table.unmap(vpn).map_err(|_| SysError::EFAULT)?;
-                    if unmapped < flushed_pages.len() {
-                        flushed_pages[unmapped] = vpn;
+                // One search even for a sparse range. A discarded frame
+                // stays pinned until its stale translation is invalidated.
+                // In particular, a failed unmap leaves that frame in the map.
+                if end == start + 1 {
+                    // Most small heap discards cover one page. Look it
+                    // up once, including the already-discarded case.
+                    if let alloc::collections::btree_map::Entry::Occupied(entry) = area.frames.entry(start) {
+                        self.page_table.unmap(start).map_err(|_| SysError::EFAULT)?;
+                        unsafe { Instruction::tlb_flush_addr(start.start_addr().0); }
+                        entry.remove();
                     }
-                    unmapped += 1;
-                    area.frames.remove(&vpn);
-                }
-                if unmapped >= flushed_pages.len() {
-                    unsafe { Instruction::tlb_flush_asid(self.asid); }
                 } else {
-                    for &vpn in &flushed_pages[..unmapped] {
-                        unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
-                    }
+                    Self::discard_resident(&mut self.page_table, self.asid, area, start..end)?;
                 }
             }
             start = end;
         }
         Ok(())
+    }
+
+    #[inline(never)]
+    fn discard_resident(
+        table: &mut PageTable, asid: usize, area: &mut UserVmArea, range: Range<VirtPageNum>,
+    ) -> Result<(), SysError> {
+        // Hold removed frames until the matching TLB flush. Traversal
+        // continues at the successor, including across B-tree node merges.
+        let mut cursor = area.frames.lower_bound_mut(core::ops::Bound::Included(&range.start));
+        loop {
+            let mut retired = [const { None }; 32];
+            let mut count = 0;
+            let mut failed = false;
+            for slot in &mut retired {
+                let Some((&vpn, _)) = cursor.peek_next() else { break };
+                if vpn >= range.end { break; }
+                if table.unmap(vpn).is_err() {
+                    failed = true;
+                    break;
+                }
+                *slot = cursor.remove_next();
+                count += 1;
+            }
+            unsafe {
+                if count < 8 {
+                    for (vpn, _) in retired[..count].iter().flatten() {
+                        Instruction::tlb_flush_addr(vpn.start_addr().0);
+                    }
+                } else if asid != 0 {
+                    Instruction::tlb_flush_asid(asid);
+                } else {
+                    Instruction::tlb_flush_all();
+                }
+            }
+            if failed { return Err(SysError::EFAULT); }
+            if count < retired.len() { return Ok(()); }
+        }
     }
 
     fn note_unmap(&mut self, vpn: VirtPageNum) {
@@ -1681,6 +1711,28 @@ fn map_anon_fault(
     // A tree's total population does not establish sequential access.
     const MAX_RUN: usize = 32;
     let available = (vma.range_va.end.ceil().0 - vpn.0).min(512 - (vpn.0 & 511));
+    // A growing heap often faults on the very last page every time
+    // brk advances. Append via the rightmost cursor without searching
+    // all keys. Interior holes and existing translations fall back.
+    if available == 1 && vma.vma_type == UserVmAreaType::Heap
+        && access.contains(PageFaultAccessType::WRITE)
+        && vma.frames.last_key_value().is_none_or(|(&last, _)| last < vpn)
+    {
+        let frame = FrameAllocator.alloc_tracker(1).ok_or(())?;
+        crate::utils::fast_zero(frame.range_ppn.get_slice_mut::<u8>());
+        let ppn = frame.range_ppn.start;
+        let mut cursor = vma.frames.upper_bound_mut(core::ops::Bound::Unbounded);
+        cursor.insert_before(vpn, StrongArc::new(frame)).map_err(|_| ())?;
+        let mapped = table.map(vpn, ppn, vma.map_perm, PageLevel::Small);
+        let Ok(entry) = mapped else {
+            cursor.remove_prev();
+            return Err(());
+        };
+        entry.set_dirty(true);
+        #[cfg(target_arch = "loongarch64")]
+        invalidate_installed_pairs(vpn, 1);
+        return Ok(());
+    }
     if available > 1 && vma.frames.len() >= 3 && vpn.0 >= vma.range_va.start.floor().0 + 3
         && !vma.map_flags.contains(MapFlags::SHARED)
         && vma.frames.range(..vpn).rev().nth(2).is_some_and(|(first, _)| first.0 + 3 == vpn.0)
