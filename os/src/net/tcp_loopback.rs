@@ -16,8 +16,7 @@ use crate::{
 
 use super::{socket::PollState, RCV_SHUTDOWN, SEND_SHUTDOWN, SHUTDOWN_MASK};
 
-pub(super) const LOOPBACK_TCP_BUF_LEN: usize = 1024 * 1024;
-const LOOPBACK_TCP_INIT_LEN: usize = 16 * 1024;
+pub(super) const LOOPBACK_TCP_BUF_LEN: usize = 512 * 1024;
 
 struct LoopbackPair {
     /// Client -> Server stream buffer
@@ -42,8 +41,8 @@ pub struct LoopbackEnd {
 impl LoopbackEnd {
     pub fn new_pair() -> (Self, Self) {
         let pair = Arc::new(SpinLock::new(LoopbackPair {
-            c2s: RingBuffer::stream(LOOPBACK_TCP_BUF_LEN, LOOPBACK_TCP_INIT_LEN),
-            s2c: RingBuffer::stream(LOOPBACK_TCP_BUF_LEN, LOOPBACK_TCP_INIT_LEN),
+            c2s: RingBuffer::stream(LOOPBACK_TCP_BUF_LEN, 256),
+            s2c: RingBuffer::stream(LOOPBACK_TCP_BUF_LEN, 256),
             c_wr_closed: false,
             s_wr_closed: false,
             c_rd_closed: false,

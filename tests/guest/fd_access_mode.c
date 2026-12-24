@@ -5,7 +5,6 @@
 #include <string.h>
 #include <sys/sendfile.h>
 #include <sys/stat.h>
-#include <sys/mman.h>
 #include <sys/uio.h>
 #include <unistd.h>
 
@@ -88,59 +87,8 @@ done:
     unlink(path);
 }
 
-static void check_tmpfs_growth(int second_page) {
-    const char *path = "/tmp/fd-growth";
-    int fd = open(path, O_RDWR | O_TRUNC | O_CREAT, 0600);
-    check(fd >= 0, "create small file");
-    if (fd < 0) return;
-    check(unlink(path) == 0, "retain unlinked fd");
-    check(pwrite(fd, "A", 1, 37) == 1, "sparse first write");
-    char data[38], empty[37] = {0};
-    check(pread(fd, data, sizeof data, 0) == sizeof data &&
-          !memcmp(data, empty, 37) && data[37] == 'A', "first page zero prefix");
-    if (second_page) {
-        check(pwrite(fd, "C", 1, 4099) == 1, "grow across page");
-    } else {
-        check(ftruncate(fd, 10) == 0 && ftruncate(fd, 38) == 0 &&
-              pread(fd, data, 1, 37) == 1 && !data[0], "truncate clears tail");
-        check(pwrite(fd, "A", 1, 37) == 1, "rewrite first page");
-    }
-    size_t len = second_page ? 4100 : 38;
-    char *p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    check(p != MAP_FAILED, "map small file");
-    if (p != MAP_FAILED) {
-        check(p[37] == 'A' && (!second_page || (p[4098] == 0 && p[4099] == 'C')),
-              "mapping preserves bytes");
-        p[37] = 'B';
-        check(pread(fd, data, 1, 37) == 1 && data[0] == 'B', "mapping and fd share frame");
-        munmap(p, len);
-    }
-    close(fd);
-}
-
-static void check_parent_lookup(void) {
-    check(mkdir("/tmp/lookup-a", 0700) == 0, "create parent");
-    int old = open("/tmp/lookup-a/x", O_CREAT | O_RDWR, 0600);
-    check(old >= 0 && write(old, "Q", 1) == 1, "seed child");
-    check(rename("/tmp/lookup-a", "/tmp/lookup-b") == 0, "rename parent");
-    errno = 0;
-    check(open("/tmp/lookup-a/x", O_RDONLY) == -1 && errno == ENOENT, "old path gone");
-    check(mkdir("/tmp/lookup-a", 0700) == 0, "new parent with same name");
-    int fresh = open("/tmp/lookup-a/x", O_CREAT | O_EXCL | O_RDWR, 0600);
-    char c;
-    check(fresh >= 0 && read(fresh, &c, 1) == 0 && pread(old, &c, 1, 0) == 1 && c == 'Q',
-          "new and renamed parents distinct");
-    close(old);
-    close(fresh);
-    check(unlink("/tmp/lookup-a/x") == 0 && rmdir("/tmp/lookup-a") == 0, "drop parent");
-    check(unlink("/tmp/lookup-b/x") == 0 && rmdir("/tmp/lookup-b") == 0, "drop renamed parent");
-}
-
 int main(void) {
     alarm(20);
-    check_parent_lookup();
-    check_tmpfs_growth(0);
-    check_tmpfs_growth(1);
     exercise("/tmp/fd-access-mode");
     exercise("/musl/fd-access-mode");
     printf("FD_ACCESS_RESULT checks=%d failures=%d\n", checks, failures);

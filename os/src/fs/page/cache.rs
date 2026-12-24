@@ -14,6 +14,12 @@ use super::page::{Page, PAGE_SIZE};
 static DISK_CACHES: crate::sync::mutex::SpinNoIrqLock<Vec<Weak<PageCache>>> =
     crate::sync::mutex::SpinNoIrqLock::new(Vec::new());
 
+// After exhaustive reclaim, only the first SCAN_LEN entries may still
+// have pages. Stable removal of expired entries only shortens this prefix.
+// Refilling an empty disk cache invalidates the bound. Use an atomic since
+// taking DISK_CACHES while holding the page lock would invert lock order.
+static SCAN_LEN: AtomicUsize = AtomicUsize::new(usize::MAX);
+
 pub fn reclaim_disk_cache_if_low() {
     const LOW_PAGES: usize = 8192;
     const TARGET_PAGES: usize = 16384;
@@ -33,25 +39,113 @@ pub fn reclaim_disk_cache_if_low() {
 }
 
 /// Aggressively evict clean unmapped disk-backed page cache entries under OOM pressure.
+#[cold]
 pub fn reclaim_all_disk_cache() -> usize {
-    let mut reclaimed = 0usize;
     let mut caches = DISK_CACHES.lock();
-    caches.retain(|entry| {
-        let Some(cache) = entry.upgrade() else { return false; };
+    // Refills during this pass must be visible to the next pass.
+    let mut end = SCAN_LEN.swap(0, Ordering::AcqRel).min(caches.len());
+    let mut reclaimed = 0;
+    let mut i = 0;
+    while i < end {
+        let Some(cache) = caches[i].upgrade() else {
+            end -= 1;
+            caches.swap(i, end);
+            caches.swap_remove(end);
+            continue;
+        };
         reclaimed += cache.evict_clean_unmapped(usize::MAX);
-        true
-    });
+        // A dirty or mapped page can become eligible without insertion.
+        // Always revisit its cache, even if this pass freed nothing.
+        if cache.pages.rlock().len() == 0 {
+            end -= 1;
+            caches.swap(i, end);
+        } else {
+            i += 1;
+        }
+    }
+    SCAN_LEN.fetch_max(end, Ordering::Release);
     reclaimed
 }
 
-const DIRECT_MAX_PAGES: usize = 4096; // 16 MiB direct O(1) index
+/// Page zero lives beside the tree so one-page files never allocate a
+/// tree node. Both parts share the same lock, including for mmap users.
+#[derive(Default)]
+pub struct PageMap {
+    first: Option<Arc<Page>>,
+    rest: BTreeMap<usize, Arc<Page>>,
+}
+
+impl PageMap {
+    pub fn len(&self) -> usize {
+        self.rest.len() + usize::from(self.first.is_some())
+    }
+
+    pub fn get(&self, offset: &usize) -> Option<&Arc<Page>> {
+        if *offset == 0 { self.first.as_ref() } else { self.rest.get(offset) }
+    }
+
+    // For reclaimable maps use PageCache::insert_page or get_or_insert
+    // so a new disk page is visible to reclaim. tmpfs and shm need no hint.
+    pub fn insert(&mut self, offset: usize, page: Arc<Page>) {
+        if offset == 0 {
+            self.first = Some(page);
+        } else {
+            self.rest.insert(offset, page);
+        }
+    }
+
+    pub fn get_or_try_insert<E>(&mut self, offset: usize, create: impl FnOnce() -> Result<Arc<Page>, E>)
+        -> Result<&Arc<Page>, E>
+    {
+        use alloc::collections::btree_map::Entry;
+        if offset == 0 {
+            if self.first.is_none() {
+                self.first = Some(create()?);
+            }
+            return Ok(self.first.as_ref().unwrap());
+        }
+        Ok(match self.rest.entry(offset) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(create()?),
+        })
+    }
+
+    pub fn get_or_insert(&mut self, offset: usize, create: impl FnOnce() -> Arc<Page>) -> &Arc<Page> {
+        self.get_or_try_insert(offset, || {
+            let page = create();
+            SCAN_LEN.store(usize::MAX, Ordering::Release);
+            Ok::<_, core::convert::Infallible>(page)
+        }).unwrap()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&usize, &Arc<Page>)> {
+        self.first.iter().map(|page| (&0, page)).chain(self.rest.iter())
+    }
+
+    pub fn range(&self, bounds: impl core::ops::RangeBounds<usize>)
+        -> impl Iterator<Item = (&usize, &Arc<Page>)>
+    {
+        let first = self.first.as_ref().filter(|_| bounds.contains(&0));
+        first.into_iter().map(|page| (&0, page)).chain(self.rest.range(bounds))
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&usize, &mut Arc<Page>) -> bool) {
+        if self.first.as_mut().is_some_and(|page| !keep(&0, page)) {
+            self.first = None;
+        }
+        if !self.rest.is_empty() {
+            self.rest.retain(keep);
+        }
+    }
+}
 
 pub struct PageCache {
     /// from file offset(should be page aligned)
     /// to the cached page
-    pages: SpinRwLock<BTreeMap<usize, Arc<Page>>>,
-    /// O(1) direct page index for offsets < 16 MiB (eliminates BTreeMap search on hot I/O)
-    direct: SpinRwLock<Vec<Option<Arc<Page>>>>,
+    /// TODO: now use BTreeMap to flush data from low off to high off
+    /// to avoid the 'Seek Beyond file size' problem
+    /// should fs support this?
+    pages: SpinRwLock<PageMap>,
     /// the postion of EOF
     /// save it to prevent endless read
     /// notice that it may need to update when 
@@ -63,96 +157,9 @@ impl PageCache {
     /// create a new Page Cache
     pub fn new() -> Self {
         Self {
-            pages: SpinRwLock::new(BTreeMap::new()),
-            direct: SpinRwLock::new(Vec::new()),
+            pages: SpinRwLock::new(PageMap::default()),
             end: AtomicUsize::new(0usize),
         }
-    }
-
-    #[inline]
-    pub fn set_direct(&self, offset: usize, page: &Arc<Page>) {
-        let idx = offset / PAGE_SIZE;
-        if idx < DIRECT_MAX_PAGES {
-            let mut direct = self.direct.wlock();
-            if idx >= direct.len() {
-                direct.resize(idx + 1, None);
-            }
-            direct[idx] = Some(page.clone());
-        }
-    }
-
-    #[inline]
-    pub fn read_direct(&self, offset: usize, buf: &mut [u8]) -> Option<usize> {
-        if buf.is_empty() {
-            return Some(0);
-        }
-        let end = self.end.load(Ordering::Acquire);
-        let avail = end.saturating_sub(offset);
-        if avail == 0 {
-            return Some(0);
-        }
-        let to_read = cmp::min(buf.len(), avail);
-        let first_idx = offset / PAGE_SIZE;
-        let last_idx = (offset + to_read - 1) / PAGE_SIZE;
-        let direct = self.direct.rlock();
-        if last_idx >= direct.len() {
-            return None;
-        }
-        if first_idx == last_idx {
-            let page = direct[first_idx].as_ref()?;
-            return Some(page.read_at(offset & (PAGE_SIZE - 1), &mut buf[..to_read]));
-        }
-        let mut copied = 0usize;
-        let mut cur_off = offset;
-        for idx in first_idx..=last_idx {
-            let page = direct[idx].as_ref()?;
-            let in_page = cur_off & (PAGE_SIZE - 1);
-            let n = page.read_at(in_page, &mut buf[copied..to_read]);
-            copied += n;
-            cur_off += n;
-        }
-        Some(copied)
-    }
-
-    #[inline]
-    pub fn write_direct_existing(&self, offset: usize, buf: &[u8]) -> Option<usize> {
-        if buf.is_empty() {
-            return Some(0);
-        }
-        let requested_end = offset.checked_add(buf.len())?;
-        let first_idx = offset / PAGE_SIZE;
-        let last_idx = (requested_end - 1) / PAGE_SIZE;
-        let direct = self.direct.rlock();
-        if last_idx >= direct.len() {
-            return None;
-        }
-        let written = if first_idx == last_idx {
-            let page = direct[first_idx].as_ref()?;
-            let n = page.write_at(offset & (PAGE_SIZE - 1), buf);
-            page.set_dirty();
-            n
-        } else {
-            // Verify all target pages are present before writing any bytes.
-            for idx in first_idx..=last_idx {
-                if direct[idx].is_none() {
-                    return None;
-                }
-            }
-            let mut copied = 0usize;
-            let mut cur_off = offset;
-            for idx in first_idx..=last_idx {
-                let page = direct[idx].as_ref().unwrap();
-                let n = page.write_at(cur_off & (PAGE_SIZE - 1), &buf[copied..]);
-                page.set_dirty();
-                copied += n;
-                cur_off += n;
-            }
-            copied
-        };
-        if requested_end > self.end.load(Ordering::Acquire) {
-            self.update_end(requested_end);
-        }
-        Some(written)
     }
     pub fn register_disk_cache(self: &Arc<Self>) {
         let mut caches = DISK_CACHES.lock();
@@ -164,65 +171,37 @@ impl PageCache {
             caches.reserve(extra);
         }
         caches.push(Arc::downgrade(self));
+        SCAN_LEN.store(caches.len(), Ordering::Release);
     }
 
     fn evict_clean_unmapped(&self, limit: usize) -> usize {
         let mut removed = 0;
-        let mut direct = self.direct.wlock();
-        let mut pages = self.pages.wlock();
-        pages.retain(|&offset, page| {
-            let idx = offset / PAGE_SIZE;
-            let in_direct = idx < direct.len()
-                && direct[idx]
-                    .as_ref()
-                    .is_some_and(|d| Arc::ptr_eq(d, page));
+        self.pages.wlock().retain(|_, page| {
             // The temporary frame reference adds one owner. A third owner is
             // a mapping that must remain coherent with the cached frame.
-            let expected_refs = 1 + usize::from(in_direct);
-            let evict = removed < limit
-                && !page.is_dirty()
-                && Arc::strong_count(page) == expected_refs
+            let evict = removed < limit && !page.is_dirty() && Arc::strong_count(page) == 1
                 && page.frame().get_owners() == 2;
-            if evict {
-                removed += 1;
-                if in_direct {
-                    direct[idx] = None;
-                }
-            }
+            removed += usize::from(evict);
             !evict
         });
         removed
     }
 
     /// get the cache inner
-    pub fn get_pages(&self) -> &SpinRwLock<BTreeMap<usize, Arc<Page>>> {
+    pub fn get_pages(&self) -> &SpinRwLock<PageMap> {
         &self.pages
     }
     /// get the page at file offset
     pub fn get_page(&self, offset: usize) -> Option<Arc<Page>> {
         assert!(offset % PAGE_SIZE == 0);
-        let idx = offset / PAGE_SIZE;
-        if idx < DIRECT_MAX_PAGES {
-            if let Some(Some(page)) = self.direct.rlock().get(idx) {
-                return Some(page.clone());
-            }
-        }
         self.pages.rlock().get(&offset).cloned()
     }
     /// insert the page at file offset
     pub fn insert_page(&self, offset: usize, page: Arc<Page>) {
         assert!(offset % PAGE_SIZE == 0);
-        let idx = offset / PAGE_SIZE;
-        if idx < DIRECT_MAX_PAGES {
-            let mut direct = self.direct.wlock();
-            if idx >= direct.len() {
-                direct.resize(idx + 1, None);
-            }
-            direct[idx] = Some(page.clone());
-            self.pages.wlock().insert(offset, page);
-        } else {
-            self.pages.wlock().insert(offset, page);
-        }
+        let mut pages = self.pages.wlock();
+        pages.insert(offset, page);
+        SCAN_LEN.store(usize::MAX, Ordering::Release);
     }
     pub fn update_end(&self, offset: usize) {
         let end = self.end.load(Ordering::Acquire);
@@ -254,24 +233,9 @@ impl PageCache {
     /// reduce the cache size if given size is smaller
     pub fn truncate(&self, tsize: usize) -> usize {
         if self.end() > tsize {
-            let keep = tsize.div_ceil(PAGE_SIZE);
-            let mut direct = self.direct.wlock();
-            if direct.len() > keep {
-                direct.truncate(keep);
-            }
             let mut pages = self.pages.wlock();
             let before = pages.len();
-            if tsize == 0 {
-                pages.clear();
-            } else {
-                pages.retain(|&offset, _| offset < tsize);
-                let tail = tsize % PAGE_SIZE;
-                if tail != 0 {
-                    if let Some(page) = pages.get(&(tsize - tail)) {
-                        page.zero_tail(tail);
-                    }
-                }
-            }
+            pages.retain(|offset, _| *offset < tsize);
             let removed = before - pages.len();
             self.end.store(tsize, Ordering::Release);
             return removed;

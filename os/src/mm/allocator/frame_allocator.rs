@@ -25,9 +25,7 @@ trait FrameAllocatorTrait {
     fn dealloc_contiguous(&mut self, range_ppn: Range<PhysPageNum>);
 }
 
-// Keep the page numbers of recently returned single frames. No frames
-// are pinned: a failed contiguous request drains the cache to the bitmap.
-const FRAME_CACHE_CAP: usize = 8192;
+const FRAME_CACHE_CAP: usize = 1024;
 
 /// Bitmap Frame Allocator, the supported maximum memory space is 64GiB
 struct BitMapFrameAllocator {
@@ -192,19 +190,6 @@ pub fn init_frame_allocator() {
     FRAME_ALLOCATOR.lock().init(
         PhysAddr::from(ekernel as usize & !Constant::KERNEL_ADDR_SPACE.start)..PhysAddr::from(hal::board::ram_end()),
     );
-}
-
-/// Best effort only. Keep 32 MiB for demand faults and never enter reclaim
-/// or drop a frame while the allocator is locked.
-pub(crate) fn reserve_fault_frames(slots: &mut [Option<FrameTracker>]) {
-    let mut allocator = FRAME_ALLOCATOR.lock();
-    for slot in slots {
-        if allocator.last <= 8192 {
-            break;
-        }
-        let Some(range) = allocator.alloc_contiguous(1, 0) else { break };
-        *slot = Some(FrameTracker::new_in(range, FrameAllocator));
-    }
 }
 
 /// Managed page count and currently unallocated pages from the same snapshot.

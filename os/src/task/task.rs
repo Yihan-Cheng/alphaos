@@ -157,7 +157,7 @@ pub struct TaskControlBlock {
     /// the priority of the task
     pub priority: AtomicI32,
     /// High word is the Linux policy (including RESET_ON_FORK); low word is RT priority.
-    pub(crate) scheduling: Arc<core::sync::atomic::AtomicU64>,
+    scheduling: core::sync::atomic::AtomicU64,
     /// A FIFO thread preempted by a higher priority keeps its place among equals.
     fifo_preempted: AtomicBool,
     pub ruid: AtomicI32,
@@ -508,7 +508,7 @@ impl TaskControlBlock {
             cpu_allowed: AtomicUsize::new(CpuMask::CPU_ALL.bits()),
             processor_id: AtomicUsize::new(current_processor().id()),
             priority: AtomicI32::new(20),
-            scheduling: Arc::new(core::sync::atomic::AtomicU64::new(0)),
+            scheduling: core::sync::atomic::AtomicU64::new(0),
             fifo_preempted: AtomicBool::new(false),
             suid: AtomicI32::new(0),
             euid: AtomicI32::new(0),
@@ -710,7 +710,7 @@ impl TaskControlBlock {
             cpu_allowed: AtomicUsize::new(self.cpu_allowed()),
             processor_id: AtomicUsize::new(self.processor_id()),
             priority: self.priority(),
-            scheduling: Arc::new(core::sync::atomic::AtomicU64::new(self.inherited_scheduling())),
+            scheduling: core::sync::atomic::AtomicU64::new(self.inherited_scheduling()),
             fifo_preempted: AtomicBool::new(false),
             suid: AtomicI32::new(self.suid()),
             euid: AtomicI32::new(self.euid()),
@@ -855,17 +855,15 @@ impl TaskControlBlock {
                 if let Some(child_tid) = child_tid_ptr.ensure_write(&mut vm) {
                     child_tid.to_mut().store(0, Ordering::Release);
                 }
-                if crate::syscall::futex::may_have_waiters() {
-                    // Resolve the shared key before taking the futex queue lock.
-                    let shared = translate_uva_checked(&mut vm, addr.into(), PageFaultAccessType::WRITE);
-                    let private = FutexHashKey::Private { mm: self.get_raw_vm_ptr(), vaddr: addr.into() };
-                    let mut queues = futex_manager();
-                    let _ = queues.wake(&private, 1);
-                    if let Some(paddr) = shared {
-                        let _ = queues.wake(&FutexHashKey::Shared { paddr }, 1);
-                    }
-                    drop(queues);
+                // Resolve the shared key before taking the futex queue lock.
+                let shared = translate_uva_checked(&mut vm, addr.into(), PageFaultAccessType::WRITE);
+                let private = FutexHashKey::Private { mm: self.get_raw_vm_ptr(), vaddr: addr.into() };
+                let mut queues = futex_manager();
+                let _ = queues.wake(&private, 1);
+                if let Some(paddr) = shared {
+                    let _ = queues.wake(&FutexHashKey::Shared { paddr }, 1);
                 }
+                drop(queues);
                 self.tid_address().clear_child_tid = None;
             }
             _ => {}
@@ -914,7 +912,7 @@ impl TaskControlBlock {
                 children.clear();
             });
             log::debug!("do exit: clear fd table");
-            self.with_mut_fd_table(|table|table.clear());
+            self.with_mut_fd_table(|table|table.fd_table.clear());
             self.notify_parent();
         }
     }
@@ -988,7 +986,7 @@ impl TaskControlBlock {
         });
 
         // leader will be removed by parent calling sys_waitpid
-        self.with_mut_fd_table(|table|table.clear());
+        self.with_mut_fd_table(|table|table.fd_table.clear());
         if self.is_leader() {
             self.set_zombie();
         }else {

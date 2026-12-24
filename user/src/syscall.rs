@@ -152,17 +152,6 @@ pub fn sys_waitpid(pid: isize, exit_code: *mut i32) -> isize {
     syscall(SYSCALL_WAITPID, [pid as usize, exit_code as usize, 0, 0, 0, 0])
 }
 
-pub fn sys_waitpid_nb(pid: isize, exit_code: *mut i32) -> isize {
-    const WNOHANG: usize = 1;
-    syscall(SYSCALL_WAITPID, [pid as usize, exit_code as usize, WNOHANG, 0, 0, 0])
-}
-
-pub fn sleep_seconds(seconds: usize) -> isize {
-    const SYSCALL_NANOSLEEP: usize = 101;
-    let request = [seconds, 0usize];
-    syscall(SYSCALL_NANOSLEEP, [request.as_ptr() as usize, 0, 0, 0, 0, 0])
-}
-
 pub fn sys_sigaction(
     signum: i32,
     action: *const SignalAction,
