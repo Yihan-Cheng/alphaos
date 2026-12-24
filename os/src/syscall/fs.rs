@@ -162,11 +162,14 @@ fn try_large_stream(task: &TaskControlBlock, file: &dyn File, ptr: usize, len: u
     -> Option<usize>
 {
     use crate::net::socket::{Sock, Socket};
-    let Socket { sk: Sock::TCP(tcp), .. } = file.downcast_ref::<Socket>()? else { return None; };
     if ptr >= Constant::USER_ADDR_SPACE.end || len > Constant::USER_ADDR_SPACE.end - ptr
         || Arc::strong_count(task.get_vm_space()) != 1 {
         return None;
     }
+    if let Some(pipe) = file.downcast_ref::<crate::fs::pipefs::PipeFile>() {
+        return pipe.transfer_pages(&mut task.get_vm_space().lock(), ptr, len, write);
+    }
+    let Socket { sk: Sock::TCP(tcp), .. } = file.downcast_ref::<Socket>()? else { return None; };
     tcp.try_stream_pages(&mut task.get_vm_space().lock(), ptr, len, write)
 }
 
@@ -415,20 +418,26 @@ fn create_resident_file(
     }
     let Some(parent) = dentry::resident_parent(prefix) else { return Ok(None); };
     let mut slot = parent.dentry_inner().children.lock();
-    // Keep first insert and growth on the same fallible creation path.
-    // An existing name must not fail with ENOMEM on a full directory.
-    if slot.as_ref().is_none_or(|map| map.len() == map.capacity()) {
-        if slot.as_ref().is_some_and(|map| map.contains_key(name)) {
-            return Ok(None);
-        }
-        drop(slot);
-        parent.reserve_child()?;
-        slot = parent.dentry_inner().children.lock();
+    if slot.is_none() {
+        *slot = Some(alloc::boxed::Box::try_new(dentry::ChildMap::default())
+            .map_err(|_| SysError::ENOMEM)?);
     }
-    let Some(map) = slot.as_mut() else { return Ok(None); };
-    let hash = dentry::name_hash(name.as_bytes());
-    let RawEntryMut::Vacant(entry) = map.raw_entry_mut().from_hash(hash, |key| key.matches_name(name))
-        else { return Ok(None); };
+    let map = slot.as_mut().unwrap();
+    let number = map.prepare_number(name);
+    let vacant = if let Some(i) = number {
+        if map.occupied(i) { return Ok(None); }
+        None
+    } else {
+        let names = &mut map.names;
+        if names.len() == names.capacity() {
+            if names.contains_key(name) { return Ok(None); }
+            names.try_reserve(1).map_err(|_| SysError::ENOMEM)?;
+        }
+        let hash = dentry::name_hash(name.as_bytes());
+        let RawEntryMut::Vacant(entry) = names.raw_entry_mut().from_hash(hash, |key| key.matches_name(name))
+            else { return Ok(None); };
+        Some((entry, hash))
+    };
     if !crate::mm::allocator::heap_allocator::metadata_headroom() {
         return Err(SysError::ENOMEM);
     }
@@ -442,7 +451,11 @@ fn create_resident_file(
     let child = TmpDentry::new_child(key.clone(), &parent, inode.clone())?;
     let file = crate::fs::tmpfs::file::TmpFile::on_mount(child.clone(), flags, Some(inode), Some(mount));
     let file = Arc::try_new(file).map_err(|_| SysError::ENOMEM)?;
-    entry.insert_hashed_nocheck(hash, key, child);
+    if let Some((entry, hash)) = vacant {
+        entry.insert_hashed_nocheck(hash, key, child);
+    } else {
+        map.publish_number(number.unwrap(), child);
+    }
     Ok(Some(file))
 }
 
@@ -886,6 +899,13 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
             return result;
         }
     }
+    unlink_resolved(task, dirfd, path_str, flags)
+}
+
+// The caller keeps the mount topology stable across both paths.
+#[inline(never)]
+fn unlink_resolved(task: &Arc<TaskControlBlock>, dirfd: isize, path_str: &str, flags: i32) -> SysResult {
+    const AT_REMOVEDIR: i32 = 0x200;
     log::debug!("[sys_unlinkat]: task {} unlink {}", task.tid(), path_str);
     let dentry = lookup_path(task, dirfd, path_str, AtFlags::AT_SYMLINK_NOFOLLOW)?;
     if dentry.is_mount_root() {

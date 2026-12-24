@@ -206,6 +206,18 @@ impl<U: Ord + Copy + Add<usize, Output = U>, V, A: Allocator + Clone> RangeMap<U
         value
     }
 
+    /// Grow the segment ending at old_end with one lookup. A conflicting
+    /// segment would be the last one starting before new_end and could
+    /// not end at old_end. Test the owner before committing the growth.
+    #[inline]
+    pub fn grow_tail(&mut self, old_end: U, new_end: U, accepts: impl FnOnce(&V) -> bool) -> Option<&mut V> {
+        if old_end >= new_end { return None; }
+        let (_, node) = self.0.range_mut(..new_end).next_back()?;
+        if node.end != old_end || !accepts(&node.value) { return None; }
+        node.end = new_end;
+        Some(&mut node.value)
+    }
+
     /// Grow an existing segment at its upper end. Reject missing
     /// starts, non-growth and collisions without modifying the map.
     pub fn extend_back(&mut self, range: Range<U>) -> Result<&mut V, ()> {

@@ -75,7 +75,7 @@ impl UserVmSpace {
         self.verified_write = [0..0, 0..0];
     }
 
-    /// Share only fully resident, privately owned mmap pages with local
+    /// Share only fully resident, private anonymous pages with local
     /// streams. The caller holds the VM lock, has a single VM user, and
     /// reserves the queue before entry. No access fault or sleep here.
     #[cfg(not(feature = "smp"))]
@@ -87,14 +87,17 @@ impl UserVmSpace {
         let end = start + count;
         let area = self.areas.get_mut(start)?;
         let required = MapPerm::U | MapPerm::R | MapPerm::W;
-        if area.vma_type != UserVmAreaType::Mmap || area.map_flags.contains(MapFlags::SHARED)
+        if !matches!(area.vma_type, UserVmAreaType::Mmap | UserVmAreaType::Heap)
+            || (area.vma_type == UserVmAreaType::Heap
+                && (addr < self.brk.start.0 || end.start_addr() > self.brk.end))
+            || area.map_flags.contains(MapFlags::SHARED)
             || !area.map_perm.contains(required) || area.map_perm.contains(MapPerm::X)
-            || matches!(area.file, UserVmFile::Shm(_)) || end > area.range_vpn().end
+            || !matches!(area.file, UserVmFile::None) || end > area.range_vpn().end
         {
             return None;
         }
-        // Ordinary private file reads can still alias the file cache.
-        // Accept only detached writable pages or our own prior snapshots.
+        // Even a private file mapping can alias the cache after fork.
+        // Anonymous COW pages can only change through a private copy.
         // Prove the whole range before modifying any entry.
         let mut next = start;
         for (&vpn, frame) in area.frames.range(start..end) {
@@ -321,6 +324,29 @@ impl UserVmSpace {
             || new_brk.0 >= Constant::USER_SHARE_BEG.min(Constant::USER_FILE_BEG)
         {
             return self.brk.end;
+        }
+        let old_end = self.brk.end.ceil();
+        let new_end = new_brk.ceil();
+        if new_end > old_end && self.brk.start < self.brk.end {
+            if let Some(heap) = self.areas.grow_tail(old_end, new_end,
+                |area| area.vma_type == UserVmAreaType::Heap)
+            {
+                heap.range_va.end = new_brk;
+                self.brk.end = new_brk;
+                // Save a fault on sequential one-page growth. After each
+                // speculative page require a real fault before doing this
+                // again, so untouched reservations remain sparse.
+                #[cfg(not(feature = "smp"))]
+                if new_end == old_end + 1 && heap.frames.len() >= 2
+                    && heap.frames.len() & 1 == 0
+                    && heap.map_perm.contains(MapPerm::W | MapPerm::U)
+                    && heap.frames.last_key_value().is_some_and(|(&vpn, _)| vpn + 1 == old_end)
+                    && crate::mm::allocator::frame_counts().1 >= 16384
+                {
+                    let _ = map_anon_fault(heap, &mut self.page_table, old_end, PageFaultAccessType::WRITE);
+                }
+                return new_brk;
+            }
         }
         let range = match self.find_heap() {
             Some(heap) => heap.range_vpn(),

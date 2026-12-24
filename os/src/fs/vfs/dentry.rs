@@ -134,7 +134,113 @@ impl core::hash::Hash for EntryName {
     }
 }
 
-type ChildMap = HashMap<EntryName, Arc<dyn Dentry>, core::hash::BuildHasherDefault<NameHasher>>;
+type NameMap = HashMap<EntryName, Arc<dyn Dentry>, core::hash::BuildHasherDefault<NameHasher>>;
+
+/// A directory of small decimal names can use the name itself as a slot.
+/// The index grows only on first creation in a resident directory, never
+/// through the generic VFS. Bound the optional array to one page. Names
+/// outside its range and noncanonical strings ("03", "+3") retain the
+/// general map. No negative entries or additional strong references.
+#[derive(Default)]
+pub(crate) struct ChildMap {
+    pub(crate) names: NameMap,
+    numbered: Vec<Option<Arc<dyn Dentry>>>,
+    used: usize,
+}
+
+impl ChildMap {
+    #[inline]
+    fn number(name: &str) -> Option<usize> {
+        match name.as_bytes() {
+            [a @ b'0'..=b'9'] => Some((a - b'0') as usize),
+            [a @ b'1'..=b'9', b @ b'0'..=b'9'] =>
+                Some((a - b'0') as usize * 10 + (b - b'0') as usize),
+            [a @ b'1'..=b'2', b @ b'0'..=b'9', c @ b'0'..=b'9'] => {
+                let i = (a - b'0') as usize * 100 + (b - b'0') as usize * 10 + (c - b'0') as usize;
+                (i < crate::config::PAGE_SIZE / size_of::<Option<Arc<dyn Dentry>>>()).then_some(i)
+            }
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn number_slot(&self, name: &str) -> Option<usize> {
+        if self.numbered.is_empty() { return None; }
+        Self::number(name).filter(|&i| i < self.numbered.len())
+    }
+
+    // Never extend the index across a key that might already be in names.
+    // A sparse first name may fall back to the general map on allocation failure.
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(crate) fn prepare_number(&mut self, name: &str) -> Option<usize> {
+        let i = Self::number(name)?;
+        if i >= self.numbered.len() && !self.grow_index(i) { return None; }
+        Some(i)
+    }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline(never)]
+    fn grow_index(&mut self, i: usize) -> bool {
+        if !self.names.is_empty() { return false; }
+        let len = (i + 1).next_power_of_two().max(8);
+        if self.numbered.try_reserve_exact(len - self.numbered.len()).is_err() {
+            return false;
+        }
+        self.numbered.resize_with(len, || None);
+        true
+    }
+
+    #[inline]
+    pub(crate) fn occupied(&self, i: usize) -> bool { self.numbered[i].is_some() }
+
+    #[inline]
+    pub(crate) fn publish_number(&mut self, i: usize, child: Arc<dyn Dentry>) {
+        debug_assert!(self.numbered[i].is_none());
+        self.numbered[i] = Some(child);
+        self.used += 1;
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<&Arc<dyn Dentry>> {
+        if !self.numbered.is_empty() {
+            if let Some(slot) = Self::number(name).and_then(|i| self.numbered.get(i)) {
+                return slot.as_ref();
+            }
+        }
+        self.names.get(name)
+    }
+
+    pub(crate) fn insert(&mut self, name: EntryName, child: Arc<dyn Dentry>) -> Option<Arc<dyn Dentry>> {
+        if !self.numbered.is_empty() {
+            if let Some(slot) = Self::number(&name).and_then(|i| self.numbered.get_mut(i)) {
+                let old = slot.replace(child);
+                self.used += usize::from(old.is_none());
+                return old;
+            }
+        }
+        self.names.insert(name, child)
+    }
+
+    pub(crate) fn remove(&mut self, name: &str) -> Option<Arc<dyn Dentry>> {
+        if !self.numbered.is_empty() {
+            if let Some(slot) = Self::number(name).and_then(|i| self.numbered.get_mut(i)) {
+                let child = slot.take()?;
+                self.used -= 1;
+                return Some(child);
+            }
+        }
+        self.names.remove(name)
+    }
+
+    fn values(&self) -> impl Iterator<Item = &Arc<dyn Dentry>> {
+        self.names.values().chain(self.numbered.iter().flatten())
+    }
+
+    fn large_and_empty(&self) -> bool {
+        self.used == 0 && self.names.is_empty()
+            && (self.names.capacity() > 128 || self.numbered.len() >= 128)
+    }
+}
 
 // A leaf has no children. Keep the hash table outside its allocation.
 pub struct Children(SpinLock<Option<Box<ChildMap>>>);
@@ -275,8 +381,14 @@ pub trait Dentry: Send + Sync {
     fn children(&self) -> BTreeMap<String, Arc<dyn Dentry>> {
         // Keep directory enumeration deterministic, without tree walks on
         // every path lookup, insertion and removal.
-        self.dentry_inner().children.lock().iter().flat_map(|map| map.iter())
-            .map(|(name, entry)| (name.to_string(), entry.clone())).collect()
+        let slot = self.dentry_inner().children.lock();
+        let Some(map) = slot.as_ref() else { return BTreeMap::new(); };
+        let mut result: BTreeMap<_, _> = map.names.iter()
+            .map(|(name, entry)| (name.to_string(), entry.clone())).collect();
+        for (i, entry) in map.numbered.iter().enumerate() {
+            if let Some(child) = entry { result.insert(i.to_string(), child.clone()); }
+        }
+        result
     }
     /// get a child
     fn get_child(&self, name: &str) -> Option<Arc<dyn Dentry>> {
@@ -289,7 +401,7 @@ pub trait Dentry: Send + Sync {
         if slot.is_none() {
             *slot = Some(Box::try_new(ChildMap::default()).map_err(|_| SysError::ENOMEM)?);
         }
-        slot.as_mut().unwrap().try_reserve(1).map_err(|_| SysError::ENOMEM)
+        slot.as_mut().unwrap().names.try_reserve(1).map_err(|_| SysError::ENOMEM)
     }
     /// add a child
     fn add_child(&self, child: Arc<dyn Dentry>) {
@@ -303,7 +415,7 @@ pub trait Dentry: Send + Sync {
         let mut slot = self.dentry_inner().children.lock();
         let Some(children) = slot.as_mut() else { return };
         children.remove(name);
-        if children.is_empty() && children.capacity() > 128 {
+        if children.large_and_empty() {
             *slot = None;
         }
     }
@@ -651,8 +763,8 @@ fn walk_resident_parent(prefix: &str) -> Option<Arc<dyn Dentry>> {
 /// Caller holds MOUNT_TOPOLOGY. No sleeping operations, bind traversal or
 /// notifications here. Keep the inode attached for surviving open handles.
 #[cfg(not(feature = "smp"))]
+#[inline(always)]
 pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
-    use crate::fs::tmpfs::inode::TmpInode;
     use hashbrown::hash_map::RawEntryMut;
 
     let (prefix, name) = crate::utils::split_parent(path)?;
@@ -664,10 +776,28 @@ pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
     let parent = resident_parent(prefix)?;
     let mut slot = parent.dentry_inner().children.lock();
     let children = slot.as_mut()?;
-    let hash = name_hash(name.as_bytes());
-    let RawEntryMut::Occupied(entry) = children.raw_entry_mut().from_hash(hash, |key| key.matches_name(name))
-        else { return None; };
-    let child = entry.get();
+    let removed = if let Some(i) = children.number_slot(name) {
+        let slot = &mut children.numbered[i];
+        if let Err(e) = detach_regular(slot.as_ref()?.as_ref())? { return Some(Err(e)); }
+        children.used -= 1;
+        slot.take()
+    } else {
+        let hash = name_hash(name.as_bytes());
+        let RawEntryMut::Occupied(entry) = children.names.raw_entry_mut()
+            .from_hash(hash, |key| key.matches_name(name)) else { return None; };
+        if let Err(e) = detach_regular(entry.get().as_ref())? { return Some(Err(e)); }
+        Some(entry.remove())
+    };
+    if children.large_and_empty() { *slot = None; }
+    drop(slot);
+    drop(removed);
+    Some(Ok(0))
+}
+
+#[cfg(not(feature = "smp"))]
+#[inline(always)]
+fn detach_regular(child: &dyn Dentry) -> Option<Result<(), SysError>> {
+    use crate::fs::tmpfs::inode::TmpInode;
     let child_inner = child.dentry_inner();
     if child_inner.state.load(Ordering::Acquire) == DentryState::NEGATIVE as u8
         || child_inner.has_mount.load(Ordering::Acquire)
@@ -687,11 +817,7 @@ pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
         // Only remove the name. Existing handles keep the original inode.
         child_inner.state.store(DentryState::NEGATIVE as u8, Ordering::Release);
     }
-    let removed = entry.remove_entry();
-    if children.is_empty() && children.capacity() > 128 { *slot = None; }
-    drop(slot);
-    drop(removed);
-    Some(Ok(0))
+    Some(Ok(()))
 }
 
 /// helper function: Search from root using absolute path,

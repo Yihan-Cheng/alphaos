@@ -2,7 +2,7 @@
 
 use super::*;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 /// Canonical internal signal action representation
 pub struct SigAction {
@@ -66,7 +66,7 @@ bitflags! {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 /// signal action wrapper for kernel
 pub struct KSigAction {
     /// inner sigaction

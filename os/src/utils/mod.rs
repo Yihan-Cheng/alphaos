@@ -5,6 +5,7 @@ pub mod async_utils;
 pub mod path;
 pub mod string;
 pub mod ring_buffer;
+pub(crate) mod page_stream;
 pub mod macro_utils;
 pub mod round;
 pub mod timer;
