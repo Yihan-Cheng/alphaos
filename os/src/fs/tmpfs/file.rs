@@ -4,13 +4,13 @@ use alloc::sync::Arc;
 use async_trait::async_trait;
 use alloc::boxed::Box;
 
-use crate::{fs::{vfs::{file::SeekFrom, Dentry, File, FileInner, Inode}, OpenFlags, SuperBlock}, sync::{mutex::SpinNoIrqLock, UPSafeCell}, syscall::SysError};
+use crate::{fs::{tmpfs::inode::TmpInode, vfs::{file::SeekFrom, Dentry, File, FileInner, Inode}, OpenFlags, SuperBlock}, sync::{mutex::SpinNoIrqLock, UPSafeCell}, syscall::SysError};
 
 
 pub struct TmpFile {
     inner: UPSafeCell<FileInner>,
     inode: Option<Arc<dyn Inode>>,
-    _mount: Option<Arc<dyn SuperBlock>>,
+    mount: Option<Arc<dyn SuperBlock>>,
 }
 
 unsafe impl Send for TmpFile {}
@@ -24,12 +24,25 @@ impl TmpFile {
 
     pub(super) fn with_flags(dentry: Arc<dyn Dentry>, flags: OpenFlags) -> Self {
         let inode = dentry.inode();
+        Self::with_inode(dentry, flags, inode)
+    }
+
+    pub(crate) fn with_inode(
+        dentry: Arc<dyn Dentry>, flags: OpenFlags, inode: Option<Arc<dyn Inode>>,
+    ) -> Self {
         let mount = inode.as_ref().and_then(|inode| {
             inode.inode_inner().super_block.as_ref().and_then(|sb| sb.upgrade())
         });
+        Self::on_mount(dentry, flags, inode, mount)
+    }
+
+    pub(crate) fn on_mount(
+        dentry: Arc<dyn Dentry>, flags: OpenFlags, inode: Option<Arc<dyn Inode>>,
+        mount: Option<Arc<dyn SuperBlock>>,
+    ) -> Self {
         Self {
             inode,
-            _mount: mount,
+            mount,
             inner: UPSafeCell::new(FileInner { 
                 offset: AtomicUsize::new(0), 
                 dentry, 
@@ -48,7 +61,7 @@ use crate::fs::vfs::file::PollIo;
 impl PollIo for TmpFile {
     fn poll_read(&self, _cx: &mut core::task::Context<'_>, buf: &mut [u8]) -> core::task::Poll<Result<usize, SysError>> {
         let pos = self.pos();
-        let size = if let Some(tmp) = self.inode.as_ref().and_then(|i| i.downcast_ref::<crate::fs::tmpfs::inode::TmpInode>()) {
+        let size = if let Some(tmp) = self.inode.as_deref().and_then(|i| i.downcast_ref::<TmpInode>()) {
             tmp.read_cached(pos, buf)
         } else {
             let inode = self.inode()?;
@@ -64,8 +77,8 @@ impl PollIo for TmpFile {
             self.set_pos(self.size());
         }
         let pos = self.pos();
-        let size = if let Some(tmp) = self.inode.as_ref().and_then(|i| i.downcast_ref::<crate::fs::tmpfs::inode::TmpInode>()) {
-            let written = tmp.write_cached(pos, buf)?;
+        let size = if let Some(tmp) = self.inode.as_deref().and_then(|i| i.downcast_ref::<TmpInode>()) {
+            let written = tmp.write_on_mount(pos, buf, self.mount.as_deref())?;
             if written > 0 {
                 tmp.inode_inner().update_mtime();
             }
@@ -85,24 +98,18 @@ impl File for TmpFile {
     fn poll_io(&self) -> Option<&dyn PollIo> { Some(self) }
 
     fn sync_read_at(&self, offset: usize, buf: &mut [u8]) -> Option<Result<usize, SysError>> {
-        if let Some(tmp) = self.inode.as_ref().and_then(|i| i.downcast_ref::<crate::fs::tmpfs::inode::TmpInode>()) {
-            Some(Ok(tmp.read_cached(offset, buf)))
-        } else {
-            None
-        }
+        self.inode.as_deref().and_then(|i| i.downcast_ref::<TmpInode>()).map(|tmp| Ok(tmp.read_cached(offset, buf)))
     }
 
     fn sync_write_at(&self, offset: usize, buf: &[u8]) -> Option<Result<usize, SysError>> {
-        if let Some(tmp) = self.inode.as_ref().and_then(|i| i.downcast_ref::<crate::fs::tmpfs::inode::TmpInode>()) {
-            Some(tmp.write_cached(offset, buf).map(|written| {
+        self.inode.as_deref().and_then(|i| i.downcast_ref::<TmpInode>()).map(|tmp| {
+            tmp.write_on_mount(offset, buf, self.mount.as_deref()).map(|written| {
                 if written > 0 {
                     tmp.inode_inner().update_mtime();
                 }
                 written
-            }))
-        } else {
-            None
-        }
+            })
+        })
     }
 
     fn uses_default_poll(&self) -> bool {

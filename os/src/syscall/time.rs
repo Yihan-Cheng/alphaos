@@ -20,7 +20,7 @@ use crate::{
             CLOCK_THREAD_CPUTIME_ID,
         },
         ffi::{TimeSpec, TimeVal},
-        get_current_time_duration, get_current_time_ms, realtime_now,
+        get_current_time_duration, get_current_time_ms, get_current_time_us,
         timed_task::{ksleep, suspend_clock_sleep},
         timer::{
             alloc_timer_id, ITimerSpec, ITimerVal, PosixTimer, RealITimer, Timer, TimerFd, TimerFdEvent, TimerFdFile, TimerId, TIMER_MANAGER
@@ -35,7 +35,12 @@ pub fn sys_gettimeofday(tv: usize) -> SysResult {
         let tv_ptr = UserPtrRaw::new(tv as *mut TimeVal)
             .ensure_write(&mut vm)
             .ok_or(SysError::EFAULT)?;
-        tv_ptr.write(realtime_now().into());
+        let current_time = get_current_time_us();
+        let time_val = TimeVal {
+            sec: current_time / 1_000_000,
+            usec: (current_time % 1_000_000),
+        };
+        tv_ptr.write(time_val);
     }
     Ok(0)
 }

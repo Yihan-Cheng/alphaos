@@ -48,7 +48,7 @@ impl SigManager {
             bitmap: SigSet::empty(),
             blocked_sigs: SigSet::empty(),
             sig_handler,
-            wake_sigs: SigSet::empty(),
+            wake_sigs: !SigSet::empty(),
             ucontext_stack: Vec::new(),
             saved_sigmask: None,
             uses_sa_restorer: false,
@@ -63,7 +63,7 @@ impl SigManager {
             blocked_sigs: sig_manager.blocked_sigs,
             sig_handler: Arc::clone(&sig_manager.sig_handler),
             ignored: sig_manager.ignored,
-            wake_sigs: SigSet::empty(),
+            wake_sigs: !sig_manager.blocked_sigs,
             ucontext_stack: Vec::new(),
             saved_sigmask: None,
             uses_sa_restorer: sig_manager.uses_sa_restorer,
@@ -308,5 +308,6 @@ impl SigManager {
         let mut sigmask = mask;
         sigmask.remove(SigSet::SIGSTOP | SigSet::SIGKILL);
         self.blocked_sigs = sigmask;
+        self.wake_sigs = !sigmask;
     }
 }

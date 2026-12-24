@@ -320,21 +320,20 @@ pub struct PageTable<A: FrameAllocatorHal + Clone = DynamicFrameAllocator> {
 }
 
 impl<A: FrameAllocatorHal + Clone> PageTable<A> {
-    fn find_pte_create(&mut self, vpn: VirtPageNum, level: PageLevel) -> Option<&mut PageTableEntry> {
+    pub(super) fn table_create(&mut self, vpn: VirtPageNum, level: PageLevel) -> &mut [PageTableEntry; 512] {
         assert!(level.lowest());
         let idxs = vpn.indexes();
         let mut ppn = self.root_ppn;
-        let mut result: Option<&mut PageTableEntry> = None;
         for (i, &idx) in idxs.iter().enumerate() {
-            let pte = &mut ppn.start_addr().get_mut::<[PageTableEntry; 512]>()[idx];
+            let table = ppn.start_addr().get_mut::<[PageTableEntry; 512]>();
             if PageLevel::from(i) == level {
-                result = Some(pte);
-                break;
+                return table;
             }
+            let pte = &mut table[idx];
             // don't use is_valid() because we can't set flags
             if pte.bits == 0 {
                 let frame = self.alloc.alloc_tracker(1).unwrap();
-                frame.range_ppn.get_slice_mut::<u8>().fill(0);
+                self.alloc.zero_frame(frame.range_ppn.get_slice_mut::<u8>());
                 *pte = PageTableEntry {
                     bits: (frame.range_ppn.start.0 << Constant::PAGE_SIZE_BITS) // can't set flags
                 };
@@ -342,7 +341,7 @@ impl<A: FrameAllocatorHal + Clone> PageTable<A> {
             }
             ppn = pte.ppn();
         }
-        result
+        unreachable!("page level out of range")
     }
 }
 
@@ -384,7 +383,7 @@ impl<A: FrameAllocatorHal + Clone> PageTableHal<PageTableEntry, A> for PageTable
  
     fn new_in(asid: usize, alloc: A) -> Self {
         let frame = alloc.alloc_tracker(1).unwrap();
-        frame.range_ppn.get_slice_mut::<u8>().fill(0);
+        alloc.zero_frame(frame.range_ppn.get_slice_mut::<u8>());
         Self {
             root_ppn: frame.range_ppn.start,
             asid: asid & 0x3ff,
@@ -442,15 +441,10 @@ impl<A: FrameAllocatorHal + Clone> PageTableHal<PageTableEntry, A> for PageTable
     }
 
     fn map(&mut self, vpn: VirtPageNum, ppn: PhysPageNum, perm: super::MapPerm, level: PageLevel) -> Result<&mut PageTableEntry, ()>{
-        if let Some(pte) = self.find_pte_create(vpn, level) {
-            *pte = PageTableEntry::new(ppn, perm);
-            pte.set_valid(true);
-            pte.bits |= PTEFlags::MAT_L.bits; // Coherent Cached
-            Ok(pte)
-        } else {
-            log::warn!("vpn {} has been mapped", vpn.0);
-            Err(())
-        }
+        let idx = vpn.indexes()[level as usize];
+        let pte = &mut self.table_create(vpn, level)[idx];
+        *pte = PageTableEntry::mapped(ppn, perm);
+        Ok(pte)
     }
 
     fn unmap(&mut self, vpn: VirtPageNum) -> Result<PageTableEntry, ()> {
@@ -498,5 +492,15 @@ impl<A: FrameAllocatorHal + Clone> PageTableHal<PageTableEntry, A> for PageTable
         let cur_asid = loongArch64::register::asid::read().asid();
         let token = self.get_token();
         (token == pgdl && cur_asid == self.asid) || token == pgdh
+    }
+}
+
+impl PageTableEntry {
+    #[inline]
+    pub(super) fn mapped(ppn: PhysPageNum, perm: super::MapPerm) -> Self {
+        let mut pte = PageTableEntry::new(ppn, perm);
+        pte.set_valid(true);
+        pte.bits |= PTEFlags::MAT_L.bits; // Coherent Cached
+        pte
     }
 }

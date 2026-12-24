@@ -5,7 +5,7 @@ use super::trap::TrapContext;
 pub trait UContextHal {
     /// save current signal context
     /// include: blocked signals, current user_x
-    fn save_current_context(old_blocked_sigs: usize, cx: &TrapContext) -> Self;
+    fn save_current_context(&mut self, old_blocked_sigs: usize, cx: &TrapContext);
     /// restore to old trap context using the ucontext
     fn restore_old_context(&self, cx: &mut TrapContext);
 }

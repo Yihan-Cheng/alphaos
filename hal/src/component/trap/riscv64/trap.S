@@ -48,7 +48,7 @@ __trap_from_user:
     ld s9, 45*8(sp)
     ld s10, 46*8(sp)
     ld s11, 47*8(sp)
-    ld fp, 48*8(sp)
+    # fp aliases s0, restored above
     ld tp, 49*8(sp)
     # set kernel_sp
     ld sp, 34*8(sp)
@@ -73,7 +73,7 @@ __restore:
     sd s9, 45*8(a0)
     sd s10, 46*8(a0)
     sd s11, 47*8(a0)
-    sd fp, 48*8(a0)
+    # fp aliases s0, saved above
     sd tp, 49*8(a0)
     mv sp, a0
     # restore sstatus/sepc
@@ -92,6 +92,8 @@ __restore:
     ld sp, 2*8(sp)
     sret
 
+    # stvec reserves bits 1:0 for MODE even with compressed instructions.
+    .balign 4
 __trap_from_kernel:
     # need to save caller-saved regs
     sd  t0, -17*8(sp)

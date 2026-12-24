@@ -27,7 +27,7 @@ impl TmpFSType {
     ) -> Arc<dyn SuperBlock> {
         let mut inner = SuperBlockInner::new(dev, fs_type);
         inner.set_mount_flags(flags);
-        inner.page_quota = max_pages.map(crate::fs::vfs::superblock::PageQuota::new);
+        inner.page_quota = max_pages.map(crate::fs::vfs::superblock::PageQuota::new).map(Arc::new);
         let sb = TmpSuperBlock::new(inner);
         let root = TmpDentry::new(name, parent);
         root.set_inode(TmpInode::new(Arc::downgrade(&sb), InodeMode::DIR | mode));

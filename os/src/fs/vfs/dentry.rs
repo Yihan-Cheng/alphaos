@@ -7,55 +7,128 @@ use crate::{fs::{vfs::{dentry, inode::InodeMode}, OpenFlags}, sync::mutex::SpinL
 use super::{superblock, File, Inode, SuperBlock};
 
 use alloc::{
-    boxed::Box, collections::btree_map::BTreeMap, format, string::{String, ToString}, sync::{Arc, Weak}, vec::Vec
+    boxed::Box,
+    collections::btree_map::BTreeMap, format, string::{String, ToString}, sync::{Arc, Weak}, vec::Vec
 };
 use log::{info, warn};
 use hashbrown::HashMap;
 
 
-/// Non-directories and empty directories need no hash table. The enclosing
-/// dentry lock serializes first insertion with lookups and removals.
+// Directory keys are always a single str, including borrowed lookups.
+// Encode 1..=3 bytes plus the length as one integer for the existing
+// hasher. Keep its normal byte path for longer names, and always compare
+// complete keys (including after a resize or a hash collision).
 #[derive(Default)]
-pub(super) struct Children(Option<Box<HashMap<Arc<str>, Arc<dyn Dentry>>>>);
+pub(crate) struct NameHasher(
+    <hashbrown::hash_map::DefaultHashBuilder as core::hash::BuildHasher>::Hasher,
+);
 
-impl Children {
-    pub(super) fn get(&self, name: &str) -> Option<&Arc<dyn Dentry>> {
-        self.0.as_ref()?.get(name)
-    }
-
-    pub(super) fn insert(&mut self, name: Arc<str>, child: Arc<dyn Dentry>) {
-        self.0.get_or_insert_with(Box::default).insert(name, child);
-    }
-
-    pub(super) fn remove(&mut self, name: &str) {
-        if let Some(map) = self.0.as_mut() {
-            map.remove(name);
-            if map.is_empty() && map.capacity() > 128 {
-                self.0 = None;
-            }
+impl core::hash::Hasher for NameHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        match bytes {
+            [a] => self.0.write_u32(0x01000000 | *a as u32),
+            [a, b] => self.0.write_u32(u32::from_le_bytes([*a, *b, 0, 2])),
+            [a, b, c] => self.0.write_u32(u32::from_le_bytes([*a, *b, *c, 3])),
+            _ => self.0.write(bytes),
         }
     }
+    #[inline]
+    fn write_u8(&mut self, n: u8) {
+        // str::hash ends in a fixed 0xff, and no composite keys are used.
+        if n != 0xff { self.0.write_u8(n); }
+    }
+    #[inline]
+    fn finish(&self) -> u64 { self.0.finish() }
+}
 
-    fn iter(&self) -> impl Iterator<Item = (&Arc<str>, &Arc<dyn Dentry>)> {
-        self.0.iter().flat_map(|map| map.iter())
+/// Keep short names in the same space as a shared string. The directory
+/// key and dentry each own their name even after unlink or relocation.
+#[derive(Clone, Eq, PartialEq)]
+pub struct EntryName(NameStorage);
+
+#[derive(Clone, Eq, PartialEq)]
+enum NameStorage {
+    Inline(u8, [u8; 7]),
+    Shared(Arc<str>),
+}
+
+const _: () = assert!(size_of::<EntryName>() == size_of::<Arc<str>>());
+
+impl From<&str> for EntryName {
+    #[inline]
+    fn from(name: &str) -> Self {
+        let len = name.len();
+        if len <= 7 {
+            let mut bytes = [0; 7];
+            bytes[..len].copy_from_slice(name.as_bytes());
+            Self(NameStorage::Inline(len as u8, bytes))
+        } else {
+            Self(NameStorage::Shared(Arc::from(name)))
+        }
+    }
+}
+
+impl core::ops::Deref for EntryName {
+    type Target = str;
+    #[inline]
+    fn deref(&self) -> &str {
+        match &self.0 {
+            // Only From<&str> constructs this variant. The entire input
+            // fits in bytes, so the prefix never splits a UTF-8 sequence.
+            NameStorage::Inline(len, bytes) => unsafe {
+                core::str::from_utf8_unchecked(&bytes[..*len as usize])
+            },
+            NameStorage::Shared(name) => name,
+        }
+    }
+}
+
+impl core::borrow::Borrow<str> for EntryName {
+    #[inline]
+    fn borrow(&self) -> &str { self }
+}
+
+impl AsRef<str> for EntryName {
+    #[inline]
+    fn as_ref(&self) -> &str { self }
+}
+
+impl core::hash::Hash for EntryName {
+    #[inline]
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.as_ref().hash(state);
+    }
+}
+
+type ChildMap = HashMap<EntryName, Arc<dyn Dentry>, core::hash::BuildHasherDefault<NameHasher>>;
+
+// A leaf has no children. Keep the hash table outside its allocation.
+pub struct Children(SpinLock<Option<Box<ChildMap>>>);
+
+impl Children {
+    fn new() -> Self { Self(SpinLock::new(None)) }
+
+    pub(crate) fn lock(&self) -> impl core::ops::DerefMut<Target = Option<Box<ChildMap>>> + '_ {
+        self.0.lock()
     }
 
-    fn values(&self) -> impl Iterator<Item = &Arc<dyn Dentry>> {
-        self.0.iter().flat_map(|map| map.values())
+    fn any(&self, test: impl FnMut(&Arc<dyn Dentry>) -> bool) -> bool {
+        self.lock().as_ref().is_some_and(|map| map.values().any(test))
     }
 }
 
 /// basic dentry object
 pub struct DentryInner {
     /// Name and parent change together when a tmpfs entry is renamed.
-    location: SpinLock<(Arc<str>, Option<Weak<dyn Dentry>>)>,
+    location: SpinLock<(EntryName, Option<Weak<dyn Dentry>>)>,
     /// inode it points to
     pub inode: SpinLock<Option<Arc<dyn Inode>>>,
     /// children
     /// in the case of mount a fs under another fs
     /// we cannot get the child using inode
     /// thats why we need children field
-    pub(super) children: SpinLock<Children>,
+    pub children: Children,
     /// state (0 = USED, 1 = UNUSED, 2 = NEGATIVE)
     pub state: AtomicU8,
     /// Fast atomic flag indicating whether `mounted` is `Some`
@@ -74,9 +147,9 @@ impl DentryInner {
     ) -> Self {
         let inode = SpinLock::new(None);
         Self {
-            location: SpinLock::new((Arc::from(name), parent.map(|p| Arc::downgrade(&p)))),
+            location: SpinLock::new((EntryName::from(name), parent.map(|p| Arc::downgrade(&p)))),
             inode,
-            children: SpinLock::new(Children::default()),
+            children: Children::new(),
             state: AtomicU8::new(DentryState::UNUSED as u8),
             has_mount: AtomicBool::new(false),
             is_mount_root_flag: AtomicBool::new(false),
@@ -84,7 +157,23 @@ impl DentryInner {
         }
     }
 
+    /// Build a positive entry privately. The directory lock publishes
+    /// name, parent, state and inode together with the hash table insertion.
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn positive(name: EntryName, parent: &Arc<dyn Dentry>, inode: Arc<dyn Inode>) -> Self {
+        Self {
+            location: SpinLock::new((name, Some(Arc::downgrade(parent)))),
+            inode: SpinLock::new(Some(inode)),
+            children: Children::new(),
+            state: AtomicU8::new(DentryState::USED as u8),
+            has_mount: AtomicBool::new(false),
+            is_mount_root_flag: AtomicBool::new(false),
+            mounted: SpinLock::new(None),
+        }
+    }
+
     pub fn set_mounted(&self, sb: Option<Arc<dyn SuperBlock>>) {
+        invalidate_parent();
         let is_some = sb.is_some();
         if let Some(ref new_sb) = sb {
             new_sb.root().dentry_inner().is_mount_root_flag.store(true, Ordering::Release);
@@ -153,45 +242,59 @@ pub trait Dentry: Send + Sync {
     fn children(&self) -> BTreeMap<String, Arc<dyn Dentry>> {
         // Keep directory enumeration deterministic, without tree walks on
         // every path lookup, insertion and removal.
-        self.dentry_inner().children.lock().iter()
+        self.dentry_inner().children.lock().iter().flat_map(|map| map.iter())
             .map(|(name, entry)| (name.to_string(), entry.clone())).collect()
     }
     /// get a child
     fn get_child(&self, name: &str) -> Option<Arc<dyn Dentry>> {
-        self.dentry_inner().children.lock().get(name).cloned()
+        self.dentry_inner().children.lock().as_ref()?.get(name).cloned()
+    }
+    /// Reserve before publishing a new tmpfs inode. Do not allow table
+    /// growth to turn a recoverable allocation failure into a kernel panic.
+    fn reserve_child(&self) -> Result<(), SysError> {
+        let mut slot = self.dentry_inner().children.lock();
+        if slot.is_none() {
+            *slot = Some(Box::try_new(ChildMap::default()).map_err(|_| SysError::ENOMEM)?);
+        }
+        slot.as_mut().unwrap().try_reserve(1).map_err(|_| SysError::ENOMEM)
     }
     /// add a child
     fn add_child(&self, child: Arc<dyn Dentry>) {
-        self.add_child_named(child.shared_name(), child);
+        let name = child.name_key();
+        if self.dentry_inner().children.lock().get_or_insert_with(Default::default).insert(name, child).is_some() {
+            invalidate_parent();
+        }
     }
-    /// The map key and child share one immutable allocation. Rename
-    /// replaces the Arc, so an old key cannot change inside a hash table.
-    fn add_child_named(&self, name: Arc<str>, child: Arc<dyn Dentry>) {
-        self.dentry_inner().children.lock().insert(name, child);
-    }
-    /// remove a child
+    /// Remove the published name from this directory.
     fn remove_child(&self, name: &str) {
-        self.dentry_inner().children.lock().remove(name);
+        let mut slot = self.dentry_inner().children.lock();
+        let Some(children) = slot.as_mut() else { return };
+        children.remove(name);
+        if children.is_empty() && children.capacity() > 128 {
+            *slot = None;
+        }
     }
-    /// tider way to get name
-    fn name(&self) -> String {
-        self.dentry_inner().location.lock().0.to_string()
-    }
-    fn shared_name(&self) -> Arc<str> {
+    fn name_key(&self) -> EntryName {
         self.dentry_inner().location.lock().0.clone()
     }
-    /// Resolve the parent and compare the basename under one location lock.
-    fn unlink_location(&self, basename: &str) -> (Option<String>, Option<Arc<dyn Dentry>>) {
+    fn name(&self) -> String {
+        self.name_key().to_string()
+    }
+    /// compare name without cloning a heap String
+    fn name_eq(&self, expected: &str) -> bool {
+        self.dentry_inner().location.lock().0.as_ref() == expected
+    }
+    fn location_key(&self) -> (EntryName, Option<Arc<dyn Dentry>>) {
         let location = self.dentry_inner().location.lock();
-        let alias = (basename.is_empty() || location.0.as_ref() != basename).then(|| location.0.to_string());
-        (alias, location.1.as_ref().and_then(Weak::upgrade))
+        (location.0.clone(), location.1.as_ref().and_then(Weak::upgrade))
     }
     fn location(&self) -> (String, Option<Arc<dyn Dentry>>) {
         let location = self.dentry_inner().location.lock();
         (location.0.to_string(), location.1.as_ref().and_then(Weak::upgrade))
     }
     fn relocate(&self, parent: &Arc<dyn Dentry>, name: String) {
-        *self.dentry_inner().location.lock() = (Arc::from(name), Some(Arc::downgrade(parent)));
+        invalidate_parent();
+        *self.dentry_inner().location.lock() = (EntryName::from(name.as_str()), Some(Arc::downgrade(parent)));
     }
     /// get the state
     #[inline]
@@ -234,6 +337,8 @@ pub trait Dentry: Send + Sync {
 
     /// A complete in-memory directory needs no second search after a miss.
     fn children_resident(&self) -> bool { false }
+    // Only directories with persistent child identities can form a prefix.
+    fn stable_children(&self) -> bool { false }
 
     /// Resolve a name missing from the child map. Backends with a direct
     /// lookup can avoid building a directory listing just to test one name.
@@ -274,6 +379,9 @@ impl dyn Dentry {
     }
 
     pub fn has_active_children(&self) -> bool {
+        if self.bind_backing().is_none() {
+            return self.dentry_inner().children.any(|child| !child.is_negative());
+        }
         self.children().values().any(|child| !child.is_negative())
     }
 
@@ -282,14 +390,14 @@ impl dyn Dentry {
     }
 
     fn children_contain_mount(&self) -> bool {
-        self.dentry_inner().children.lock().values().any(|child| {
+        self.dentry_inner().children.any(|child| {
             child.dentry_inner().mounted.lock().is_some()
                 || super::bind::mounted_at(child.as_ref()).is_some() || child.children_contain_mount()
         })
     }
 
     pub fn mount_tree_busy(&self) -> bool {
-        self.dentry_inner().children.lock().values().any(|child| {
+        self.dentry_inner().children.any(|child| {
             Arc::strong_count(child) > 1
                 || child.dentry_inner().mounted.lock().is_some()
                 || super::bind::mounted_at(child.as_ref()).is_some()
@@ -309,12 +417,17 @@ impl dyn Dentry {
         if path.is_empty() {
             return Ok(Some(current))
         }
-        let dentry = current.walk(path)?;
+        // A missing parent and a missing final component are both a
+        // negative lookup for callers probing optional files (e.g. init).
+        let dentry = match current.walk(path) {
+            Err(SysError::ENOENT) => return Ok(None),
+            result => result?,
+        };
         if dentry.state() == DentryState::NEGATIVE {
             info!("[DENTRY] invalid path! {}", dentry.path());
             Ok(None)
         } else {
-            Ok(Some(dentry.clone()))
+            Ok(Some(dentry))
         }
     }
 
@@ -326,13 +439,16 @@ impl dyn Dentry {
     /// if not find, should return a NEGATIVE dentry
     pub fn walk(self: Arc<Self>, path: &str) -> Result<Arc<dyn Dentry>, SysError> {
         let mut current = self;
-        for name in path.split('/').filter(|s| !s.is_empty() && *s != ".") {
+        let mut parts = path.split('/').filter(|s| !s.is_empty() && *s != ".").peekable();
+        while let Some(name) = parts.next() {
             if let Some(child) = current.get_child(name) {
                 current = child.mounted_view();
                 continue;
             }
             #[cfg(not(feature = "smp"))]
             if current.children_resident() {
+                // Creation may materialize only the final component.
+                if parts.peek().is_some() { return Err(SysError::ENOENT); }
                 return current.new_neg_dentry(name);
             }
             if let Some(child) = current.clone().lookup_uncached_child(name) {
@@ -343,8 +459,8 @@ impl dyn Dentry {
             if let Some(child) = current.get_child(name) {
                 current = child.mounted_view();
             } else {
-                let negative = current.new_neg_dentry(name)?;
-                return Ok(negative);
+                if parts.peek().is_some() { return Err(SysError::ENOENT); }
+                return current.new_neg_dentry(name);
             }
         }
         Ok(current)
@@ -415,18 +531,148 @@ pub static DCACHE: SpinLock<BTreeMap<String, Arc<dyn Dentry>>> =
     SpinLock::new(BTreeMap::new());
 
 
+// One weak hint for consecutive absolute lookups in the same directory.
+// Never hold a mount busy. Single-core directory walks do not suspend.
+#[cfg(not(feature = "smp"))]
+static LAST_PARENT: SpinLock<Option<(String, Weak<dyn Dentry>)>> = SpinLock::new(None);
+
+pub(crate) fn invalidate_parent() {
+    #[cfg(not(feature = "smp"))]
+    { *LAST_PARENT.lock() = None; }
+}
+
+// On these targets generic memcmp may visit one byte at a time. Compare
+// aligned prefixes in machine words, preserving exact equality for all tails.
+#[cfg(not(feature = "smp"))]
+#[inline]
+fn same_parent(a: &str, b: &str) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut n = 0;
+    if (a.as_ptr() as usize | b.as_ptr() as usize) & 7 == 0 {
+        while n + 8 <= a.len() {
+            unsafe {
+                if a.as_ptr().add(n).cast::<u64>().read() != b.as_ptr().add(n).cast::<u64>().read() {
+                    return false;
+                }
+            }
+            n += 8;
+        }
+        // Both addresses remain naturally aligned at each step. Never
+        // read past the prefix, even at a page boundary.
+        unsafe {
+            if n + 4 <= a.len() {
+                if a.as_ptr().add(n).cast::<u32>().read() != b.as_ptr().add(n).cast::<u32>().read() {
+                    return false;
+                }
+                n += 4;
+            }
+            if n + 2 <= a.len() {
+                if a.as_ptr().add(n).cast::<u16>().read() != b.as_ptr().add(n).cast::<u16>().read() {
+                    return false;
+                }
+                n += 2;
+            }
+        }
+        return n == a.len() || a.as_bytes()[n] == b.as_bytes()[n];
+    }
+    a == b
+}
+
+#[cfg(not(feature = "smp"))]
+pub(crate) fn resident_parent(prefix: &str) -> Option<Arc<dyn Dentry>> {
+    if let Some((key, weak)) = LAST_PARENT.lock().as_ref() {
+        if same_parent(key, prefix) {
+            if let Some(parent) = weak.upgrade().filter(|p| !p.is_negative()) {
+                return Some(parent);
+            }
+        }
+    }
+    let mut dir = DCACHE.lock().get("/")?.clone();
+    for part in prefix.split('/').filter(|part| !part.is_empty()) {
+        if part == "." || part == ".." || !dir.stable_children() {
+            return None;
+        }
+        let next = dir.get_child(part)?;
+        if next.is_negative() || next.dentry_inner().has_mount.load(Ordering::Acquire)
+            || super::bind::mounted_at(next.as_ref()).is_some() {
+            return None;
+        }
+        dir = next;
+    }
+    if !dir.children_resident() || !dir.inode()?.inode_type().is_dir() {
+        return None;
+    }
+    *LAST_PARENT.lock() = Some((prefix.to_string(), Arc::downgrade(&dir)));
+    Some(dir)
+}
+
+/// Remove a resident regular tmpfs file with a single directory hash lookup.
+/// Caller holds MOUNT_TOPOLOGY. No sleeping operations, bind traversal or
+/// notifications here. Keep the inode attached for surviving open handles.
+#[cfg(not(feature = "smp"))]
+pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
+    use crate::fs::tmpfs::inode::TmpInode;
+    use hashbrown::hash_map::RawEntryMut;
+
+    let (prefix, name) = crate::utils::split_parent(path)?;
+    if !prefix.starts_with('/') || prefix.len() > 128 || name.is_empty()
+        || name == "." || name == ".." {
+        return None;
+    }
+    // resident_parent only caches fully resolved, dot-free directory walks.
+    let parent = resident_parent(prefix)?;
+    let mut slot = parent.dentry_inner().children.lock();
+    let children = slot.as_mut()?;
+    let RawEntryMut::Occupied(entry) = children.raw_entry_mut().from_key(name) else { return None; };
+    let child = entry.get();
+    let child_inner = child.dentry_inner();
+    if child_inner.state.load(Ordering::Acquire) == DentryState::NEGATIVE as u8
+        || child_inner.has_mount.load(Ordering::Acquire)
+        || child_inner.is_mount_root_flag.load(Ordering::Acquire)
+        || super::bind::has_bindings() {
+        return None;
+    }
+    let detached = {
+        let mut inode = child_inner.inode.lock();
+        let tmp = inode.as_ref()?.downcast_ref::<TmpInode>()?;
+        if tmp.inode_type() != InodeMode::FILE { return None; }
+        if let Err(err) = tmp.check_write_mount().and_then(|()| tmp.is_unlinkable()) {
+            return Some(Err(err));
+        }
+        let inner = tmp.inode_inner();
+        inner.set_nlink(inner.nlink().saturating_sub(1));
+        // Detach under the same lock. Existing open files keep their own
+        // reference. Defer the last drop until after unlocking the map.
+        let detached = inode.take();
+        child_inner.state.store(DentryState::NEGATIVE as u8, Ordering::Release);
+        detached
+    };
+    let removed = entry.remove_entry();
+    if children.is_empty() && children.capacity() > 128 { *slot = None; }
+    drop(slot);
+    drop(detached);
+    drop(removed);
+    Some(Ok(0))
+}
+
 /// helper function: Search from root using absolute path,
 /// return the target dentry: maybe negative
 /// first lookup in the dcache
 /// if not found, search from root
 pub fn global_find_dentry(path: &str) -> Result<Arc<dyn Dentry>, SysError> {
     log::debug!("global find dentry: {}", path);
-    // {
-    //     let cache = DCACHE.lock();
-    //     if let Some(dentry) = cache.get(path) {
-    //         return Ok(dentry.clone());
-    //     }
-    // }
+    #[cfg(not(feature = "smp"))]
+    if let Some((prefix, name)) = crate::utils::split_parent(path) {
+        if prefix.starts_with('/') && prefix.len() <= 128 && !name.is_empty()
+            && name != "." && name != ".." {
+            if let Some(dir) = resident_parent(prefix) {
+                return match dir.get_child(name) {
+                    Some(child) => Ok(child.mounted_view()),
+                    None => dir.new_neg_dentry(name),
+                };
+            }
+        }
+    }
     // get the root dentry
     let root_dentry = {
         let dcache = DCACHE.lock();

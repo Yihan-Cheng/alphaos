@@ -20,6 +20,19 @@ const fn class_cap(class: usize) -> usize {
     }
 }
 
+// Index by the number of 8-byte units minus one. For larger blocks
+// reuse the same table with 256-byte units, shifting by five classes.
+// This avoids synthesizing clz/ctz on RV64 without the Zbb extension.
+const ORDER: [u8; 256] = {
+    let mut entries = [0; 256];
+    let mut i = 1usize;
+    while i < entries.len() {
+        entries[i] = (usize::BITS - i.leading_zeros()) as u8;
+        i += 1;
+    }
+    entries
+};
+
 pub(super) struct CachedHeap {
     buddy: Heap,
     /// Intrusive singly-linked free list heads per power-of-two size class.
@@ -46,11 +59,16 @@ impl CachedHeap {
     // Otherwise two users of one size class can unbalance its statistics.
     #[inline(always)]
     fn class(layout: Layout) -> Option<usize> {
-        let size = layout.size().max(layout.align()).max(1 << MIN_ORDER);
-        if size > 1 << 14 {
-            return None;
+        // Alignment is nonzero, and the first bucket already rounds up
+        // to a machine word. Resolve small objects with a single lookup.
+        let last = layout.size().max(layout.align()) - 1;
+        if last < 256 << MIN_ORDER {
+            return Some(ORDER[last >> MIN_ORDER] as usize);
         }
-        Some(size.next_power_of_two().trailing_zeros() as usize - MIN_ORDER)
+        if last < 1 << 14 {
+            return Some(5 + ORDER[last >> (MIN_ORDER + 5)] as usize);
+        }
+        None
     }
 
     #[inline(always)]
@@ -71,107 +89,13 @@ impl CachedHeap {
         NonNull::new(head as *mut u8)
     }
 
-    // Partition by the high address bits until each group spans at most
-    // 4096 block indices. 64 buckets per level, at most nine levels on
-    // 64-bit machines. No heap allocation while holding the allocator lock.
-    #[inline(never)]
-    fn group_free(&mut self, class: usize, head: usize, bits: usize) {
-        let order = class + MIN_ORDER;
-        if bits <= order + 12 {
-            self.merge_group(class, head);
-            return;
-        }
-        let shift = bits - 6;
-        let mut groups = [0usize; 64];
-        let mut node = head;
-        while node != 0 {
-            let bucket = (node >> shift) & 63;
-            // SAFETY: this detached list consists of free, word-aligned blocks.
-            let link = unsafe { &mut *(node as *mut usize) };
-            let next = *link;
-            *link = groups[bucket];
-            groups[bucket] = node;
-            node = next;
-        }
-        for &head in &groups {
-            if head != 0 {
-                self.group_free(class, head, shift);
-            }
-        }
-    }
-
-    #[inline(never)]
-    fn merge_group(&mut self, class: usize, mut node: usize) {
-        // All addresses share the bits above this 4096-block region.
-        // Each aligned buddy pair lies within one 64-bit word.
-        let order = class + MIN_ORDER;
-        let base = (node >> order) & !4095;
-        let mut map = [0u64; 64];
-        while node != 0 {
-            let index = (node >> order) - base;
-            map[index / 64] |= 1 << (index % 64);
-            node = unsafe { *(node as *const usize) };
-        }
-        for (i, &bits) in map.iter().enumerate() {
-            // Even positions whose next bit is set are aligned buddy pairs.
-            let pairs = bits & (bits >> 1) & 0x5555_5555_5555_5555;
-            let singles = bits & !(pairs | (pairs << 1));
-            let promoted = pairs.count_ones() as usize;
-            self.counts[class] -= promoted * 2;
-            self.counts[class + 1] += promoted;
-            for (dst, mut mask) in [(class, singles), (class + 1, pairs)] {
-                while mask != 0 {
-                    let node = (base + i * 64 + mask.trailing_zeros() as usize) << order;
-                    // SAFETY: every bit originates from a free block. A pair
-                    // reuses only the lower, doubly aligned block's link.
-                    unsafe { *(node as *mut usize) = self.heads[dst]; }
-                    self.heads[dst] = node;
-                    mask &= mask - 1;
-                }
-            }
-        }
-    }
-
-    #[cold]
-    fn merge_cached(&mut self) {
-        // Combining two normalized layouts preserves the sum of user and
-        // actual sizes charged by buddy_system_allocator 0.6.0.
-        for class in 0..CLASSES - 1 {
-            if self.counts[class] < 2 {
-                continue;
-            }
-            let head = core::mem::take(&mut self.heads[class]);
-            let mut varying = 0;
-            let mut node = head;
-            // Scan only the address bits that vary within this class.
-            while node != 0 {
-                varying |= head ^ node;
-                node = unsafe { *(node as *const usize) };
-            }
-            self.group_free(class, head, (usize::BITS - varying.leading_zeros()) as usize);
-        }
-    }
-
-    // Try existing large blocks first. A buddy lookup can walk the entire
-    // free list. Once a smaller class has 1024 blocks (32 retry batches),
-    // combine cached buddies before doing more individual lookups.
+    /// Incrementally return cached blocks to the buddy allocator, largest classes
+    /// first, retrying `needed` every 32 blocks so large allocations (e.g. hackbench
+    /// RingBuffers) succeed in microseconds without dumping 80k small blocks.
     #[cold]
     fn drain_for(&mut self, needed: Layout) -> Result<NonNull<u8>, ()> {
-        let mut merged = false;
-        let mut class = CLASSES;
-        while class != 0 {
-            class -= 1;
+        for class in (0..CLASSES).rev() {
             let layout = Self::layout(class);
-            if !merged
-                && class + 1 < CLASSES
-                && self.counts[class] >= 1024
-                && layout.size() < needed.size().max(needed.align())
-            {
-                self.merge_cached();
-                merged = true;
-                class = CLASSES;
-                continue;
-            }
             let mut returned = 0usize;
             while let Some(ptr) = self.pop(class) {
                 self.buddy.dealloc(ptr, layout);
@@ -191,30 +115,89 @@ impl CachedHeap {
         self.buddy.alloc(needed)
     }
 
-    pub(super) fn alloc(&mut self, mut layout: Layout) -> Result<NonNull<u8>, ()> {
+    pub(super) fn live_bytes(&self) -> usize {
+        let allocated = self.buddy.stats_alloc_actual();
+        if allocated < 128 * 1024 * 1024 { return allocated; }
+        let cached: usize = self.counts.iter().enumerate()
+            .map(|(i, n)| n << (i + MIN_ORDER)).sum();
+        allocated.saturating_sub(cached)
+    }
+
+    #[inline(always)]
+    pub(super) fn alloc(&mut self, layout: Layout) -> Result<NonNull<u8>, ()> {
         if let Some(class) = Self::class(layout) {
             if let Some(ptr) = self.pop(class) {
                 return Ok(ptr);
             }
-            layout = Self::layout(class);
+            return self.refill(class);
         }
+        self.alloc_buddy(layout)
+    }
+
+    #[inline(never)]
+    fn refill(&mut self, class: usize) -> Result<NonNull<u8>, ()> {
+        let layout = Self::layout(class);
+        // Refill a hot small class from one aligned buddy block. Each
+        // piece is itself a normalized buddy block. drain_for returns
+        // them individually, with the same total actual and user bytes.
+        if layout.size() <= 512 {
+            let batch = Layout::from_size_align(4096, 4096).unwrap();
+            if let Ok(block) = self.buddy.alloc(batch) {
+                let base = block.as_ptr() as usize;
+                let size = layout.size();
+                let mut head = 0usize;
+                for offset in (size..batch.size()).step_by(size).rev() {
+                    unsafe { *((base + offset) as *mut usize) = head; }
+                    head = base + offset;
+                }
+                self.heads[class] = head;
+                self.counts[class] = batch.size() / size - 1;
+                return Ok(block);
+            }
+        }
+        self.alloc_buddy(layout)
+    }
+
+    #[inline(never)]
+    fn alloc_buddy(&mut self, layout: Layout) -> Result<NonNull<u8>, ()> {
         self.buddy.alloc(layout).or_else(|_| {
             // Let the buddy coalesce cached neighbors before reporting OOM.
             self.drain_for(layout)
         })
     }
 
-    pub(super) unsafe fn dealloc(&mut self, ptr: NonNull<u8>, mut layout: Layout) {
+    #[inline(always)]
+    unsafe fn push(&mut self, ptr: NonNull<u8>, class: usize) {
+        *ptr.as_ptr().cast::<usize>() = self.heads[class];
+        self.heads[class] = ptr.as_ptr() as usize;
+        self.counts[class] += 1;
+    }
+
+    #[inline(always)]
+    pub(super) unsafe fn dealloc(&mut self, ptr: NonNull<u8>, layout: Layout) {
+        // Tiny objects have no spill threshold. Move the larger-layout
+        // checks and buddy calls outside the IRQ-masked fast path's body.
+        let last = layout.size().max(layout.align()) - 1;
+        if last < 512 {
+            self.push(ptr, ORDER[last >> MIN_ORDER] as usize);
+        } else {
+            self.dealloc_large(ptr, layout);
+        }
+    }
+
+    #[inline(never)]
+    unsafe fn dealloc_large(&mut self, ptr: NonNull<u8>, mut layout: Layout) {
         if let Some(class) = Self::class(layout) {
             if self.counts[class] < class_cap(class) {
-                let addr = ptr.as_ptr() as usize;
-                *(addr as *mut usize) = self.heads[class];
-                self.heads[class] = addr;
-                self.counts[class] += 1;
-                return;
+                return self.push(ptr, class);
             }
             layout = Self::layout(class);
         }
+        self.free_buddy(ptr, layout);
+    }
+
+    #[inline(never)]
+    unsafe fn free_buddy(&mut self, ptr: NonNull<u8>, layout: Layout) {
         self.buddy.dealloc(ptr, layout);
     }
 }
@@ -222,6 +205,19 @@ impl CachedHeap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn class_matches_buddy_for_all_cached_sizes() {
+        for order in 0..=15 {
+            let align = 1usize << order;
+            for size in 0..=16385 {
+                let layout = Layout::from_size_align(size, align).unwrap();
+                let padded = size.max(align).max(1 << MIN_ORDER).next_power_of_two();
+                let expected = (padded <= 16384).then_some(padded.trailing_zeros() as usize - MIN_ORDER);
+                assert_eq!(CachedHeap::class(layout), expected);
+            }
+        }
+    }
 
     #[test]
     fn reuse_alignment_and_pressure() {
@@ -253,53 +249,6 @@ mod tests {
         let ptr = heap.alloc(all).unwrap();
         assert!(heap.alloc(a).is_err());
         unsafe { heap.dealloc(ptr, all); }
-        assert_eq!(heap.buddy.stats_alloc_user(), 0);
-    }
-
-    #[test]
-    fn pressure_merges_only_free_buddies() {
-        const BYTES: usize = 128 * 1024;
-        #[repr(align(131072))]
-        struct Pool([u8; BYTES]);
-        let mut pool = Pool([0; BYTES]);
-        let mut heap = CachedHeap::empty();
-        let base = pool.0.as_mut_ptr() as usize;
-        unsafe { heap.init(base, BYTES); }
-        let small = Layout::from_size_align(11, 16).unwrap();
-        let mut blocks = Vec::new();
-        for _ in 0..BYTES / 16 {
-            let p = heap.alloc(small).unwrap();
-            unsafe { p.as_ptr().write_bytes(0x5a, small.size()); }
-            blocks.push(p);
-        }
-
-        // An odd stride permutes this power-of-two set. Leave alternating
-        // live blocks in the low half. Only the high half can be coalesced.
-        let mut live = Vec::new();
-        for i in 0..blocks.len() {
-            let p = blocks[i * 73 % blocks.len()];
-            let offset = p.as_ptr() as usize - base;
-            if offset < BYTES / 2 && offset & 16 != 0 {
-                live.push(p);
-            } else {
-                unsafe { heap.dealloc(p, small); }
-            }
-        }
-        let large = Layout::from_size_align(49153, BYTES / 2).unwrap();
-        let p = heap.alloc(large).unwrap();
-        assert_eq!(p.as_ptr() as usize, base + BYTES / 2);
-        assert!(heap.alloc(large).is_err());
-        unsafe { heap.dealloc(p, large); }
-        for p in live {
-            let bytes = unsafe { core::slice::from_raw_parts(p.as_ptr(), small.size()) };
-            assert!(bytes.iter().all(|&byte| byte == 0x5a));
-            unsafe { heap.dealloc(p, small); }
-        }
-        let whole = Layout::from_size_align(BYTES, BYTES).unwrap();
-        let p = heap.alloc(whole).unwrap();
-        assert_eq!(p.as_ptr() as usize, base);
-        unsafe { heap.dealloc(p, whole); }
-        assert_eq!(heap.buddy.stats_alloc_actual(), 0);
         assert_eq!(heap.buddy.stats_alloc_user(), 0);
     }
 }

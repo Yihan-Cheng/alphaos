@@ -21,7 +21,7 @@ pub struct SuperBlockInner {
     pub root: Once<Arc<dyn Dentry>>,
     mount_flags: AtomicU32,
     id: u32,
-    pub page_quota: Option<PageQuota>,
+    pub page_quota: Option<Arc<PageQuota>>,
 }
 
 impl SuperBlockInner {

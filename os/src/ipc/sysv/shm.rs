@@ -1,7 +1,7 @@
 use alloc::{collections::BTreeMap, sync::Arc};
 use hal::{addr::RangePPNHal, constant::{Constant, ConstantsHal}};
 use crate::{fs::page::{cache::PageCache, page::Page}, sync::mutex::SpinNoIrqLock,
-    syscall::SysError, timer::realtime_now};
+    syscall::SysError, timer::get_current_time_sec};
 
 use super::IpcPerm;
 
@@ -68,7 +68,7 @@ impl ShmIdDs {
             segsz: sz,
             atime: 0,
             dtime: 0,
-            ctime: realtime_now().as_secs() as usize,
+            ctime: get_current_time_sec(),
             cpid: cpid,
             lpid: 0,
             nattch: 0,
@@ -94,12 +94,12 @@ impl ShmIdDs {
         self.perm.uid = stat.perm.uid;
         self.perm.gid = stat.perm.gid;
         self.perm.mode = (self.perm.mode & !0o777) | (stat.perm.mode & 0o777);
-        self.ctime = realtime_now().as_secs() as usize;
+        self.ctime = get_current_time_sec();
     }
 
     pub fn attach(&mut self, lpid: usize) {
         // shm_atime is set to the current time.
-        self.atime = realtime_now().as_secs() as usize;
+        self.atime = get_current_time_sec();
         // shm_lpid is set to the process-ID of the calling process.
         self.lpid = lpid;
         // shm_nattch is incremented by one.
@@ -110,7 +110,7 @@ impl ShmIdDs {
     /// which self ShmIdDs belongs to;
     pub fn detach(&mut self, lpid: usize) -> bool {
         // shm_dtime is set to the current time.
-        self.dtime = realtime_now().as_secs() as usize;
+        self.dtime = get_current_time_sec();
         // shm_lpid is set to the process-ID of the calling process.
         self.lpid = lpid;
         // shm_nattch is decremented by one.
@@ -164,7 +164,7 @@ impl ShmObj {
             return Some(page);
         }
         let mut pages = self.cache.get_pages().wlock();
-        let page = pages.get_or_insert(offset, || {
+        let page = pages.entry(offset).or_insert_with(|| {
             let page = Page::new(offset);
             page.frame().range_ppn.get_slice_mut::<usize>().fill(0);
             page

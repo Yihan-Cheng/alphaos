@@ -34,13 +34,13 @@ pub fn sys_kill(pid: isize, signo: i32) -> SysResult {
     if signo < 0 || signo as usize > SIGRTMAX {
         return Err(SysError::EINVAL);
     }
-    let cur_task = current_task().unwrap().clone();
+    let cur_task = current_task().unwrap();
     log::debug!("[sys_kill]: task {} sending signo: {} to pid: {}", cur_task.tid(), signo, pid);
-    let pgid = cur_task.pgid();
+
     match pid {
         0 => {
             let group = PROCESS_GROUP_MANAGER
-                .get_group(pgid)
+                .get_group(cur_task.pgid())
                 .ok_or(SysError::ESRCH)?;
             if signo != 0 {
                 for process in group
@@ -59,7 +59,7 @@ pub fn sys_kill(pid: isize, signo: i32) -> SysResult {
         -1 => {
             if signo != 0 {
                 TASK_MANAGER.for_each_task(|task| {
-                    if task.tid() == INITPROC_PID {
+                    if task.tid() == INITPROC_PID || task.pid() == cur_task.pid() {
                         return;
                     }
                     if task.is_leader() {
@@ -97,7 +97,20 @@ pub fn sys_kill(pid: isize, signo: i32) -> SysResult {
             }
         }
         _ if pid > 0 => {
-            if let Some(task) = TASK_MANAGER.get_task(pid as usize) {
+            if pid as usize == cur_task.pid() {
+                if signo != 0 {
+                    let info = SigInfo {
+                        si_signo: signo as usize,
+                        si_code: SigInfo::USER,
+                        si_pid: Some(pid as usize),
+                    };
+                    if cur_task.is_leader() {
+                        cur_task.recv_sigs_process_level(info);
+                    } else {
+                        cur_task.get_leader().recv_sigs_process_level(info);
+                    }
+                }
+            } else if let Some(task) = TASK_MANAGER.get_task(pid as usize) {
                 let target = if task.is_leader() {
                     task
                 } else {
@@ -267,24 +280,28 @@ pub fn sys_rt_sigprocmask(
     if sigsetsize != core::mem::size_of::<SigSet>() {
         return Err(SysError::EINVAL);
     }
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
+    // set and old_set may be the same user address. Copy the input
+    // before writing the previous mask, and lock this VM just once.
     let mut sig_manager = task.sig_manager.lock();
+    let mut vm = task.get_vm_space().lock();
+    let mask = if set.is_null() {
+        None
+    } else {
+        if !matches!(how, SIGBLOCK | SIGUNBLOCK | SIGSETMASK) {
+            return Err(SysError::EINVAL);
+        }
+        let bits = *UserPtrRaw::new(set as *const usize)
+            .ensure_read(&mut vm).ok_or(SysError::EFAULT)?.to_ref();
+        Some(SigSet::from_bits_truncate(bits))
+    };
     if !old_set.is_null() {
         UserPtrRaw::new(old_set)
-            .ensure_write(&mut task.get_vm_space().lock())
+            .ensure_write(&mut vm)
             .ok_or(SysError::EFAULT)?
             .write(sig_manager.blocked_sigs);
     }
-    if set.is_null() {
-        return Ok(0);
-    }
-
-    let raw_mask = *UserPtrRaw::new(set as *const usize)
-        .ensure_read(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?
-        .to_ref();
-    let mut new_sig_mask = SigSet::from_bits_truncate(raw_mask);
-    new_sig_mask.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
+    let Some(new_sig_mask) = mask else { return Ok(0); };
 
     match how {
         SIGBLOCK => {
@@ -301,13 +318,14 @@ pub fn sys_rt_sigprocmask(
         }
     }
     sig_manager.blocked_sigs.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
+    sig_manager.wake_sigs = !sig_manager.blocked_sigs;
     Ok(0)
 }
 
 /// syscall: rt_sigreturn
 pub fn sys_rt_sigreturn() -> SysResult {
     let _sum_guard = SumGuard::new();
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     let mut sig_manager = task.sig_manager.lock();
     let ucontext_ptr = sig_manager
         .pop_ucontext()
@@ -316,14 +334,16 @@ pub fn sys_rt_sigreturn() -> SysResult {
     if ucontext_ptr == 0 {
         return Err(SysError::EINVAL);
     }
-    let ucontext = *UserPtrRaw::new(ucontext_ptr as *const UContext)
+    let frame = UserPtrRaw::new(ucontext_ptr as *const UContext)
         .ensure_read(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?
-        .to_ref();
+        .ok_or(SysError::EFAULT)?;
+    // Read the saved mask, PC, integer and floating-point registers in place.
+    let ucontext = frame.to_ref();
     // restore the old sig mask (never block SIGKILL or SIGSTOP)
     let mut restored_mask = SigSet::from_bits_truncate(ucontext.uc_sigmask);
     restored_mask.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
     sig_manager.blocked_sigs = restored_mask;
+    sig_manager.wake_sigs = !restored_mask;
     drop(sig_manager);
 
     let cx = current_trap_cx(current_processor());

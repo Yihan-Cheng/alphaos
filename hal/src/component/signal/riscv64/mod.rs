@@ -81,23 +81,29 @@ impl SigStack {
 }
 
 impl UContextHal for UContext {
-    fn save_current_context(old_blocked_sigs: usize, cx: &TrapContext) -> Self {
-        let uc_stack = SigStack::new();
-        let mut ucx = Self {
-            uc_flags: 0,
-            uc_link: 0,
-            uc_stack: uc_stack,
-            uc_sigmask: old_blocked_sigs,
-            uc_sig: [0; 15],
-            __uc_pad: 0,
-            uc_mcontext: MContext { user_x: cx.x, fpstate: [0; 66]},
-        };
-        ucx.uc_mcontext.user_x[0] = cx.sepc;
-        ucx
+    #[inline]
+    fn save_current_context(&mut self, old_blocked_sigs: usize, cx: &TrapContext) {
+        // The caller clears the complete user frame, including ABI padding.
+        self.uc_sigmask = old_blocked_sigs;
+        self.uc_mcontext.user_x = cx.x;
+        self.uc_mcontext.user_x[0] = cx.sepc;
+        let fx = &cx.user_fx;
+        if fx.signal_dirty != 0 {
+            let state = &mut self.uc_mcontext.fpstate;
+            state[..32].copy_from_slice(&fx.fx.map(|f| f.to_bits() as usize));
+            state[32] = fx.fcsr as usize;
+        }
     }
     fn restore_old_context(&self, cx: &mut TrapContext) {
         cx.sepc = self.uc_mcontext.user_x[0];
         cx.x = self.uc_mcontext.user_x;
+        let state = &self.uc_mcontext.fpstate;
+        let fx = &mut cx.user_fx;
+        fx.fx = core::array::from_fn(|i| f64::from_bits(state[i] as u64));
+        fx.fcsr = state[32] as u32;
+        fx.need_save = 0;
+        fx.need_restore = 1;
+        fx.signal_dirty = 1;
     }
 }
  

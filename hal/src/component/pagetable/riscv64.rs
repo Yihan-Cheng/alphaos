@@ -311,26 +311,25 @@ pub struct PageTable<A: FrameAllocatorHal + Clone = DynamicFrameAllocator> {
 
 impl<A: FrameAllocatorHal + Clone> PageTable<A> {
 
-    fn find_pte_create(&mut self, vpn: VirtPageNum, level: PageLevel) -> Option<&mut PageTableEntry> {
+    pub(super) fn table_create(&mut self, vpn: VirtPageNum, level: PageLevel) -> &mut [PageTableEntry; 512] {
         let idxs = vpn.indexes();
         let mut ppn = self.root_ppn;
-        let mut result: Option<&mut PageTableEntry> = None;
         for (i, &idx) in idxs.iter().enumerate() {
-            let pte = &mut ppn.start_addr().get_mut::<[PageTableEntry; 512]>()[idx];
+            let table = ppn.start_addr().get_mut::<[PageTableEntry; 512]>();
             if PageLevel::from(i) == level {
-                result = Some(pte);
-                break;
+                return table;
             }
+            let pte = &mut table[idx];
             if !pte.is_valid() {
                 let frame = self.alloc.alloc(1).unwrap();
-                frame.get_slice_mut::<u8>().fill(0);
+                self.alloc.zero_frame(frame.get_slice_mut::<u8>());
                 *pte = PageTableEntry::new(frame.start, MapPerm::empty());
                 pte.set_valid(true);
                 self.frames.push(FrameTracker::new_in(frame, self.alloc.clone()));
             }
             ppn = pte.ppn();
         }
-        result
+        unreachable!("page level out of range")
     }
 
 }
@@ -352,7 +351,7 @@ impl<A: FrameAllocatorHal + Clone> PageTableHal<PageTableEntry, A> for PageTable
 
     fn new_in(asid: usize, alloc: A) -> Self {
         let frame = alloc.alloc_tracker(1).unwrap();
-        frame.range_ppn.get_slice_mut::<u8>().fill(0);
+        alloc.zero_frame(frame.range_ppn.get_slice_mut::<u8>());
         Self {
             root_ppn: frame.range_ppn.start,
             asid: asid & 0xffff,
@@ -417,14 +416,10 @@ impl<A: FrameAllocatorHal + Clone> PageTableHal<PageTableEntry, A> for PageTable
     }
 
     fn map(&mut self, vpn: VirtPageNum, ppn: PhysPageNum, perm: super::MapPerm, level: PageLevel) -> Result<&mut PageTableEntry, ()>{
-        if let Some(pte) = self.find_pte_create(vpn, level) {
-            *pte = PageTableEntry::new(ppn, perm);
-            pte.set_valid(true).set_access(true).set_dirty(true);
-            Ok(pte)
-        } else {
-            log::warn!("vpn {} has been mapped", vpn.0);
-            Err(())
-        }
+        let idx = vpn.indexes()[level as usize];
+        let pte = &mut self.table_create(vpn, level)[idx];
+        *pte = PageTableEntry::mapped(ppn, perm);
+        Ok(pte)
     }
 
     fn unmap(&mut self, vpn: VirtPageNum) -> Result<PageTableEntry, ()> {
@@ -486,5 +481,14 @@ impl<A: FrameAllocatorHal + Clone> PageTableHal<PageTableEntry, A> for PageTable
     
     fn enabled(&self) -> bool {
         self.get_token() == register::satp::read().bits()
+    }
+}
+
+impl PageTableEntry {
+    #[inline]
+    pub(super) fn mapped(ppn: PhysPageNum, perm: super::MapPerm) -> Self {
+        let mut pte = PageTableEntry::new(ppn, perm);
+        pte.set_valid(true).set_access(true).set_dirty(true);
+        pte
     }
 }

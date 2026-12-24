@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use core::task::Waker;
 use smoltcp::wire::{IpEndpoint, IpListenEndpoint};
 
-use crate::{sync::mutex::SpinLock, syscall::SysError, task::{current_task, task::TaskControlBlock}};
+use crate::{sync::mutex::SpinLock, syscall::SysError};
 
 use super::{addr::LOCAL_IPV4, raw};
 
@@ -36,8 +36,11 @@ struct Binding {
 }
 
 const INLINE_DGRAM_CAP: usize = 64;
-// Bound retained payload storage per active inbox to 64 KiB.
-const RECYCLE_SIZE: usize = 64 * 1024;
+// Separate small and bulk datagrams. Retain at most 64 + 256 KiB per
+// inbox and only after the payload was consumed by its reader.
+const BULK_SIZE: usize = 65536;
+const BULK_COUNT: usize = 4;
+const RECYCLE_SIZE: usize = 2048;
 const RECYCLE_COUNT: usize = 32;
 
 enum DatagramData {
@@ -53,15 +56,17 @@ impl DatagramData {
             buf[..src.len()].copy_from_slice(src);
             Self::Inline { len: src.len() as u8, buf }
         } else {
-            let mut v = if spare.last().is_some_and(|v| v.capacity() >= src.len()) {
-                spare.pop().unwrap()
+            let mut v = if src.len() <= BULK_SIZE {
+                spare.pop().unwrap_or_default()
             } else {
                 Vec::new()
             };
             if v.len() == src.len() {
                 crate::utils::fast_copy(&mut v, src);
             } else {
+                // Avoid geometric growth when a stream changes packet size.
                 v.clear();
+                v.reserve_exact(src.len());
                 v.extend_from_slice(src);
             }
             Self::Heap(v)
@@ -90,48 +95,13 @@ struct Datagram {
     data: DatagramData,
 }
 
-// poll/select, including an expired poll, can share the socket with recv.
-// Keep the common single reader inline. On contention, prune registrations
-// from exited tasks even if this socket never receives another packet.
-#[derive(Default)]
-struct Readers {
-    first: Option<Waker>,
-    others: Vec<(Waker, Option<Weak<TaskControlBlock>>)>,
-}
-
-impl Readers {
-    fn register(&mut self, reader: &Waker) {
-        let Some(first) = &self.first else {
-            self.first = Some(reader.clone());
-            return;
-        };
-        if first.will_wake(reader) {
-            return;
-        }
-        self.others.retain(|(_, owner)| {
-            owner.as_ref().is_none_or(|task| task.strong_count() != 0)
-        });
-        if !self.others.iter().any(|(w, _)| w.will_wake(reader)) {
-            self.others.push((reader.clone(), current_task().map(Arc::downgrade)));
-        }
-    }
-
-    fn wake(self) {
-        if let Some(first) = self.first {
-            first.wake();
-        }
-        for (reader, _) in self.others {
-            reader.wake();
-        }
-    }
-}
-
 #[derive(Default)]
 struct InboxState {
     datagrams: VecDeque<Datagram>,
     spare: Vec<Vec<u8>>,
+    bulk: Vec<Vec<u8>>,
     bytes: usize,
-    readers: Readers,
+    reader: Option<Waker>,
 }
 
 pub(super) struct Inbox {
@@ -283,7 +253,7 @@ impl Inbox {
             let mut state = self.state.lock();
             let Some(front) = state.datagrams.front() else {
                 if let Some(waker) = reader {
-                    state.readers.register(waker);
+                    state.reader = Some(waker.clone());
                 }
                 return None;
             };
@@ -300,16 +270,13 @@ impl Inbox {
         if let DatagramData::Heap(data) = datagram.data {
             if data.capacity() <= RECYCLE_SIZE {
                 let mut state = self.state.lock();
-                // Keep a single size class per inbox. Never retain more
-                // than 64 KiB, even when large and small packets alternate.
-                let capacity = data.capacity();
-                if state.spare.last().is_some_and(|v| v.capacity() != capacity) {
-                    state.spare.clear();
-                }
-                if state.spare.len() < RECYCLE_COUNT
-                    && (state.spare.len() + 1) * capacity <= RECYCLE_SIZE
-                {
+                if state.spare.len() < RECYCLE_COUNT {
                     state.spare.push(data);
+                }
+            } else if data.capacity() <= BULK_SIZE {
+                let mut state = self.state.lock();
+                if state.bulk.len() < BULK_COUNT {
+                    state.bulk.push(data);
                 }
             }
         }
@@ -317,17 +284,20 @@ impl Inbox {
     }
 
     fn enqueue(&self, source: IpEndpoint, data: &[u8]) -> usize {
-        let (queued, readers) = {
+        let (queued, reader) = {
             let mut state = self.state.lock();
             if state.datagrams.len() == RX_DATAGRAMS || data.len() > RX_BYTES - state.bytes {
                 return RX_BYTES;
             }
-            let payload = DatagramData::from_slice(data, &mut state.spare);
+            let spare = if data.len() <= RECYCLE_SIZE { &mut state.spare } else { &mut state.bulk };
+            let payload = DatagramData::from_slice(data, spare);
             state.datagrams.push_back(Datagram { source, data: payload });
             state.bytes += data.len();
-            (state.bytes, core::mem::take(&mut state.readers))
+            (state.bytes, state.reader.take())
         };
-        readers.wake();
+        if let Some(reader) = reader {
+            reader.wake();
+        }
         queued
     }
 
@@ -338,7 +308,7 @@ impl Inbox {
     pub(super) fn readable(&self, reader: &Waker) -> bool {
         let mut state = self.state.lock();
         if state.datagrams.is_empty() {
-            state.readers.register(reader);
+            state.reader = Some(reader.clone());
             false
         } else {
             true
@@ -346,13 +316,16 @@ impl Inbox {
     }
 
     pub(super) fn close(&self) {
-        let readers = {
+        let reader = {
             let mut state = self.state.lock();
             state.datagrams.clear();
             state.spare.clear();
+            state.bulk.clear();
             state.bytes = 0;
-            core::mem::take(&mut state.readers)
+            state.reader.take()
         };
-        readers.wake();
+        if let Some(reader) = reader {
+            reader.wake();
+        }
     }
 }

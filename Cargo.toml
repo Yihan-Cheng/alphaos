@@ -73,7 +73,10 @@ features = [
 ]
 
 [profile.release]
-debug = true
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = false
 
 [package]
 name = "alphaos"
@@ -84,6 +87,9 @@ autotests = false
 
 [lib]
 path = "src/lib.rs"
+
+[dev-dependencies]
+buddy_system_allocator.workspace = true
 
 [[test]]
 name = "memory_contract"

@@ -45,6 +45,7 @@ pub struct Ext4File {
     readable: bool,
     writable: bool,
     inode: Option<Arc<dyn Inode>>,
+    ext4_inode: Option<Arc<Ext4Inode>>,
     inner: UPSafeCell<FileInner>,
 }
 
@@ -55,10 +56,14 @@ impl Ext4File {
     /// Construct an Ext4File from a dentry
     pub fn new(readable: bool, writable: bool, dentry: Arc<dyn Dentry>) -> Self {
         let inode = dentry.inode();
+        let ext4_inode = inode
+            .as_ref()
+            .and_then(|ino| ino.clone().downcast_arc::<Ext4Inode>().ok());
         Self {
             readable,
             writable,
             inode,
+            ext4_inode,
             inner: UPSafeCell::new(FileInner { 
                 offset: AtomicUsize::new(0), 
                 dentry, 
@@ -88,9 +93,14 @@ use crate::fs::vfs::file::PollIo;
 
 impl PollIo for Ext4File {
     fn poll_read(&self, _cx: &mut core::task::Context<'_>, buf: &mut [u8]) -> core::task::Poll<Result<usize, SysError>> {
-        let inode = self.inode.clone().unwrap_or_else(|| self.dentry().unwrap().inode().unwrap());
-
         let offset = self.pos();
+        if let Some(ext4) = self.ext4_inode.as_deref() {
+            if let Some(size) = ext4.fast_read_at(offset, buf) {
+                self.set_pos(offset + size);
+                return core::task::Poll::Ready(Ok(size));
+            }
+        }
+        let inode = self.inode()?;
         let size = inode.cache_read_at(offset, buf).map_err(SysError::from_i32)?;
         self.set_pos(offset + size);
         core::task::Poll::Ready(Ok(size))
@@ -101,8 +111,15 @@ impl PollIo for Ext4File {
             self.set_pos(self.size());
         }
         let pos = self.pos();
-        let inode = self.inode.clone().unwrap_or_else(|| self.dentry().unwrap().inode().unwrap());
-        let size = inode.cache_write_at(pos, buf).unwrap();
+        if let Some(ext4) = self.ext4_inode.as_deref() {
+            if let Some(res) = ext4.fast_write_at(pos, buf) {
+                let size = res.map_err(SysError::from_i32)?;
+                self.set_pos(pos + size);
+                return core::task::Poll::Ready(Ok(size));
+            }
+        }
+        let inode = self.inode()?;
+        let size = inode.cache_write_at(pos, buf).map_err(SysError::from_i32)?;
         self.set_pos(pos + size);
         core::task::Poll::Ready(Ok(size))
     }
@@ -113,13 +130,21 @@ impl File for Ext4File {
     fn poll_io(&self) -> Option<&dyn PollIo> { Some(self) }
 
     fn sync_read_at(&self, offset: usize, buf: &mut [u8]) -> Option<Result<usize, SysError>> {
-        let inode = self.inode.clone().unwrap_or_else(|| self.dentry().unwrap().inode().unwrap());
-        Some(inode.cache_read_at(offset, buf).map_err(SysError::from_i32))
+        if let Some(ext4) = self.ext4_inode.as_deref() {
+            if let Some(size) = ext4.fast_read_at(offset, buf) {
+                return Some(Ok(size));
+            }
+        }
+        Some(self.inode().and_then(|inode| inode.cache_read_at(offset, buf).map_err(SysError::from_i32)))
     }
 
     fn sync_write_at(&self, offset: usize, buf: &[u8]) -> Option<Result<usize, SysError>> {
-        let inode = self.inode.clone().unwrap_or_else(|| self.dentry().unwrap().inode().unwrap());
-        Some(inode.cache_write_at(offset, buf).map_err(SysError::from_i32))
+        if let Some(ext4) = self.ext4_inode.as_deref() {
+            if let Some(res) = ext4.fast_write_at(offset, buf) {
+                return Some(res.map_err(SysError::from_i32));
+            }
+        }
+        Some(self.inode().and_then(|inode| inode.cache_write_at(offset, buf).map_err(SysError::from_i32)))
     }
 
     fn uses_default_poll(&self) -> bool {
@@ -151,16 +176,10 @@ impl File for Ext4File {
     }
 
     async fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, SysError> {
-        let inode = self.dentry().unwrap().inode().unwrap();
-        let size = inode.cache_read_at(offset, buf).unwrap();
-        Ok(size)
+        self.inode()?.cache_read_at(offset, buf).map_err(SysError::from_i32)
     }
-    
+
     async fn write_at(&self, offset: usize, buf: &[u8]) -> Result<usize, SysError> {
-        let inode = self.dentry().unwrap().inode().unwrap();
-        let size = inode.cache_write_at(offset, buf).unwrap();
-        Ok(size)
+        self.inode()?.cache_write_at(offset, buf).map_err(SysError::from_i32)
     }
 }
-
-

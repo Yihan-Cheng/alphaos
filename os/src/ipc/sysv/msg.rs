@@ -12,7 +12,7 @@ use crate::{
     sync::mutex::SpinNoIrqLock,
     syscall::{SysError, SysResult},
     task::{current_task, task::TaskControlBlock},
-    timer::realtime_now,
+    timer::get_current_time_sec,
 };
 
 use super::{IpcPerm, IPC_PRIVATE};
@@ -200,7 +200,7 @@ pub fn sys_msgget(key: i32, flags: i32) -> SysResult {
         },
         send_time: 0,
         receive_time: 0,
-        change_time: realtime_now().as_secs() as i64,
+        change_time: get_current_time_sec() as i64,
         bytes: 0,
         count: 0,
         max_bytes: DEFAULT_BYTES as u64,
@@ -292,7 +292,7 @@ pub fn sys_msgctl(id: i32, command: i32, buf: usize) -> SysResult {
             q.stat.perm.mode = new.perm.mode & 0o777;
             q.stat.perm.uid = new.perm.uid;
             q.stat.perm.gid = new.perm.gid;
-            q.stat.change_time = realtime_now().as_secs() as i64;
+            q.stat.change_time = get_current_time_sec() as i64;
             let waiters = core::mem::take(&mut q.waiters);
             drop(q);
             wake_waiters(waiters);
@@ -412,7 +412,7 @@ pub async fn sys_msgsnd(id: i32, buf: usize, size: usize, flags: i32) -> SysResu
         q.stat.count += 1;
         q.stat.bytes += size as u64;
         q.stat.last_sender = task.pid() as i32;
-        q.stat.send_time = realtime_now().as_secs() as i64;
+        q.stat.send_time = get_current_time_sec() as i64;
         Ok(Some(0))
     })
     .await
@@ -457,7 +457,7 @@ pub async fn sys_msgrcv(id: i32, buf: usize, size: usize, kind: isize, flags: i3
             q.stat.count -= 1;
             q.stat.bytes -= msg.data.len() as u64;
             q.stat.last_receiver = task.pid() as i32;
-            q.stat.receive_time = realtime_now().as_secs() as i64;
+            q.stat.receive_time = get_current_time_sec() as i64;
         }
         Ok(Some(len as isize))
     })

@@ -9,7 +9,8 @@ use super::{FloatContextHal, TrapContextHal, TrapType, TrapTypeHal};
 
 core::arch::global_asm!(include_str!("trap.S"));
 
-pub(crate) static mut FP_REG_DIRTY: [bool; MAX_PROCESSORS] = [false; MAX_PROCESSORS];
+// True after this time slice's first FP trap, until switch-out or exec.
+pub(crate) static mut FP_ACTIVE: [bool; MAX_PROCESSORS] = [false; MAX_PROCESSORS];
 
 impl TrapTypeHal for TrapType {
     #[inline]
@@ -74,6 +75,7 @@ pub struct FloatContext {
     pub(crate) need_save: u8, // 32
     pub(crate) need_restore: u8, // 32
     pub(crate) signal_dirty: u8, // 32
+    pub(crate) fcc: u64, // 33, one condition flag per byte
 }
 
 impl TrapContextHal for TrapContext {
@@ -140,13 +142,12 @@ impl TrapContextHal for TrapContext {
     }
 
     fn app_init_context(entry: usize, sp: usize, argc: usize, argv: usize, envp: usize) -> Self {
-        // set CPU privilege to User after trapping back
+        // set CPU privilege to User with interrupts enabled after trapping back
         unsafe {
-            Instruction::disable_interrupt();
             register::prmd::set_pplv(register::CpuMode::Ring3);
-            // A nested kernel exception may have left PIE clear. ERTN must
-            // enable IRQs for a fresh user context, including CPU-bound tasks.
             register::prmd::set_pie(true);
+            Instruction::disable_interrupt();
+            FP_ACTIVE[register::cpuid::read().core_id()] = false;
         }
         let mut cs = Self {
             r: [0usize; 32],
@@ -205,7 +206,8 @@ impl TrapContextHal for TrapContext {
 
 impl FloatContextHal for FloatContext {
     fn new() -> Self {
-        unsafe { core::mem::zeroed() }
+        // First FP use must not see registers left by a previous task.
+        Self { need_restore: 1, ..unsafe { core::mem::zeroed() } }
     }
 
     fn save(&mut self) {
@@ -253,6 +255,22 @@ impl FloatContextHal for FloatContext {
                 fst.d $f31, {0}, 31*8
                 movfcsr2gr {1}, $fcsr0
                 st.w  {1}, {0}, 32*8
+                movcf2gr {1}, $fcc0
+                st.b {1}, {0}, 33*8+0
+                movcf2gr {1}, $fcc1
+                st.b {1}, {0}, 33*8+1
+                movcf2gr {1}, $fcc2
+                st.b {1}, {0}, 33*8+2
+                movcf2gr {1}, $fcc3
+                st.b {1}, {0}, 33*8+3
+                movcf2gr {1}, $fcc4
+                st.b {1}, {0}, 33*8+4
+                movcf2gr {1}, $fcc5
+                st.b {1}, {0}, 33*8+5
+                movcf2gr {1}, $fcc6
+                st.b {1}, {0}, 33*8+6
+                movcf2gr {1}, $fcc7
+                st.b {1}, {0}, 33*8+7
             ", 
             in(reg) self,
             inout(reg) _t
@@ -264,6 +282,13 @@ impl FloatContextHal for FloatContext {
     #[inline]
     fn restore(&mut self) {
         if self.need_restore == 0 {
+            return;
+        }
+        #[cfg(not(feature = "smp"))]
+        let cpuid = 0;
+        #[cfg(feature = "smp")]
+        let cpuid = register::cpuid::read().core_id();
+        if !unsafe { FP_ACTIVE[cpuid] } {
             return;
         }
         self.need_restore = 0;
@@ -307,6 +332,22 @@ impl FloatContextHal for FloatContext {
                 fld.d $f31, {0}, 31*8
                 ld.w  {1}, {0}, 32*8
                 movgr2fcsr $fcsr0, {1}
+                ld.bu {1}, {0}, 33*8+0
+                movgr2cf $fcc0, {1}
+                ld.bu {1}, {0}, 33*8+1
+                movgr2cf $fcc1, {1}
+                ld.bu {1}, {0}, 33*8+2
+                movgr2cf $fcc2, {1}
+                ld.bu {1}, {0}, 33*8+3
+                movgr2cf $fcc3, {1}
+                ld.bu {1}, {0}, 33*8+4
+                movgr2cf $fcc4, {1}
+                ld.bu {1}, {0}, 33*8+5
+                movgr2cf $fcc5, {1}
+                ld.bu {1}, {0}, 33*8+6
+                movgr2cf $fcc6, {1}
+                ld.bu {1}, {0}, 33*8+7
+                movgr2cf $fcc7, {1}
             ", 
             in(reg) self,
             inout(reg) _t
@@ -316,6 +357,11 @@ impl FloatContextHal for FloatContext {
     }
 
     fn yield_task(&mut self) {
+        #[cfg(not(feature = "smp"))]
+        let cpuid = 0;
+        #[cfg(feature = "smp")]
+        let cpuid = register::cpuid::read().core_id();
+        unsafe { FP_ACTIVE[cpuid] = false; }
         if self.need_save != 0 {
             self.save();
             self.need_restore = 1;
@@ -534,7 +580,7 @@ fn get_trap_type() -> TrapType {
         },
         Trap::Exception(Exception::FloatingPointUnavailable) => {
             let cpuid = register::cpuid::read().core_id();
-            unsafe { FP_REG_DIRTY[cpuid] = true; }
+            unsafe { FP_ACTIVE[cpuid] = true; }
             TrapType::Processed
         },
         _ => {

@@ -83,28 +83,45 @@ impl SigStack {
     }
 }
 
+// Linux loongarch sigcontext extension: 16-byte header, 32 FPRs,
+// FCC and FCSR, padded to 16 bytes. Zeroed trailing header ends the list.
+const FPU_HEADER: usize = (288usize << 32) | 0x46505501;
+
 impl UContextHal for UContext {
-    fn save_current_context(old_blocked_sigs: usize, cx: &TrapContext) -> Self {
-        let uc_stack = SigStack::new();
-        Self {
-            uc_flags: 0,
-            uc_link: 0,
-            uc_stack,
-            uc_sigmask: old_blocked_sigs,
-            uc_sig: [0; 15],
-            __uc_pad: 0,
-            uc_mcontext: MContext {
-                sc_pc: cx.era,
-                user_r: cx.r,
-                sc_flags: 0,
-                _pad: 0,
-                fpstate: [0; 64],
-            },
+    #[inline]
+    fn save_current_context(&mut self, old_blocked_sigs: usize, cx: &TrapContext) {
+        // The caller clears the complete user frame, including ABI padding.
+        self.uc_sigmask = old_blocked_sigs;
+        self.uc_mcontext.sc_pc = cx.era;
+        self.uc_mcontext.user_r = cx.r;
+        let fx = &cx.user_fx;
+        if fx.signal_dirty != 0 {
+            self.uc_mcontext.sc_flags = 1;
+            let state = &mut self.uc_mcontext.fpstate;
+            state[0] = FPU_HEADER;
+            state[2..34].copy_from_slice(&fx.f.map(|f| f.to_bits() as usize));
+            state[34] = fx.fcc as usize;
+            state[35] = fx.fcsr as usize;
         }
     }
     fn restore_old_context(&self, cx: &mut TrapContext) {
         cx.era = self.uc_mcontext.sc_pc;
         cx.r = self.uc_mcontext.user_r;
+        let state = &self.uc_mcontext.fpstate;
+        let fx = &mut cx.user_fx;
+        if self.uc_mcontext.sc_flags & 1 != 0 && state[0] == FPU_HEADER {
+            fx.f = core::array::from_fn(|i| f64::from_bits(state[i+2] as u64));
+            fx.fcc = state[34] as u64;
+            fx.fcsr = state[35] as u32;
+            fx.signal_dirty = 1;
+        } else if fx.signal_dirty != 0 {
+            // Only the handler used FP. Discard its state on return.
+            *fx = <_ as crate::trap::FloatContextHal>::new();
+        } else {
+            return;
+        }
+        fx.need_save = 0;
+        fx.need_restore = 1;
     }
 }
 

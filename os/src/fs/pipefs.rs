@@ -200,9 +200,17 @@ impl PollIo for PipeFile {
         }
         let n = meta.ring_buffer.read(buf);
         if meta.write_waker.first.is_some() {
-            let wake = core::mem::take(&mut meta.write_waker);
-            drop(meta);
-            wake.wake();
+            if meta.write_waker.more.is_empty() {
+                let w = meta.write_waker.first.take();
+                drop(meta);
+                if let Some(w) = w {
+                    w.wake();
+                }
+            } else {
+                let wake = core::mem::take(&mut meta.write_waker);
+                drop(meta);
+                wake.wake();
+            }
         }
         Poll::Ready(Ok(n))
     }
@@ -224,9 +232,17 @@ impl PollIo for PipeFile {
             return Poll::Pending;
         }
         if meta.read_waker.first.is_some() {
-            let wake = core::mem::take(&mut meta.read_waker);
-            drop(meta);
-            wake.wake();
+            if meta.read_waker.more.is_empty() {
+                let w = meta.read_waker.first.take();
+                drop(meta);
+                if let Some(w) = w {
+                    w.wake();
+                }
+            } else {
+                let wake = core::mem::take(&mut meta.read_waker);
+                drop(meta);
+                wake.wake();
+            }
         }
         Poll::Ready(Ok(n))
     }
@@ -271,6 +287,10 @@ impl File for PipeFile {
 
     async fn base_poll(&self, events: PollEvents) -> PollEvents {
         let waker = get_waker().await;
+        self.poll_now(&waker, events).unwrap_or_else(PollEvents::empty)
+    }
+
+    fn poll_now(&self, waker: &Waker, events: PollEvents) -> Option<PollEvents> {
         let mut meta = self.pipe.pipe_meta.lock();
         let mut ready = PollEvents::empty();
         if self.operate {
@@ -281,7 +301,7 @@ impl File for PipeFile {
                 ready |= PollEvents::IN;
             }
             if ready.is_empty() {
-                meta.read_waker.register(&waker);
+                meta.read_waker.register(waker);
             }
         } else {
             if meta.is_read_closed {
@@ -291,10 +311,10 @@ impl File for PipeFile {
                 ready |= PollEvents::OUT;
             }
             if ready.is_empty() {
-                meta.write_waker.register(&waker);
+                meta.write_waker.register(waker);
             }
         }
-        ready
+        Some(ready)
     }
 }
 
@@ -344,11 +364,11 @@ impl Dentry for PipeDentry {
 /// global function to create a pipe and return the reader and writer file
 pub fn make_pipe(capacity: usize) -> (Arc<dyn File>, Arc<dyn File>) {
     let pipe = PipeInode::new(capacity);
-    // Both endpoints name the same anonymous inode. Their open-file
-    // descriptions, flags and last-close notifications remain independent.
-    let dentry = PipeDentry::new();
-    dentry.set_inode(pipe.clone());
-    let read_file = PipeFile::new(dentry.clone(), true, pipe.clone());
-    let write_file = PipeFile::new(dentry, false, pipe);
+    let pipe_read_dentry = PipeDentry::new();
+    pipe_read_dentry.set_inode(pipe.clone());
+    let pipe_write_dentry = PipeDentry::new();
+    pipe_write_dentry.set_inode(pipe.clone());
+    let read_file = PipeFile::new(pipe_read_dentry,true, pipe.clone());
+    let write_file = PipeFile::new(pipe_write_dentry, false, pipe);
     (read_file, write_file)
 }

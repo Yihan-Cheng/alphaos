@@ -1,24 +1,24 @@
 //! The panic handler
 
 use hal::instruction::{Instruction, InstructionHal};
-use core::{arch::asm, panic::PanicInfo};
-use hal::{addr::VirtAddrHal, constant::{Constant, ConstantsHal}, println};
-use log::*;
-use hal::addr::VirtAddr;
+use core::panic::PanicInfo;
+use hal::println;
 
 #[panic_handler]
 /// panic handler
 fn panic(info: &PanicInfo) -> ! {
-    hal::util::backtrace();
+    // Release builds compile out log macros. Keep the failure site visible
+    // even if frame pointers are omitted or unwinding itself fails.
     if let Some(location) = info.location() {
-        error!(
+        println!(
             "[kernel] Panicked at {}:{} {}",
             location.file(),
             location.line(),
             info.message()
         );
     } else {
-        error!("[kernel] Panicked: {}", info.message());
+        println!("[kernel] Panicked: {}", info.message());
     }
+    hal::util::backtrace();
     unsafe { Instruction::shutdown(true) }
 }

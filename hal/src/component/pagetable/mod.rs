@@ -149,6 +149,49 @@ mod loongarch64;
 pub use loongarch64::*;
 
 impl<A: FrameAllocatorHal + Clone> PageTable<A> {
+    /// Install newly backed pages in a single base-page leaf. Never replace
+    /// an existing translation, even if the caller supplies more backing.
+    pub fn map_vacant_run(
+        &mut self, start: VirtPageNum, count: usize, perm: MapPerm, dirty: bool,
+        mut provide: impl FnMut(VirtPageNum) -> Option<PhysPageNum>,
+    ) -> usize {
+        let table = self.table_create(start, PageLevel::Small);
+        let mut installed = 0;
+        for entry in table[start.0 & 511..].iter_mut().take(count) {
+            if entry.is_valid() {
+                break;
+            }
+            let Some(ppn) = provide(VirtPageNum(start.0 + installed)) else { break };
+            let mut mapped = PageTableEntry::mapped(ppn, perm);
+            if dirty {
+                mapped.set_dirty(true);
+            }
+            *entry = mapped;
+            installed += 1;
+        }
+        installed
+    }
+
+    /// Populate a new user address space. Only resident VPNs are supplied,
+    /// so sparse holes remain unmapped even within a shared leaf table.
+    pub fn map_small_pages(
+        &mut self,
+        pages: impl Iterator<Item = (VirtPageNum, PhysPageNum, bool)>,
+        perm: MapPerm,
+    ) {
+        let mut pages = pages.peekable();
+        while let Some(&(vpn, _, _)) = pages.peek() {
+            let table = self.table_create(vpn, PageLevel::Small);
+            while let Some((page, frame, cow)) = pages.next_if(|p| p.0.0 >> 9 == vpn.0 >> 9) {
+                let mut entry = PageTableEntry::mapped(frame, perm);
+                if cow {
+                    entry.set_writable(false).set_dirty(false);
+                }
+                table[page.0 & 511] = entry;
+            }
+        }
+    }
+
     /// Visit resident base pages of a locked user VMA. A sparse, ordered
     /// run needs just one upper-level walk per 2 MiB. Do not visit holes or
     /// descend through a huge leaf. No table pointer survives the call.
@@ -157,56 +200,23 @@ impl<A: FrameAllocatorHal + Clone> PageTable<A> {
         pages: impl Iterator<Item = VirtPageNum>,
         mut apply: impl FnMut(&mut PageTableEntry),
     ) {
-        let mut pages = pages.peekable();
-        while let Some(&vpn) = pages.peek() {
-            let leaf = self.resident_leaf(vpn);
-            while let Some(next) = pages.next_if(|v| v.0 >> 9 == vpn.0 >> 9) {
-                apply(&mut leaf[next.0 & 511]);
-            }
-        }
-    }
-
-    fn resident_leaf(&mut self, vpn: VirtPageNum) -> &mut [PageTableEntry; 512] {
         use crate::addr::{PhysAddrHal, PhysPageNumHal, VirtPageNumHal};
         use crate::constant::{Constant, ConstantsHal};
-        let mut ppn = self.root_ppn;
-        for &index in &vpn.indexes()[..Constant::PG_LEVEL - 1] {
-            let parent = &ppn.start_addr().get_ref::<[PageTableEntry; 512]>()[index];
-            #[cfg(target_arch = "riscv64")]
-            assert!(parent.is_valid() && !parent.is_leaf());
-            #[cfg(target_arch = "loongarch64")]
-            assert_ne!(parent.bits, 0);
-            ppn = parent.ppn();
-        }
-        ppn.start_addr().get_mut::<[PageTableEntry; 512]>()
-    }
 
-    /// Install ordered base pages in a fresh user VMA. The first map in
-    /// each leaf allocates missing levels and supplies target-specific bits.
-    pub fn map_user_frames(
-        &mut self,
-        frames: impl Iterator<Item = (VirtPageNum, PhysPageNum, bool)>,
-        perm: MapPerm,
-    ) {
-        let mut frames = frames.peekable();
-        while let Some((vpn, ppn, cow)) = frames.next() {
-            let first = self.map(vpn, ppn, perm, PageLevel::Small).expect("user page map");
-            let template = *first;
-            if cow {
-                first.set_writable(false).set_dirty(false);
+        let mut pages = pages.peekable();
+        while let Some(&vpn) = pages.peek() {
+            let mut ppn = self.root_ppn;
+            for &index in &vpn.indexes()[..Constant::PG_LEVEL - 1] {
+                let parent = &ppn.start_addr().get_ref::<[PageTableEntry; 512]>()[index];
+                #[cfg(target_arch = "riscv64")]
+                assert!(parent.is_valid() && !parent.is_leaf());
+                #[cfg(target_arch = "loongarch64")]
+                assert_ne!(parent.bits, 0);
+                ppn = parent.ppn();
             }
-            let same_leaf = |(next, _, _): &(VirtPageNum, PhysPageNum, bool)| next.0 >> 9 == vpn.0 >> 9;
-            if !frames.peek().is_some_and(same_leaf) {
-                continue;
-            }
-            let leaf = self.resident_leaf(vpn);
-            while let Some((next, frame, protected)) = frames.next_if(same_leaf) {
-                let slot = &mut leaf[next.0 & 511];
-                *slot = template;
-                slot.set_ppn(frame);
-                if protected {
-                    slot.set_writable(false).set_dirty(false);
-                }
+            let leaf = ppn.start_addr().get_mut::<[PageTableEntry; 512]>();
+            while let Some(next) = pages.next_if(|v| v.0 >> 9 == vpn.0 >> 9) {
+                apply(&mut leaf[next.0 & 511]);
             }
         }
     }

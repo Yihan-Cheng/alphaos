@@ -44,69 +44,125 @@ use core::sync::atomic::Ordering;
 
 hal::define_user_trap_handler!(user_trap_handler);
 
-/// handle an interrupt, exception, or system call from user space
-/// return true if it is syscall and has been interrupted
-pub async fn user_trap_handler() -> bool {
+pub(crate) enum PendingTrap {
+    Syscall(crate::syscall::SyscallId),
+    Stream(crate::syscall::StreamIo),
+    Interrupted,
+    Other(TrapType),
+}
+
+/// Synchronous traps return to the scheduler without constructing or
+/// polling the asynchronous I/O dispatcher. Decode and advance the PC once.
+#[inline(always)]
+pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTrap> {
     set_kernel_trap_entry();
     let trap_type = TrapType::get();
     unsafe { Instruction::enable_interrupt() };
-    match trap_type {
-        TrapType::Breakpoint => {
-            let task = current_task().unwrap();
-            log::warn!(
-                "[user_trap_handler] task {} break point",
-                task.tid()
-            );
-            let task = current_task().unwrap().clone();
-            // task.set_stopped();
-            task.recv_sigs(SigInfo { si_signo: SIGTRAP, si_code: SigInfo::KERNEL, si_pid: None });
+    if !matches!(trap_type, TrapType::Syscall) {
+        return Some(PendingTrap::Other(trap_type));
+    }
+    let cx = task.get_trap_cx();
+    let syscall_id = cx.syscall_id();
+    *cx.sepc() += 4;
+    // Bypass the sparse syscall-number decoder for the most common calls.
+    // Return through the normal signal, scheduling and accounting path.
+    use crate::syscall::SyscallId::*;
+    if syscall_id == SYSCALL_GETPID as usize {
+        cx.set_ret_nth(0, task.pid());
+        return None;
+    }
+    if syscall_id == SYSCALL_READ as usize || syscall_id == SYSCALL_WRITE as usize {
+        let _sum = SumGuard::new();
+        use core::ops::ControlFlow;
+        let [fd, ptr, len] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
+        let write = syscall_id == SYSCALL_WRITE as usize;
+        let result = match crate::syscall::start_stream(task, fd, ptr, len, write) {
+            Ok(ControlFlow::Continue(op)) => return Some(PendingTrap::Stream(op)),
+            Ok(ControlFlow::Break(n)) => n,
+            Err(e) => -e.code(),
+        };
+        cx.set_ret_nth(0, result as usize);
+        return (result == -SysError::EINTR.code()).then_some(PendingTrap::Interrupted);
+    }
+    // These descriptor operations never suspend. Keep the original VFS
+    // entry points, including their access checks and error translation.
+    if syscall_id == SYSCALL_UNLINKAT as usize || syscall_id == SYSCALL_OPENAT as usize
+        || syscall_id == SYSCALL_CLOSE as usize {
+        let _sum = SumGuard::new();
+        let fd = cx.syscall_arg_nth(0);
+        let result = if syscall_id == SYSCALL_CLOSE as usize {
+            crate::syscall::sys_close(fd)
+        } else {
+            let path = cx.syscall_arg_nth(1) as *const u8;
+            let flags = cx.syscall_arg_nth(2) as i32;
+            if syscall_id == SYSCALL_UNLINKAT as usize {
+                crate::syscall::sys_unlinkat(fd as isize, path, flags)
+            } else {
+                crate::syscall::sys_openat(fd as isize, path, flags, cx.syscall_arg_nth(3) as u32)
+            }
+        };
+        task.get_trap_cx().set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
+        return None;
+    }
+    let Some(id) = crate::syscall::SyscallId::from_repr(syscall_id) else {
+        log::warn!("Syscall number not included: {syscall_id}");
+        cx.set_ret_nth(0, (-SysError::ENOSYS.code()) as usize);
+        return None;
+    };
+    if let Some(result) = crate::syscall::identity_call(id) {
+        cx.set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
+        return None;
+    }
+    let _sum = SumGuard::new();
+    if !matches!(id, SYSCALL_CLOCK_NANOSLEEP | SYSCALL_NANOSLEEP) {
+        if let Some(result) = crate::syscall::sync_syscall(id, cx) {
+            task.get_trap_cx()
+                .set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
+            return None;
         }
-        TrapType::Syscall => {
-            let cx = current_task().unwrap().get_trap_cx();
-            let syscall_id = cx.syscall_id();
-            *cx.sepc() += 4;
-            let Some(id) = crate::syscall::SyscallId::from_repr(syscall_id) else {
-                log::warn!("Syscall number not included: {syscall_id}");
-                cx.set_ret_nth(0, (-SysError::ENOSYS.code()) as usize);
-                return false;
-            };
-            if let Some(result) = crate::syscall::identity_call(id) {
-                cx.set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
-                return false;
-            }
+    }
+    Some(PendingTrap::Syscall(id))
+}
+
+pub async fn user_trap_handler() -> bool {
+    match enter_user_trap(current_task().unwrap()) {
+        None => false,
+        Some(work) => handle_pending_trap(work).await,
+    }
+}
+
+pub(crate) async fn handle_pending_trap(work: PendingTrap) -> bool {
+    let trap_type = match work {
+        PendingTrap::Interrupted => return true,
+        PendingTrap::Stream(op) => {
+            let result = op.resume().await.unwrap_or_else(|err| -err.code());
+            current_task().unwrap().get_trap_cx().set_ret_nth(0, result as usize);
+            return result == -SysError::EINTR.code();
+        }
+        PendingTrap::Syscall(id) => {
+            use crate::syscall::{SyscallId::*, sys_pread, sys_pwrite};
+            let syscall_id = id as usize;
             let _sum = SumGuard::new();
-            use crate::syscall::{SyscallId::*, sys_pread, sys_pwrite, sys_read, sys_write};
-            // Stream calls never complete in sync_syscall. Skip its argument
-            // extraction and switch, retaining signal arming in sys_read.
-            if !matches!(id, SYSCALL_READ | SYSCALL_WRITE | SYSCALL_SENDTO | SYSCALL_RECVFROM | SYSCALL_FUTEX | SYSCALL_CLONE) {
-                if let Some(result) = crate::syscall::sync_syscall(id, cx) {
-                    current_task().unwrap().get_trap_cx()
-                        .set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
-                    return false;
-                }
-            }
+            let cx = current_task().unwrap().get_trap_cx();
             // Keep stream I/O out of the large general dispatch future.
             // Both paths still use the same EINTR and signal handling below.
             let result = match id {
-                SYSCALL_READ | SYSCALL_WRITE => {
-                    let [fd, buf, len] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
-                    let ret = if id == SYSCALL_READ {
-                        sys_read(fd, buf, len).await
-                    } else {
-                        sys_write(fd, buf, len).await
-                    };
-                    ret.unwrap_or_else(|err| -err.code())
+                SYSCALL_CLOCK_NANOSLEEP => {
+                    let [clock, flags, req, rem] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
+                    crate::syscall::sys_clock_nanosleep(clock, flags, req, rem).await
+                        .unwrap_or_else(|err| -err.code())
                 }
-                SYSCALL_SENDTO | SYSCALL_RECVFROM | SYSCALL_FUTEX | SYSCALL_CLONE => {
-                    use crate::syscall::{futex::sys_futex, net::{sys_sendto, sys_recvfrom}, sys_clone};
-                    use crate::utils::async_utils::SendWrapper;
-                    let [a, b, c, d, e, f] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
-                    let ret = match id {
-                        SYSCALL_SENDTO => sys_sendto(a, b, c, d, e, f).await,
-                        SYSCALL_RECVFROM => sys_recvfrom(a, b, c, d, e, f).await,
-                        SYSCALL_FUTEX => sys_futex(a, b as _, c as _, SendWrapper(d as _), e, f as _).await,
-                        SYSCALL_CLONE => sys_clone(a as u64, b.into(), c.into(), d.into(), e.into()).await,
-                        _ => unreachable!(),
+                SYSCALL_NANOSLEEP => {
+                    let [req, rem] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
+                    crate::syscall::sys_nanosleep(req, rem).await.unwrap_or_else(|err| -err.code())
+                }
+                SYSCALL_SENDTO | SYSCALL_RECVFROM => {
+                    use crate::syscall::net::{sys_recvfrom, sys_sendto};
+                    let [fd, buf, len, flags, addr, addrlen] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
+                    let ret = if id == SYSCALL_SENDTO {
+                        sys_sendto(fd, buf, len, flags, addr, addrlen).await
+                    } else {
+                        sys_recvfrom(fd, buf, len, flags, addr, addrlen).await
                     };
                     ret.unwrap_or_else(|err| -err.code())
                 }
@@ -134,6 +190,20 @@ pub async fn user_trap_handler() -> bool {
                 log::debug!("[user_trap_handler] syscall {syscall_id} interrupted");
                 return true;
             }
+            return false;
+        }
+        PendingTrap::Other(trap) => trap,
+    };
+    match trap_type {
+        TrapType::Breakpoint => {
+            let task = current_task().unwrap();
+            log::warn!(
+                "[user_trap_handler] task {} break point",
+                task.tid()
+            );
+            let task = current_task().unwrap().clone();
+            // task.set_stopped();
+            task.recv_sigs(SigInfo { si_signo: SIGTRAP, si_code: SigInfo::KERNEL, si_pid: None });
         }
         TrapType::StorePageFault(stval)
         | TrapType::InstructionPageFault(stval)

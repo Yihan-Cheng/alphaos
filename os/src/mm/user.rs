@@ -109,7 +109,52 @@ impl<T> UserPtrRaw<T> {
     }
 }
 
+// On baseline RV64GC, counting trailing zero bits can require a software
+// sequence. Only the first marked byte matters. Its isolated bit, shifted
+// to the byte's low bit, selects the corresponding digit from this word.
+#[inline]
+fn first_zero_byte(mask: u64) -> usize {
+    debug_assert_ne!(mask, 0);
+    #[cfg(target_arch = "riscv64")]
+    {
+        let byte = (mask & mask.wrapping_neg()) >> 7;
+        (byte.wrapping_mul(0x0001_0203_0405_0607) >> 56) as usize
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    { mask.trailing_zeros() as usize / 8 }
+}
+
 impl UserPtrRaw<u8> {
+    /// Snapshot short strings from one readable page in a single scan.
+    /// On a page boundary or a long string, use the normal faulting walk.
+    #[inline]
+    pub(crate) fn short_cstr(&self, vm: &mut UserVmSpace, buf: &mut [u8; 64])
+        -> Result<Option<(usize, bool)>, SysError>
+    {
+        let addr = self.ptr as usize;
+        if addr & (Constant::PAGE_SIZE - 1) > Constant::PAGE_SIZE - 64 {
+            return Ok(None);
+        }
+        vm.ensure_access(addr.into(), 64, PageFaultAccessType::READ)
+            .map_err(|_| SysError::EFAULT)?;
+        let _guard = SumGuard::new();
+        let mut high = 0u64;
+        for (i, out) in buf.chunks_exact_mut(8).enumerate() {
+            let ptr = unsafe { self.ptr.add(i * 8).cast::<u64>() };
+            let w = unsafe {
+                if addr & 7 == 0 { ptr.read() } else { ptr.read_unaligned() }
+            };
+            // Bytes after NUL can only force an extra UTF-8 check.
+            high |= w;
+            let zeros = w.wrapping_sub(0x0101_0101_0101_0101) & !w & 0x8080_8080_8080_8080;
+            out.copy_from_slice(&w.to_le_bytes());
+            if zeros != 0 {
+                return Ok(Some((i * 8 + first_zero_byte(zeros), high & 0x8080_8080_8080_8080 == 0)));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn cstr_slice(self, vm: &mut UserVmSpace) -> Result<UserSlice<u8, ReadMark>, SysError> {
         self.cstr_slice_with_limit(vm, 4096)
     }
@@ -123,6 +168,23 @@ impl UserPtrRaw<u8> {
                 .map_err(|_| SysError::EFAULT)?;
             let pg_end = ((cur as usize + Constant::PAGE_SIZE) & !(Constant::PAGE_SIZE - 1)) as *mut u8;
             while cur != pg_end {
+                // Aligned words stay inside this already faulted-in page.
+                if (cur as usize) & 7 == 0 && max_len - len >= 8 {
+                    let word = unsafe { cur.cast::<u64>().read() };
+                    let zeros = word.wrapping_sub(0x0101_0101_0101_0101)
+                        & !word & 0x8080_8080_8080_8080;
+                    if zeros != 0 {
+                        return Ok(UserSlice {
+                            raw: UserSliceRaw { len: len + first_zero_byte(zeros), ptr: self.ptr },
+                            _mark: PhantomData,
+                            _sum_guard: sum_guard,
+                            locker: UserVmPagesLocker {},
+                        });
+                    }
+                    len += 8;
+                    cur = unsafe { cur.add(8) };
+                    continue;
+                }
                 if unsafe { *cur != 0u8 } {
                     len += 1;
                 } else {

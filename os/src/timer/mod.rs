@@ -89,14 +89,6 @@ pub fn get_current_time_duration() -> Duration {
     Duration::new(secs as u64, nanos as u32)
 }
 
-/// Wall clock used for user-visible timestamps. Elapsed-time accounting
-/// and timer deadlines remain in the monotonic clock domain.
-#[inline]
-pub fn realtime_now() -> Duration {
-    let offset = unsafe { clock::CLOCK_DEVIATION[clock::CLOCK_REALTIME] };
-    get_current_time_duration().saturating_add(offset)
-}
-
 /// set the next timer interrupt dynamically aligned to the earliest pending timer
 pub fn set_next_trigger() {
     let now = get_current_time();

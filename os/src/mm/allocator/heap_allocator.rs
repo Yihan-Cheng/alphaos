@@ -45,6 +45,7 @@ unsafe impl Allocator for HeapAllocator {
 }
 
 unsafe impl GlobalAlloc for HeapAllocator {
+    #[inline(always)]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         HEAP_INSTANCE
             .lock()
@@ -52,9 +53,16 @@ unsafe impl GlobalAlloc for HeapAllocator {
             .map_or(0 as *mut u8, |allocation| allocation.as_ptr())
     }
 
+    #[inline(always)]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         HEAP_INSTANCE.lock().dealloc(NonNull::new_unchecked(ptr), layout)
     }
+}
+
+// Leave room for file handles, pending tasks, and reclaim under a burst
+// of tmpfs creates. Reusable cached blocks count as free.
+pub(crate) fn metadata_headroom() -> bool {
+    HEAP_INSTANCE.lock().live_bytes() < KERNEL_HEAP_SIZE - 8 * 1024 * 1024
 }
 
 /// heap space ([u8; KERNEL_HEAP_SIZE])

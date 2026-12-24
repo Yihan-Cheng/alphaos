@@ -290,42 +290,52 @@ impl TcpSocket {
 
 impl TcpSocket {
     pub async fn connect(&self, addr: IpEndpoint) ->SockResult<()>{
-        // Fast-path IPv4 loopback connect when a local listener is already bound
-        // and no raw TCP observer needs wire-level packets.
-        if addr.addr == LOCAL_IPV4 && !super::raw::observes_tcp() {
-            // Local connects skip the handshake. A runnable server may
-            // still be closing its previous listener, whose pending queue
-            // must be discarded. Let it run before choosing the listener.
-            if !self.nonblock()
-                && crate::executor::has_runnable_task()
-                && !current_task().unwrap().is_rt()
-            {
-                yield_now().await;
-            }
-            let mut connected = false;
+        // On a miss, let a runnable local server finish bind/listen. Retry
+        // the local queue after the normal pre-connect scheduling point.
+        // Never hold a socket or listener lock across the yield.
+        let mut yielded = false;
+        let mut waited = false;
+        while addr.addr == LOCAL_IPV4 && !super::raw::observes_tcp() {
             let fast = self.update_state(SocketState::Closed, SocketState::Connected, || {
+                if LISTEN_TABLE.can_listen(addr.port) {
+                    return Err(SysError::EAGAIN);
+                }
                 let robust = self.robost_port_endpoint()?;
                 let local = IpEndpoint::new(LOCAL_IPV4, robust.port);
                 if let Some(client_end) = LISTEN_TABLE.connect_loopback(local, addr) {
                     self.set_local_endpoint(local);
                     self.set_remote_endpoint(addr);
                     self.set_loopback(client_end);
-                    connected = true;
                     Ok(())
                 } else {
                     Err(SysError::EAGAIN)
                 }
             });
             match fast {
-                Ok(Ok(())) if connected => return Ok(()),
+                Ok(Ok(())) => return Ok(()),
                 Err(_) => return Err(SysError::EEXIST),
-                Ok(Err(SysError::EAGAIN)) => {}
+                Ok(Err(SysError::EAGAIN)) if !yielded => {
+                    yield_now().await;
+                    yielded = true;
+                }
+                Ok(Err(SysError::EAGAIN)) if !waited && !self.nonblock()
+                    && LISTEN_TABLE.can_listen(addr.port) => {
+                    // A just-forked peer may itself be waiting on a timer
+                    // or I/O. A yield alone cannot wake it. Allow one
+                    // bounded retry only for an absent loopback listener.
+                    // Never wait on a full queue or allocate an ephemeral
+                    // port while the destination is absent.
+                    let limit = time::Duration::from_millis(2);
+                    let delay = self.get_timeout().filter(|t| !t.is_zero())
+                        .map_or(limit, |t| limit.min(t.into()));
+                    ksleep(delay).await;
+                    waited = true;
+                }
+                Ok(Err(SysError::EAGAIN)) => break,
                 Ok(Err(e)) => return Err(e),
-                _ => {}
             }
         }
-        // first yield now 
-        yield_now().await;
+        if !yielded { yield_now().await; }
         // now change the state to connecting , wait for poll connect event
         self.update_state(SocketState::Closed, SocketState::Connecting, ||{
             let handle = self.handle().unwrap_or_else(|| SOCKET_SET.add_socket(SocketSetWrapper::new_tcp_socket(addr.addr)));
@@ -529,6 +539,32 @@ impl TcpSocket {
             Err(e) => return Some(Err(e)),
         };
         Some(lb.try_recv(data, None).map(|n| (n, peer_addr)))
+    }
+
+    #[inline]
+    pub fn poll_loopback_readable(&self) -> Option<SockResult<(usize, IpEndpoint)>> {
+        let lb = self.loopback_ref()?;
+        let shutdown = self.get_shutdown();
+        if shutdown & RCV_SHUTDOWN != 0 {
+            return Some(self.peer_addr().map(|peer| (0, peer)));
+        }
+        let state = self.state();
+        if state == SocketState::Connecting {
+            return Some(Err(SysError::EAGAIN));
+        }
+        if state != SocketState::Connected && shutdown == 0 {
+            return Some(Err(SysError::ENOTCONN));
+        }
+        let peer_addr = match self.peer_addr() {
+            Ok(a) => a,
+            Err(e) => return Some(Err(e)),
+        };
+        match lb.check_readable(None) {
+            Ok(avail) => Some(Ok((avail, peer_addr))),
+            Err(SysError::EAGAIN) if self.nonblock() => Some(Err(SysError::EAGAIN)),
+            Err(SysError::EAGAIN) => None,
+            Err(e) => Some(Err(e)),
+        }
     }
 
     /// Wait until a loopback TCP socket has data (`Ok((avail > 0, peer))`) or EOF (`Ok((0, peer))`),
@@ -872,6 +908,14 @@ impl TcpSocket {
             } 
         })
     }
+    pub(super) fn poll_local_stream(&self, waker: &core::task::Waker) -> Option<PollState> {
+        if matches!(self.state(), SocketState::Connected) {
+            self.loopback_ref().map(|lb| lb.poll_state(waker))
+        } else {
+            None
+        }
+    }
+
     async fn poll_stream(&self) -> PollState {
         let waker = get_waker().await;
         if let Some(lb) = self.loopback_ref() {

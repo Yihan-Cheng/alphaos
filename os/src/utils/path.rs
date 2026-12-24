@@ -20,23 +20,27 @@ pub fn user_path_to_string(cpath: UserPtrRaw<u8>, vm: &mut crate::mm::vm::UserVm
     Ok(path.to_string())
 }
 
-/// Zero-heap-allocation user path reader into a caller-provided stack buffer (falls back to heap if > 64B).
-pub enum StackPath {
-    Inline { buf: [u8; 64], len: usize },
+/// The snapshot belongs to the syscall, so returning a short name never
+/// moves the whole buffer through a Result or extends the VM lock lifetime.
+#[repr(align(8))]
+pub struct PathBuffer(pub [u8; 64]);
+
+pub enum StackPath<'a> {
+    Inline(&'a str),
     Heap(String),
 }
 
-impl StackPath {
+impl StackPath<'_> {
     #[inline]
     pub fn as_str(&self) -> &str {
         match self {
-            StackPath::Inline { buf, len } => unsafe { core::str::from_utf8_unchecked(&buf[..*len]) },
+            StackPath::Inline(s) => s,
             StackPath::Heap(s) => s.as_str(),
         }
     }
 }
 
-impl core::ops::Deref for StackPath {
+impl core::ops::Deref for StackPath<'_> {
     type Target = str;
     #[inline]
     fn deref(&self) -> &str {
@@ -44,20 +48,46 @@ impl core::ops::Deref for StackPath {
     }
 }
 
-pub fn user_path_to_stack(cpath: UserPtrRaw<u8>, vm: &mut crate::mm::vm::UserVmSpace) -> Result<StackPath, SysError> {
+#[inline]
+pub fn user_path_to_stack<'a>(
+    storage: &'a mut PathBuffer, cpath: UserPtrRaw<u8>, vm: &mut crate::mm::vm::UserVmSpace,
+) -> Result<StackPath<'a>, SysError> {
     if cpath.is_null() {
         return Err(SysError::EINVAL);
     }
-    let slice = cpath.cstr_slice(vm)?;
-    let path = slice.to_str().map_err(|_| SysError::EINVAL)?;
-    let bytes = path.as_bytes();
-    if bytes.len() <= 64 {
-        let mut buf = [0u8; 64];
-        buf[..bytes.len()].copy_from_slice(bytes);
-        Ok(StackPath::Inline { buf, len: bytes.len() })
-    } else {
-        Ok(StackPath::Heap(path.to_string()))
+    let buf = &mut storage.0;
+    if let Some((len, ascii)) = cpath.short_cstr(vm, buf)? {
+        let bytes = &buf[..len];
+        let s = if ascii {
+            // Each word of this local snapshot was checked for high bits.
+            unsafe { core::str::from_utf8_unchecked(bytes) }
+        } else {
+            core::str::from_utf8(bytes).map_err(|_| SysError::EINVAL)?
+        };
+        return Ok(StackPath::Inline(s));
     }
+    long_path(buf, cpath, vm)
+}
+
+#[inline(never)]
+fn long_path<'a>(
+    buf: &'a mut [u8; 64], cpath: UserPtrRaw<u8>, vm: &mut crate::mm::vm::UserVmSpace,
+) -> Result<StackPath<'a>, SysError> {
+    let slice = cpath.cstr_slice(vm)?;
+    let bytes = slice.to_ref();
+    if bytes.len() <= 64 {
+        buf[..bytes.len()].copy_from_slice(bytes);
+        let s = core::str::from_utf8(&buf[..bytes.len()]).map_err(|_| SysError::EINVAL)?;
+        Ok(StackPath::Inline(s))
+    } else {
+        String::from_utf8(bytes.to_vec()).map(StackPath::Heap).map_err(|_| SysError::EINVAL)
+    }
+}
+
+#[inline]
+pub(crate) fn split_parent(path: &str) -> Option<(&str, &str)> {
+    let i = path.as_bytes().iter().rposition(|&b| b == b'/')?;
+    Some((&path[..i], &path[i + 1..]))
 }
 
 /// Zero-allocation basename extraction

@@ -9,10 +9,23 @@ pub struct TmpDentry {
     inner: DentryInner,
 }
 
+// Arc header included. Crossing this limit doubles the buddy size class.
+const _: () = assert!(size_of::<TmpDentry>() + 2 * size_of::<usize>() <= 128);
+
 unsafe impl Send for TmpDentry {}
 unsafe impl Sync for TmpDentry {}
 
 impl TmpDentry {
+    /// Construct an unpublished regular file after reserving directory space.
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn new_child(
+        name: crate::fs::vfs::dentry::EntryName, parent: &Arc<dyn Dentry>, inode: Arc<dyn crate::fs::vfs::Inode>,
+    ) -> Result<Arc<dyn Dentry>, SysError> {
+        let child = Arc::try_new(Self { inner: DentryInner::positive(name, parent, inode) })
+            .map_err(|_| SysError::ENOMEM)?;
+        Ok(child)
+    }
+
     pub fn new(
         name: &str,
         parent: Option<Arc<dyn Dentry>>,
@@ -25,6 +38,7 @@ impl TmpDentry {
 }
 
 impl Dentry for TmpDentry {
+    fn stable_children(&self) -> bool { true }
     fn dentry_inner(&self) -> &DentryInner {
         &self.inner
     }
@@ -112,9 +126,9 @@ impl Dentry for TmpDentry {
         if !inode.inode_type().contains(InodeMode::DIR) {
             return Err(SysError::ENOTDIR)
         }
-        let neg_dentry = Arc::new(Self {
+        let neg_dentry = Arc::try_new(Self {
             inner: DentryInner::new(name, Some(self))
-        });
+        }).map_err(|_| SysError::ENOMEM)?;
         neg_dentry.set_state(DentryState::NEGATIVE);
         Ok(neg_dentry)
     }

@@ -13,6 +13,8 @@ use super::task::TaskControlBlock;
 pub struct FdTable {
     /// the inner table
     pub fd_table: Vec<Option<FdInfo>>,
+    // Positive hints only. A zero falls back to checking the actual file.
+    default_poll: [u8; MAX_FDS / 8],
     /// resource limit: max fds
     pub rlimit: RLimit,
 }
@@ -41,6 +43,7 @@ impl FdTable {
         
         Self { 
             fd_table: table,
+            default_poll: [0; MAX_FDS / 8],
             rlimit: RLimit { rlim_cur: MAX_FDS, rlim_max: MAX_FDS }
         }
     }
@@ -101,6 +104,30 @@ impl FdTable {
             SysError::EBADF
         })
     }
+    /// Borrow a descriptor without cloning the Arc (zero atomic RMW on fast sync I/O).
+    #[inline]
+    pub fn get_file_ref(&self, fd: usize) -> Result<&Arc<dyn File>, SysError> {
+        self.fd_table.get(fd)
+            .and_then(Option::as_ref)
+            .map(|info| &info.file)
+            .ok_or(SysError::EBADF)
+    }
+    #[inline]
+    pub fn get_readable_file_ref(&self, fd: usize) -> Result<&Arc<dyn File>, SysError> {
+        let file = self.get_file_ref(fd)?;
+        if file.flags().contains(OpenFlags::O_PATH) || !file.readable() {
+            return Err(SysError::EBADF);
+        }
+        Ok(file)
+    }
+    #[inline]
+    pub fn get_writable_file_ref(&self, fd: usize) -> Result<&Arc<dyn File>, SysError> {
+        let file = self.get_file_ref(fd)?;
+        if file.flags().contains(OpenFlags::O_PATH) || !file.writable() {
+            return Err(SysError::EBADF);
+        }
+        Ok(file)
+    }
     /// get the file using fd
     /// error if not found
     pub fn get_file(&self, fd: usize) -> Result<Arc<dyn File>, SysError> {
@@ -127,11 +154,43 @@ impl FdTable {
         Ok(file)
     }
 
+    pub fn default_poll_word(&self, index: usize) -> u64 {
+        let start = index * 8;
+        u64::from_le_bytes(self.default_poll[start..start + 8].try_into().unwrap())
+    }
+
+    #[inline]
+    pub fn default_poll_byte(&self, byte: usize) -> u8 {
+        self.default_poll[byte]
+    }
+
+    pub fn take_file(&mut self, fd: usize) -> Option<FdInfo> {
+        let info = self.fd_table.get_mut(fd)?.take()?;
+        if fd < MAX_FDS {
+            self.default_poll[fd / 8] &= !(1 << (fd % 8));
+        }
+        Some(info)
+    }
+
+    pub fn clear(&mut self) {
+        self.default_poll.fill(0);
+        self.fd_table.clear();
+    }
+
     /// put the file into given fd slot
     pub fn put_file(&mut self, fd: usize, fd_info: FdInfo) -> Result<(), SysError> {
         if fd >= self.fd_table.len() {
             log::warn!("[put_file] fd {} is not valid",fd);
             return Err(SysError::EBADF);
+        }
+        if fd < MAX_FDS {
+            let bit = 1 << (fd % 8);
+            let byte = &mut self.default_poll[fd / 8];
+            if fd_info.file.uses_default_poll() {
+                *byte |= bit;
+            } else {
+                *byte &= !bit;
+            }
         }
         self.fd_table[fd] = Some(fd_info);
         Ok(())
@@ -145,7 +204,7 @@ impl FdTable {
             log::warn!("[fs::remove_2] fd {} is not valid",fd);
             return Err(SysError::EBADF);
         } else {
-            self.fd_table[fd] = None;
+            self.take_file(fd);
             Ok(())
         } 
     }
@@ -182,7 +241,7 @@ impl FdTable {
             self.fd_table.try_reserve(new_len - self.fd_table.len()).map_err(|_| SysError::ENOMEM)?;
             self.fd_table.resize(new_len, None);
         }
-        self.fd_table[new_fd] = Some(FdInfo {file, flags});
+        self.put_file(new_fd, FdInfo {file, flags})?;
         Ok(new_fd)
     }
     /// call by dup3
@@ -192,7 +251,7 @@ impl FdTable {
         if self.fd_table.len() <= new_fd {
             self.fd_table.resize(new_fd.checked_add(1).ok_or(SysError::EMFILE)?, None);
         }
-        self.fd_table[new_fd] = Some(fd_info);
+        self.put_file(new_fd, fd_info)?;
         Ok(new_fd)
     }
     /// get rlimit
@@ -205,16 +264,20 @@ impl FdTable {
         if rlimit.rlim_max <= self.fd_table.len() {
             warn!("[Fd table]: set limit smaller than table size, truncate");
             self.fd_table.truncate(rlimit.rlim_max);
+            self.default_poll[rlimit.rlim_max.min(MAX_FDS) / 8..].fill(0);
         }
     }
     /// handle close-on-exec flag
     pub fn do_close_on_exec(&mut self) {
-        for fd_info in self.fd_table.iter_mut() {
+        for (index, fd_info) in self.fd_table.iter_mut().enumerate() {
             if let Some(fd) = fd_info {
                 if fd.flags.contains(FdFlags::CLOEXEC){
                     // let socket_file = &fd.file.clone().downcast_arc::<crate::net::socket::Socket>().unwrap_or_else(|_| {
                     //     panic!("Failed to downcast to socket::Socket")});
                     // log::info!("[do_close_on_exec]: file {:?} close on exec", socket_file.sk_type);
+                    if index < MAX_FDS {
+                        self.default_poll[index / 8] &= !(1 << (index % 8));
+                    }
                     *fd_info = None;
                 }
             }

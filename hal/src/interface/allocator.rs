@@ -3,6 +3,12 @@ use core::{cell::SyncUnsafeCell, ops::Range};
 use crate::{addr::PhysPageNum, common::FrameTracker};
 
 pub trait FrameAllocatorHal: Sync {
+    /// Clear the complete table before publishing its parent entry.
+    #[inline]
+    fn zero_frame(&self, bytes: &mut [u8]) {
+        bytes.fill(0);
+    }
+
     fn alloc(&self, cnt: usize) -> Option<Range<PhysPageNum>> {
         self.alloc_with_align(cnt, 0)
     }
@@ -41,6 +47,12 @@ static mut DYNAMIC_FRAME_ALLOCATOR: SyncUnsafeCell<&'static dyn FrameAllocatorHa
 pub struct DynamicFrameAllocator;
 
 impl FrameAllocatorHal for DynamicFrameAllocator {
+    fn zero_frame(&self, bytes: &mut [u8]) {
+        #[allow(static_mut_refs)]
+        let allocator = unsafe { *DYNAMIC_FRAME_ALLOCATOR.get() };
+        allocator.zero_frame(bytes);
+    }
+
     fn alloc_with_align(&self, cnt: usize, align_log2: usize) -> Option<Range<PhysPageNum>> {
         let allocator = unsafe {
             #[allow(static_mut_refs)]

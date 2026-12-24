@@ -27,6 +27,7 @@ pub struct UdpSocket {
     reuse_port_flag: AtomicBool,
     loopback: Arc<Inbox>,
     loopback_datagrams: AtomicU8,
+    received_local: AtomicBool,
     peer_cache: SpinLock<Option<PeerCache>>,
 }
 
@@ -44,6 +45,7 @@ impl UdpSocket {
             reuse_port_flag: AtomicBool::new(false),
             loopback: Arc::new(Inbox::new()),
             loopback_datagrams: AtomicU8::new(0),
+            received_local: AtomicBool::new(false),
             peer_cache: SpinLock::new(None),
         }
     }
@@ -143,25 +145,47 @@ impl UdpSocket {
         self.send_to(data, self.peer_addr()?).await
     }
 
+    /// None means no datagram was consumed. Some(true) means the packet
+    /// is already sent and the caller must yield once before returning.
+    #[inline]
+    fn deliver_local(&self, local: IpListenEndpoint, peer: IpEndpoint, data: &[u8]) -> Option<bool> {
+        let queued = udp_loopback::deliver_cached(local, peer, data, &self.peer_cache)?;
+        Some(queued >= 256 * 1024 ||
+            self.loopback_datagrams.fetch_add(1, Ordering::Relaxed) % LOOPBACK_SEND_BURST
+                == LOOPBACK_SEND_BURST - 1)
+    }
+
+    #[inline]
+    pub(crate) fn try_connected_write(&self, data: &[u8]) -> Option<bool> {
+        let peer = self.peer_addr().ok()?;
+        if peer.port == 0 || peer.addr != LOCAL_IPV4 || data.len() > 65507 {
+            return None;
+        }
+        let local = (*self.local_endpoint.read())?;
+        self.deliver_local(local, peer, data)
+    }
+
     pub async fn send_to(&self, data: &[u8], remote_endpoint: IpEndpoint) -> SockResult<usize> {
+        if data.len() > 65507 { return Err(SysError::EMSGSIZE); }
         if remote_endpoint.port == 0 || remote_endpoint.addr.is_unspecified() {
             return Err(SysError::EINVAL);
         }
-        if self.local_endpoint.read().is_none() {
-            self.bind(UNSPECIFIED_LISTEN_ENDPOINT)?;
-        }
-        let local = self.local_endpoint.read().ok_or(SysError::ENOTCONN)?;
-        if let Some(queued_bytes) = udp_loopback::deliver_cached(local, remote_endpoint, data, &self.peer_cache) {
-            if queued_bytes >= 256 * 1024
-                || self.loopback_datagrams.fetch_add(1, Ordering::Relaxed) % LOOPBACK_SEND_BURST
-                    == LOOPBACK_SEND_BURST - 1
-            {
+        let bound = *self.local_endpoint.read();
+        let local = match bound {
+            Some(local) => local,
+            None => {
+                self.bind(UNSPECIFIED_LISTEN_ENDPOINT)?;
+                self.local_endpoint.read().ok_or(SysError::ENOTCONN)?
+            }
+        };
+        if let Some(must_yield) = self.deliver_local(local, remote_endpoint, data) {
+            if must_yield {
                 yield_now().await;
             }
             return Ok(data.len());
         }
         let waker = get_waker().await;
-        let bytes = self.block_on(|| {
+        let bytes = self.send_when_ready(|| {
             SOCKET_SET.with_socket_mut::<smoltcp::socket::udp::Socket,_,_>(self.handle, |socket| {
                 if socket.can_send() {
                     socket
@@ -217,7 +241,9 @@ impl UdpSocket {
         if self.local_endpoint.read().is_none() {
             return None;
         }
-        self.loopback.try_direct(data, cap)
+        let datagram = self.loopback.try_direct(data, cap)?;
+        self.received_local.store(true, Ordering::Relaxed);
+        Some(datagram)
     }
 
     pub async fn recv(&self, data: &mut [u8]) -> SockResult<(usize, IpEndpoint)> {
@@ -226,39 +252,56 @@ impl UdpSocket {
             return Err(SysError::ENOTCONN);
         }
         if let Some(datagram) = self.loopback.try_receive(data) {
+            self.received_local.store(true, Ordering::Relaxed);
             return Ok(datagram);
         }
         let waker = get_waker().await;
-        let result = self.block_on(||{
+        loop {
+            let blocking = !self.is_nonblocking();
             if let Some(datagram) = self.loopback.receive(data, &waker) {
+                self.received_local.store(true, Ordering::Relaxed);
                 return Ok(datagram);
             }
-            SOCKET_SET.with_socket_mut::<smoltcp::socket::udp::Socket,_,_>(self.handle, |socket|{
+            // A local sender wakes the reader directly. Only defer scanning
+            // the NIC if a near-term network poll is already scheduled.
+            let defer_nic = blocking && self.received_local.load(Ordering::Relaxed)
+                && !super::raw::observes_udp() && super::NetPollTimer::idle_poll_armed();
+            let timestamp = (blocking && !defer_nic).then(|| SOCKET_SET.poll_interfaces());
+            let received = SOCKET_SET.with_socket_mut::<udp::Socket, _, _>(self.handle, |socket| {
                 if socket.can_recv() {
-                    match socket.recv_slice(data) {
-                        Ok((len,meta)) => {
-                            Ok((len, meta.endpoint))
-                        },
-                        Err(e) => {
-                            log::debug!("[UdpSocket::recv] socket {} recv_slice error: {}",self.handle, e);
-                            return Err(SysError::EAGAIN);
-                        }
-                    }
-                }else if !socket.is_open() {
-                    log::debug!("UdpSocket {}: recv() failed, not connected", self.handle);
+                    return socket.recv_slice(data).map(|(n, meta)| (n, meta.endpoint))
+                        .map_err(|_| SysError::EAGAIN);
+                }
+                if !socket.is_open() {
                     return Err(SysError::ENOTCONN);
-                }else {
-                    log::debug!("[recv_impl] {} no more data, register waker and suspend now", self.handle);
-                    socket.register_recv_waker(&waker);
-                    return Err(SysError::EAGAIN);
-                } 
-            })
-        }).await;
-        if matches!(result, Ok((_, endpoint)) if endpoint.addr != LOCAL_IPV4) {
-            yield_now().await;
+                }
+                socket.register_recv_waker(&waker);
+                Err(SysError::EAGAIN)
+            });
+            if let Some(timestamp) = timestamp {
+                SOCKET_SET.check_poll(timestamp);
+            }
+            match received {
+                Ok(datagram) => {
+                    self.received_local.store(false, Ordering::Relaxed);
+                    if datagram.1.addr != LOCAL_IPV4 {
+                        yield_now().await;
+                    }
+                    return Ok(datagram);
+                }
+                Err(SysError::EAGAIN) if blocking => {
+                    // If the timer fired during registration, recheck both
+                    // queues before sleeping with no poll outstanding.
+                    if defer_nic && !super::NetPollTimer::idle_poll_armed() {
+                        continue;
+                    }
+                    wait_for_socket().await?;
+                }
+                Err(error) => return Err(error),
+            }
         }
-        result
     }
+
     pub fn shutdown(&self) -> SockResult<()> {
         if let Some(endpoint) = self.local_endpoint.read().as_ref() {
             udp_loopback::unregister(&self.loopback, endpoint.port);
@@ -272,6 +315,10 @@ impl UdpSocket {
         Ok(())
     }
     pub async fn poll(&self) -> PollState {
+        self.poll_now(&get_waker().await)
+    }
+
+    pub(super) fn poll_now(&self, waker: &core::task::Waker) -> PollState {
         if self.local_endpoint.read().is_none() {
             return PollState{
                 readable: false,
@@ -279,8 +326,7 @@ impl UdpSocket {
                 hangup: false,
             };
         }
-        let waker = get_waker().await;
-        let local_readable = self.loopback.readable(&waker);
+        let local_readable = self.loopback.readable(waker);
         SOCKET_SET.with_socket_mut::<smoltcp::socket::udp::Socket, _, _>(self.handle, |socket|{
             let readable = local_readable || socket.can_recv();
             let writable = socket.can_send();
@@ -326,37 +372,34 @@ impl UdpSocket {
         Err(SysError::EADDRINUSE)
     }
 
-    async fn block_on<F, R>(&self, mut f: F) -> SockResult<R>
+    async fn send_when_ready<F, R>(&self, mut send: F) -> SockResult<R>
     where
         F: FnMut() -> SockResult<R>,
     {
         if self.is_nonblocking() {
-            f()
-        }else {
-            loop {
-                let timestamp = SOCKET_SET.poll_interfaces();
-                let ret = f();
-                SOCKET_SET.check_poll(timestamp);
-                match ret {
-                    Ok(r) => return Ok(r),
-                    Err(SysError::EAGAIN) => {
-                        log::debug!("[UdpSocket::block_on] handle, EAGAIN, suspend now");
-                        suspend_now().await;
-                        let task = current_task().unwrap();
-                        let has_signal_flag = task.with_sig_manager(|sig_manager| {
-                            let block_sig = sig_manager.blocked_sigs;
-                            sig_manager.check_pending_flag(!block_sig)
-                        });
-                        if has_signal_flag {
-                            log::debug!("[block_on] has signal flag, return EINTR");
-                            return Err(SysError::EINTR);
-                        }
-                    }
-                    Err(e) => return Err(e),
-                }
+            return send();
+        }
+        loop {
+            let timestamp = SOCKET_SET.poll_interfaces();
+            let result = send();
+            SOCKET_SET.check_poll(timestamp);
+            match result {
+                Err(SysError::EAGAIN) => wait_for_socket().await?,
+                other => return other,
             }
         }
     }
+}
+
+async fn wait_for_socket() -> SockResult<()> {
+    suspend_now().await;
+    let task = current_task().unwrap();
+    if task.signal_work.load(Ordering::Acquire)
+        && task.with_sig_manager(|manager| manager.check_pending_flag(!manager.blocked_sigs))
+    {
+        return Err(SysError::EINTR);
+    }
+    Ok(())
 }
 
 impl Drop for UdpSocket {
