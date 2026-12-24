@@ -159,6 +159,13 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTra
         task.get_trap_cx().set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
         return None;
     }
+    if syscall_id == SYSCALL_RT_SIGRETURN as usize {
+        // This syscall restores the entire frame, including the return
+        // register. Use its restored value just like sync_syscall does.
+        let result = crate::syscall::sys_rt_sigreturn();
+        task.get_trap_cx().set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
+        return None;
+    }
     let Some(id) = crate::syscall::SyscallId::from_repr(syscall_id) else {
         log::warn!("Syscall number not included: {syscall_id}");
         cx.set_ret_nth(0, (-SysError::ENOSYS.code()) as usize);

@@ -73,6 +73,10 @@ impl EntryName {
                 [a] => return bytes[0] == *a,
                 [a, b] => return bytes[0] == *a && bytes[1] == *b,
                 [a, b, c] => return bytes[0] == *a && bytes[1] == *b && bytes[2] == *c,
+                [a, b, c, d] => return bytes[..4] == [*a, *b, *c, *d],
+                [a, b, c, d, e] => return bytes[..5] == [*a, *b, *c, *d, *e],
+                [a, b, c, d, e, f] => return bytes[..6] == [*a, *b, *c, *d, *e, *f],
+                [a, b, c, d, e, f, g] => return *bytes == [*a, *b, *c, *d, *e, *f, *g],
                 _ => {}
             }
         }
@@ -89,11 +93,11 @@ impl From<&str> for EntryName {
                 [a] => [*a, 0, 0, 0, 0, 0, 0],
                 [a, b] => [*a, *b, 0, 0, 0, 0, 0],
                 [a, b, c] => [*a, *b, *c, 0, 0, 0, 0],
-                rest => {
-                    let mut bytes = [0; 7];
-                    bytes[..len].copy_from_slice(rest);
-                    bytes
-                }
+                [a, b, c, d] => [*a, *b, *c, *d, 0, 0, 0],
+                [a, b, c, d, e] => [*a, *b, *c, *d, *e, 0, 0],
+                [a, b, c, d, e, f] => [*a, *b, *c, *d, *e, *f, 0],
+                [a, b, c, d, e, f, g] => [*a, *b, *c, *d, *e, *f, *g],
+                _ => [0; 7],
             };
             Self(NameStorage::Inline(len as u8, bytes))
         } else {

@@ -1746,50 +1746,28 @@ fn map_anon_fault(
     vpn: VirtPageNum,
     access: PageFaultAccessType,
 ) -> Result<(), ()> {
-    // Sparse allocators often write a pair of pages at each allocation
-    // boundary. Require three consecutive predecessors before prefetching.
-    // A tree's total population does not establish sequential access.
+    // A sparse allocation often touches just its boundaries. Keep the
+    // insertion position while looking back, avoiding a second tree
+    // descent for the overwhelmingly common isolated page.
     const MAX_RUN: usize = 32;
     let available = (vma.range_va.end.ceil().0 - vpn.0).min(512 - (vpn.0 & 511));
-    // A growing heap often faults on the very last page every time
-    // brk advances. Append via the rightmost cursor without searching
-    // all keys. Interior holes and existing translations fall back.
-    if available == 1 && vma.vma_type == UserVmAreaType::Heap
-        && access.contains(PageFaultAccessType::WRITE)
-        && vma.frames.last_key_value().is_none_or(|(&last, _)| last < vpn)
-    {
-        let frame = FrameAllocator.alloc_tracker(1).ok_or(())?;
-        crate::utils::fast_zero(frame.range_ppn.get_slice_mut::<u8>());
-        let ppn = frame.range_ppn.start;
-        let mut cursor = vma.frames.upper_bound_mut(core::ops::Bound::Unbounded);
-        cursor.insert_before(vpn, StrongArc::new(frame)).map_err(|_| ())?;
-        let mapped = table.map(vpn, ppn, vma.map_perm, PageLevel::Small);
-        let Ok(entry) = mapped else {
-            cursor.remove_prev();
-            return Err(());
-        };
-        entry.set_dirty(true);
-        #[cfg(target_arch = "loongarch64")]
-        invalidate_installed_pairs(vpn, 1);
-        return Ok(());
-    }
-    if available > 1 && vma.frames.len() >= 3 && vpn.0 >= vma.range_va.start.floor().0 + 3
-        && !vma.map_flags.contains(MapFlags::SHARED)
-        && vma.frames.range(..vpn).rev().nth(2).is_some_and(|(first, _)| first.0 + 3 == vpn.0)
-    {
-        let count = available.min(if vma.frames.len() >= 16 { MAX_RUN } else { 8 });
-        let mut perm = vma.map_perm;
-        let write = access.contains(PageFaultAccessType::WRITE);
+    let population = vma.frames.len();
+    let mut cursor = vma.frames.lower_bound_mut(core::ops::Bound::Included(&vpn));
+    let sequential = if available > 1 && population >= 3 && !vma.map_flags.contains(MapFlags::SHARED) {
+        let mut before = cursor.as_cursor();
+        (1..=3).all(|distance| before.prev().is_some_and(|(&page, _)| page + distance == vpn))
+    } else {
+        false
+    };
+    let write = access.contains(PageFaultAccessType::WRITE);
+    let mut perm = vma.map_perm;
+    if !write { perm.remove(MapPerm::W); }
+    if sequential {
+        let count = available.min(if population >= 16 { MAX_RUN } else { 8 });
         let mut slots = [const { None }; MAX_RUN];
         if write {
             crate::mm::allocator::reserve_fault_frames(&mut slots[..count]);
-        } else {
-            perm.remove(MapPerm::W);
         }
-        // The table supplies monotonically increasing VPNs. Keep one
-        // cursor per run and refuse to replace an existing frame, even
-        // if the corresponding hardware PTE happens to be invalid.
-        let mut cursor = vma.frames.lower_bound_mut(core::ops::Bound::Included(&vpn));
         let installed = table.map_vacant_run(vpn, count, perm, write, |page| {
             let frame = if write {
                 let frame = slots[page.0 - vpn.0].take()?;
@@ -1808,7 +1786,24 @@ fn map_anon_fault(
             return Ok(());
         }
     }
-    PageFaultProcessor::map_zero_page(table, vpn, access, vma.map_perm, &mut vma.frames, true)
+    // Publish only after securing the VPN in the frame map. Do not
+    // overwrite an existing mapping even on a speculative heap fault.
+    let frame = if write {
+        let frame = FrameAllocator.alloc_tracker(1).ok_or(())?;
+        crate::utils::fast_zero(frame.range_ppn.get_slice_mut::<u8>());
+        StrongArc::new(frame)
+    } else {
+        ZERO_PAGE_ARC.clone()
+    };
+    let ppn = frame.range_ppn.start;
+    cursor.insert_before(vpn, frame).map_err(|_| ())?;
+    if table.map_vacant_run(vpn, 1, perm, write, |_| Some(ppn)) == 0 {
+        cursor.remove_prev();
+        return Err(());
+    }
+    #[cfg(target_arch = "loongarch64")]
+    invalidate_installed_pairs(vpn, 1);
+    Ok(())
 }
 
 impl UserLazyFaultHandler for UserHeapHandler {

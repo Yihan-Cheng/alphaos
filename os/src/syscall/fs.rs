@@ -469,7 +469,6 @@ fn create_resident_file(
 /// If pathname is absolute, then dirfd is ignored.
 pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> SysResult {
     let open_flags = OpenFlags::from_bits_truncate(flags as i32);
-    let at_flags = AtFlags::from_bits_truncate(flags as i32);
     let task = current_task().unwrap();
     let mut storage = PathBuffer([0; 64]);
     let path = user_path_to_stack(&mut storage,
@@ -485,6 +484,13 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> S
             return publish_open_file(task, file, open_flags);
         }
     }
+    open_resolved(task, dirfd, path_str, open_flags, AtFlags::from_bits_truncate(flags), mode)
+}
+
+#[inline(never)]
+fn open_resolved(task: &Arc<TaskControlBlock>, dirfd: isize, path_str: &str, open_flags: OpenFlags,
+    at_flags: AtFlags, mode: u32) -> SysResult
+{
     let dentry = lookup_path(task, dirfd, path_str, at_flags)?;
     let mut created = false;
     if open_flags.contains(OpenFlags::O_CREAT) {
