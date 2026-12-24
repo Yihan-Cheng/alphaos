@@ -29,6 +29,7 @@
 | P12 | 杨启明（Codex） | B 隔离整合延续 P01 磁盘回收和 P06 drain_for，移植 B 原有 futex 重排超时清理，限 syscall/futex.rs 等待、重排和专项 | 保留 Wave25 的快速唤醒与队列复用，核对两次重排和无残留 | b-wave25-2790@002f655 + P11，未合入队友线 |
 | P13 | 杨启明（Codex） | B 线 LA64 动态加载器别名与脚本失败状态，限 user/src/bin/contest_init.sh 现有链接和错误输出，保持原测试编排 | 自编动态调度探针、公开 cyclictest 与 IOzone | b-wave25-2790 本地隔离 |
 | P14 | 杨启明（Codex） | B 线更新到 Wave28，移植 P11–13 并核对 statx、连续映射、tmpfs 读与子进程执行错误，限 B 线原范围及 fs/tmpfs/inode.rs 的 read_cached、fs/page/cache.rs 和 ELF 加载 | 比较新基线与候选，双架构范围回归 | b-wave28-2790@f59f3e8，本地独立，不改 Express-lane |
+| P15 | 杨启明（Codex） | B 独立线双架构环回与 I/O，限 net/udp_loopback.rs 的载荷复用、utils/mod.rs 及 bulk_la64.S 的分段复制、ring_buffer 和 tmpfs 读写路径，联查小文件删除与内存释放 | 同时钟网络、文件对照，数据完整性与压力回归 | b-wave28-2790@f59f3e8 + P14，本地隔离，不改队友分支或全局机制 |
 
 ### 同时开发时怎么配合
 
