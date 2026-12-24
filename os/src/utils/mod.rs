@@ -18,6 +18,9 @@ pub use ring_buffer::*;
 pub use macro_utils::*;
 pub use round::*;
 
+#[cfg(target_arch = "riscv64")]
+core::arch::global_asm!(include_str!("bulk_rv64.S"));
+
 #[cfg(target_arch = "loongarch64")]
 core::arch::global_asm!(include_str!("bulk_la64.S"));
 
@@ -76,6 +79,18 @@ pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
     if len >= 64 && (((d as usize) | (s as usize)) & 7) == 0 {
         let mut rem = len;
         unsafe {
+            #[cfg(target_arch = "riscv64")]
+            if rem >= 512 {
+                unsafe extern "C" {
+                    fn alpha_copy_rv64(dst: *mut u8, src: *const u8, size: usize);
+                }
+                let bytes = rem & !511;
+                alpha_copy_rv64(d, s, bytes);
+                rem -= bytes;
+                if rem == 0 { return; }
+                d = d.add(bytes);
+                s = s.add(bytes);
+            }
             while rem >= 128 {
                 let d64 = d as *mut u64;
                 let s64 = s as *const u64;

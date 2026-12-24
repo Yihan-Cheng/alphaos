@@ -1596,9 +1596,7 @@ impl UserLazyFaultHandler for UserStackHandler {
 #[inline]
 fn invalidate_installed_pairs(start: VirtPageNum, count: usize) {
     if count == 0 { return; }
-    for index in ((start.0 & !1)..start.0 + count).step_by(2) {
-        unsafe { Instruction::tlb_flush_addr(VirtPageNum(index).start_addr().0); }
-    }
+    unsafe { Instruction::invalidate_pairs(start.0, start.0 + count); }
 }
 
 // First touches stay lazy. A sequential run stops at a mapped page,

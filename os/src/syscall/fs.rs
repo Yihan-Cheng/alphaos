@@ -390,12 +390,12 @@ fn create_resident_file(
     let parent_inode = parent.inode().ok_or(SysError::ENOENT)?;
     let Some(dir) = parent_inode.downcast_ref::<TmpInode>() else { return Ok(None); };
     let (mode, gid) = creation_attrs(task, mode, InodeMode::FILE, dir);
-    let inode = dir.create(name, mode)?;
+    let (inode, mount) = dir.create_open(mode)?;
     inode.inode_inner().set_uid(task.euid() as u32);
     inode.inode_inner().set_gid(gid);
     let key: Arc<str> = Arc::from(name);
     let child = TmpDentry::new_child(key.clone(), &parent, inode.clone())?;
-    let file = crate::fs::tmpfs::file::TmpFile::with_inode(child.clone(), flags, Some(inode));
+    let file = crate::fs::tmpfs::file::TmpFile::on_mount(child.clone(), flags, Some(inode), Some(mount));
     let file = Arc::try_new(file).map_err(|_| SysError::ENOMEM)?;
     entry.insert_hashed_nocheck(hash, key, child);
     Ok(Some(file))

@@ -18,6 +18,24 @@ alpha_bulk_la64:
     slli.d $a3, $a3, 5
     .word 0x2cc000e0 # xvst xr0, a3, 0 (also saves f0)
     beqz $a1, .Lclear
+    # Handle each 2 KiB group with a single loop branch. Offsets remain
+    # in the signed 12-bit immediate range. Keep the original 512 B tail.
+    srli.d $t2, $a2, 11
+    beqz $t2, .Lcopy
+    andi $a2, $a2, 2047
+    ori $t5, $zero, 2048
+.Llarge_copy:
+    .set big_copy_off, 0
+    .rept 64
+    .word 0x2c8000a0 + (big_copy_off << 10)
+    .word 0x2cc00080 + (big_copy_off << 10)
+    .set big_copy_off, big_copy_off + 32
+    .endr
+    add.d $a1, $a1, $t5
+    add.d $a0, $a0, $t5
+    addi.d $t2, $t2, -1
+    bnez $t2, .Llarge_copy
+    beqz $a2, .Ldone
 .Lcopy:
     .set copy_off, 0
     .rept 16
@@ -32,6 +50,20 @@ alpha_bulk_la64:
     b .Ldone
 .Lclear:
     .word 0x75270000 # xvxor.v xr0, xr0, xr0
+    srli.d $t2, $a2, 11
+    beqz $t2, .Lzero
+    andi $a2, $a2, 2047
+    ori $t5, $zero, 2048
+.Llarge_zero:
+    .set big_zero_off, 0
+    .rept 64
+    .word 0x2cc00080 + (big_zero_off << 10)
+    .set big_zero_off, big_zero_off + 32
+    .endr
+    add.d $a0, $a0, $t5
+    addi.d $t2, $t2, -1
+    bnez $t2, .Llarge_zero
+    beqz $a2, .Ldone
 .Lzero:
     .set zero_off, 0
     .rept 16

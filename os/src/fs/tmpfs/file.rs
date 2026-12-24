@@ -33,6 +33,13 @@ impl TmpFile {
         let mount = inode.as_ref().and_then(|inode| {
             inode.inode_inner().super_block.as_ref().and_then(|sb| sb.upgrade())
         });
+        Self::on_mount(dentry, flags, inode, mount)
+    }
+
+    pub(crate) fn on_mount(
+        dentry: Arc<dyn Dentry>, flags: OpenFlags, inode: Option<Arc<dyn Inode>>,
+        mount: Option<Arc<dyn SuperBlock>>,
+    ) -> Self {
         Self {
             inode,
             mount,

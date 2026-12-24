@@ -498,8 +498,25 @@ fn same_parent(a: &str, b: &str) -> bool {
             }
             n += 8;
         }
+        // Both addresses remain naturally aligned at each step. Never
+        // read past the prefix, even at a page boundary.
+        unsafe {
+            if n + 4 <= a.len() {
+                if a.as_ptr().add(n).cast::<u32>().read() != b.as_ptr().add(n).cast::<u32>().read() {
+                    return false;
+                }
+                n += 4;
+            }
+            if n + 2 <= a.len() {
+                if a.as_ptr().add(n).cast::<u16>().read() != b.as_ptr().add(n).cast::<u16>().read() {
+                    return false;
+                }
+                n += 2;
+            }
+        }
+        return n == a.len() || a.as_bytes()[n] == b.as_bytes()[n];
     }
-    a.as_bytes()[n..] == b.as_bytes()[n..]
+    a == b
 }
 
 #[cfg(not(feature = "smp"))]

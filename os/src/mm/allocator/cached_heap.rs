@@ -59,16 +59,16 @@ impl CachedHeap {
     // Otherwise two users of one size class can unbalance its statistics.
     #[inline(always)]
     fn class(layout: Layout) -> Option<usize> {
-        let size = layout.size().max(layout.align()).max(1 << MIN_ORDER);
-        if size > 1 << 14 {
-            return None;
+        // Alignment is nonzero, and the first bucket already rounds up
+        // to a machine word. Resolve small objects with a single lookup.
+        let last = layout.size().max(layout.align()) - 1;
+        if last < 256 << MIN_ORDER {
+            return Some(ORDER[last >> MIN_ORDER] as usize);
         }
-        let units = (size - 1) >> MIN_ORDER;
-        Some(if units < 256 {
-            ORDER[units] as usize
-        } else {
-            5 + ORDER[units >> 5] as usize
-        })
+        if last < 1 << 14 {
+            return Some(5 + ORDER[last >> (MIN_ORDER + 5)] as usize);
+        }
+        None
     }
 
     #[inline(always)]
@@ -167,14 +167,29 @@ impl CachedHeap {
     }
 
     #[inline(always)]
-    pub(super) unsafe fn dealloc(&mut self, ptr: NonNull<u8>, mut layout: Layout) {
+    unsafe fn push(&mut self, ptr: NonNull<u8>, class: usize) {
+        *ptr.as_ptr().cast::<usize>() = self.heads[class];
+        self.heads[class] = ptr.as_ptr() as usize;
+        self.counts[class] += 1;
+    }
+
+    #[inline(always)]
+    pub(super) unsafe fn dealloc(&mut self, ptr: NonNull<u8>, layout: Layout) {
+        // Tiny objects have no spill threshold. Move the larger-layout
+        // checks and buddy calls outside the IRQ-masked fast path's body.
+        let last = layout.size().max(layout.align()) - 1;
+        if last < 512 {
+            self.push(ptr, ORDER[last >> MIN_ORDER] as usize);
+        } else {
+            self.dealloc_large(ptr, layout);
+        }
+    }
+
+    #[inline(never)]
+    unsafe fn dealloc_large(&mut self, ptr: NonNull<u8>, mut layout: Layout) {
         if let Some(class) = Self::class(layout) {
             if self.counts[class] < class_cap(class) {
-                let addr = ptr.as_ptr() as usize;
-                *(addr as *mut usize) = self.heads[class];
-                self.heads[class] = addr;
-                self.counts[class] += 1;
-                return;
+                return self.push(ptr, class);
             }
             layout = Self::layout(class);
         }

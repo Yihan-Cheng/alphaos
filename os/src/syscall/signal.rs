@@ -280,7 +280,7 @@ pub fn sys_rt_sigprocmask(
     if sigsetsize != core::mem::size_of::<SigSet>() {
         return Err(SysError::EINVAL);
     }
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     let mut sig_manager = task.sig_manager.lock();
     if !old_set.is_null() {
         UserPtrRaw::new(old_set)

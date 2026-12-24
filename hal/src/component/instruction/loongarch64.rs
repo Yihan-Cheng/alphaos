@@ -8,6 +8,20 @@ const POWEROFF_VALUE: u8 = 0x34;
 
 use super::{Instruction, InstructionHal};
 
+impl Instruction {
+    /// Publish a run of PTE updates with one barrier. Each INVTLB still
+    /// covers both halves of its pair, including a cached invalid sibling.
+    #[inline]
+    pub unsafe fn invalidate_pairs(first: usize, end: usize) {
+        let asid = register::asid::read().asid();
+        core::arch::asm!("dbar 0", options(nostack));
+        for vpn in ((first & !1)..end).step_by(2) {
+            core::arch::asm!("invtlb 0x5, {asid}, {addr}",
+                asid = in(reg) asid, addr = in(reg) vpn << 12, options(nostack));
+        }
+    }
+}
+
 impl InstructionHal for Instruction {
     unsafe fn tlb_flush_addr(vaddr: usize) {
         let cur_asid = register::asid::read().asid();

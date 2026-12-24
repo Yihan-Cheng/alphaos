@@ -84,6 +84,26 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTra
         cx.set_ret_nth(0, result as usize);
         return (result == -SysError::EINTR.code()).then_some(PendingTrap::Interrupted);
     }
+    // These descriptor operations never suspend. Keep the original VFS
+    // entry points, including their access checks and error translation.
+    if syscall_id == SYSCALL_UNLINKAT as usize || syscall_id == SYSCALL_OPENAT as usize
+        || syscall_id == SYSCALL_CLOSE as usize {
+        let _sum = SumGuard::new();
+        let fd = cx.syscall_arg_nth(0);
+        let result = if syscall_id == SYSCALL_CLOSE as usize {
+            crate::syscall::sys_close(fd)
+        } else {
+            let path = cx.syscall_arg_nth(1) as *const u8;
+            let flags = cx.syscall_arg_nth(2) as i32;
+            if syscall_id == SYSCALL_UNLINKAT as usize {
+                crate::syscall::sys_unlinkat(fd as isize, path, flags)
+            } else {
+                crate::syscall::sys_openat(fd as isize, path, flags, cx.syscall_arg_nth(3) as u32)
+            }
+        };
+        task.get_trap_cx().set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
+        return None;
+    }
     let Some(id) = crate::syscall::SyscallId::from_repr(syscall_id) else {
         log::warn!("Syscall number not included: {syscall_id}");
         cx.set_ret_nth(0, (-SysError::ENOSYS.code()) as usize);

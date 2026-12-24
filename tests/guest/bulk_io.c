@@ -84,6 +84,17 @@ int main(void)
     CHECK(view[100*4096] == 77);
     CHECK(pread(fd,dst,len,0) == len && !memcmp(src+3,dst,len));
     CHECK(!munmap(view, len));
+    static const unsigned sizes[] = {511,512,513,1023,1024,1536,2047,2048,2049,2560,3584,4095,4096,4097,8193};
+    for (size_t i=0; i<sizeof sizes/sizeof sizes[0]; ++i) {
+        unsigned n = sizes[i];
+        for (unsigned j=0; j<8; ++j) {
+            unsigned char *p = dst + 8 + j;
+            memset(p-1, 0xab, n+2);
+            CHECK(pread(fd, p, n, 0) == n);
+            CHECK(!memcmp(src+3,p,n) && p[-1] == 0xab && p[n] == 0xab);
+        }
+    }
+    puts("BULK PASS 120 copy lengths and alignments");
     puts("BULK PASS unaligned bytes, resident mmap and private COW");
     for (int i = 0; i < nfiles; i++) {
         snprintf(path, sizeof path, "/var/tmp/alpha-io/%d", i);

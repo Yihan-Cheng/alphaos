@@ -104,6 +104,21 @@ impl TmpInode {
         }
     }
 
+    /// Check the live mount flags and transfer the same mount reference
+    /// into the new open file. No second downgrade/upgrade on this path.
+    pub(crate) fn create_open(&self, mode: InodeMode)
+        -> Result<(Arc<Self>, Arc<dyn SuperBlock>), SysError>
+    {
+        let weak = self.inner.super_block.as_ref().ok_or(SysError::ENOENT)?;
+        let mount = weak.upgrade().ok_or(SysError::ENOENT)?;
+        if mount.inner().mount_flags().contains(crate::fs::vfs::fstype::MountFlags::MS_RDONLY) {
+            return Err(SysError::EROFS);
+        }
+        let inode = Arc::try_new(Self::with_seals(weak.clone(), mode, None, self.quota.clone()))
+            .map_err(|_| SysError::ENOMEM)?;
+        Ok((inode, mount))
+    }
+
     fn extras(&self) -> &TmpExtras {
         self.extras.call_once(|| Box::new(TmpExtras {
             symlink_path: SpinLock::new(String::new()),
