@@ -145,7 +145,28 @@ impl UdpSocket {
         self.send_to(data, self.peer_addr()?).await
     }
 
+    /// None means no datagram was consumed. Some(true) means the packet
+    /// is already sent and the caller must yield once before returning.
+    #[inline]
+    fn deliver_local(&self, local: IpListenEndpoint, peer: IpEndpoint, data: &[u8]) -> Option<bool> {
+        let queued = udp_loopback::deliver_cached(local, peer, data, &self.peer_cache)?;
+        Some(queued >= 256 * 1024 ||
+            self.loopback_datagrams.fetch_add(1, Ordering::Relaxed) % LOOPBACK_SEND_BURST
+                == LOOPBACK_SEND_BURST - 1)
+    }
+
+    #[inline]
+    pub(crate) fn try_connected_write(&self, data: &[u8]) -> Option<bool> {
+        let peer = self.peer_addr().ok()?;
+        if peer.port == 0 || peer.addr != LOCAL_IPV4 || data.len() > 65507 {
+            return None;
+        }
+        let local = (*self.local_endpoint.read())?;
+        self.deliver_local(local, peer, data)
+    }
+
     pub async fn send_to(&self, data: &[u8], remote_endpoint: IpEndpoint) -> SockResult<usize> {
+        if data.len() > 65507 { return Err(SysError::EMSGSIZE); }
         if remote_endpoint.port == 0 || remote_endpoint.addr.is_unspecified() {
             return Err(SysError::EINVAL);
         }
@@ -157,11 +178,8 @@ impl UdpSocket {
                 self.local_endpoint.read().ok_or(SysError::ENOTCONN)?
             }
         };
-        if let Some(queued_bytes) = udp_loopback::deliver_cached(local, remote_endpoint, data, &self.peer_cache) {
-            if queued_bytes >= 256 * 1024
-                || self.loopback_datagrams.fetch_add(1, Ordering::Relaxed) % LOOPBACK_SEND_BURST
-                    == LOOPBACK_SEND_BURST - 1
-            {
+        if let Some(must_yield) = self.deliver_local(local, remote_endpoint, data) {
+            if must_yield {
                 yield_now().await;
             }
             return Ok(data.len());

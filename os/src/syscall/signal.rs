@@ -281,23 +281,27 @@ pub fn sys_rt_sigprocmask(
         return Err(SysError::EINVAL);
     }
     let task = current_task().unwrap();
+    // set and old_set may be the same user address. Copy the input
+    // before writing the previous mask, and lock this VM just once.
     let mut sig_manager = task.sig_manager.lock();
+    let mut vm = task.get_vm_space().lock();
+    let mask = if set.is_null() {
+        None
+    } else {
+        if !matches!(how, SIGBLOCK | SIGUNBLOCK | SIGSETMASK) {
+            return Err(SysError::EINVAL);
+        }
+        let bits = *UserPtrRaw::new(set as *const usize)
+            .ensure_read(&mut vm).ok_or(SysError::EFAULT)?.to_ref();
+        Some(SigSet::from_bits_truncate(bits))
+    };
     if !old_set.is_null() {
         UserPtrRaw::new(old_set)
-            .ensure_write(&mut task.get_vm_space().lock())
+            .ensure_write(&mut vm)
             .ok_or(SysError::EFAULT)?
             .write(sig_manager.blocked_sigs);
     }
-    if set.is_null() {
-        return Ok(0);
-    }
-
-    let raw_mask = *UserPtrRaw::new(set as *const usize)
-        .ensure_read(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?
-        .to_ref();
-    let mut new_sig_mask = SigSet::from_bits_truncate(raw_mask);
-    new_sig_mask.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
+    let Some(new_sig_mask) = mask else { return Ok(0); };
 
     match how {
         SIGBLOCK => {

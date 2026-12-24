@@ -42,7 +42,66 @@ impl core::hash::Hasher for NameHasher {
     fn finish(&self) -> u64 { self.0.finish() }
 }
 
-type ChildMap = HashMap<Arc<str>, Arc<dyn Dentry>, core::hash::BuildHasherDefault<NameHasher>>;
+/// Keep short names in the same space as a shared string. The directory
+/// key and dentry each own their name even after unlink or relocation.
+#[derive(Clone, Eq, PartialEq)]
+pub struct EntryName(NameStorage);
+
+#[derive(Clone, Eq, PartialEq)]
+enum NameStorage {
+    Inline(u8, [u8; 7]),
+    Shared(Arc<str>),
+}
+
+const _: () = assert!(size_of::<EntryName>() == size_of::<Arc<str>>());
+
+impl From<&str> for EntryName {
+    #[inline]
+    fn from(name: &str) -> Self {
+        let len = name.len();
+        if len <= 7 {
+            let mut bytes = [0; 7];
+            bytes[..len].copy_from_slice(name.as_bytes());
+            Self(NameStorage::Inline(len as u8, bytes))
+        } else {
+            Self(NameStorage::Shared(Arc::from(name)))
+        }
+    }
+}
+
+impl core::ops::Deref for EntryName {
+    type Target = str;
+    #[inline]
+    fn deref(&self) -> &str {
+        match &self.0 {
+            // Only From<&str> constructs this variant. The entire input
+            // fits in bytes, so the prefix never splits a UTF-8 sequence.
+            NameStorage::Inline(len, bytes) => unsafe {
+                core::str::from_utf8_unchecked(&bytes[..*len as usize])
+            },
+            NameStorage::Shared(name) => name,
+        }
+    }
+}
+
+impl core::borrow::Borrow<str> for EntryName {
+    #[inline]
+    fn borrow(&self) -> &str { self }
+}
+
+impl AsRef<str> for EntryName {
+    #[inline]
+    fn as_ref(&self) -> &str { self }
+}
+
+impl core::hash::Hash for EntryName {
+    #[inline]
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.as_ref().hash(state);
+    }
+}
+
+type ChildMap = HashMap<EntryName, Arc<dyn Dentry>, core::hash::BuildHasherDefault<NameHasher>>;
 
 // A leaf has no children. Keep the hash table outside its allocation.
 pub struct Children(SpinLock<Option<Box<ChildMap>>>);
@@ -62,7 +121,7 @@ impl Children {
 /// basic dentry object
 pub struct DentryInner {
     /// Name and parent change together when a tmpfs entry is renamed.
-    location: SpinLock<(Arc<str>, Option<Weak<dyn Dentry>>)>,
+    location: SpinLock<(EntryName, Option<Weak<dyn Dentry>>)>,
     /// inode it points to
     pub inode: SpinLock<Option<Arc<dyn Inode>>>,
     /// children
@@ -88,7 +147,7 @@ impl DentryInner {
     ) -> Self {
         let inode = SpinLock::new(None);
         Self {
-            location: SpinLock::new((Arc::from(name), parent.map(|p| Arc::downgrade(&p)))),
+            location: SpinLock::new((EntryName::from(name), parent.map(|p| Arc::downgrade(&p)))),
             inode,
             children: Children::new(),
             state: AtomicU8::new(DentryState::UNUSED as u8),
@@ -101,7 +160,7 @@ impl DentryInner {
     /// Build a positive entry privately. The directory lock publishes
     /// name, parent, state and inode together with the hash table insertion.
     #[cfg(not(feature = "smp"))]
-    pub(crate) fn positive(name: Arc<str>, parent: &Arc<dyn Dentry>, inode: Arc<dyn Inode>) -> Self {
+    pub(crate) fn positive(name: EntryName, parent: &Arc<dyn Dentry>, inode: Arc<dyn Inode>) -> Self {
         Self {
             location: SpinLock::new((name, Some(Arc::downgrade(parent)))),
             inode: SpinLock::new(Some(inode)),
@@ -215,7 +274,7 @@ pub trait Dentry: Send + Sync {
             *slot = None;
         }
     }
-    fn name_key(&self) -> Arc<str> {
+    fn name_key(&self) -> EntryName {
         self.dentry_inner().location.lock().0.clone()
     }
     fn name(&self) -> String {
@@ -225,7 +284,7 @@ pub trait Dentry: Send + Sync {
     fn name_eq(&self, expected: &str) -> bool {
         self.dentry_inner().location.lock().0.as_ref() == expected
     }
-    fn location_key(&self) -> (Arc<str>, Option<Arc<dyn Dentry>>) {
+    fn location_key(&self) -> (EntryName, Option<Arc<dyn Dentry>>) {
         let location = self.dentry_inner().location.lock();
         (location.0.clone(), location.1.as_ref().and_then(Weak::upgrade))
     }
@@ -235,7 +294,7 @@ pub trait Dentry: Send + Sync {
     }
     fn relocate(&self, parent: &Arc<dyn Dentry>, name: String) {
         invalidate_parent();
-        *self.dentry_inner().location.lock() = (name.into(), Some(Arc::downgrade(parent)));
+        *self.dentry_inner().location.lock() = (EntryName::from(name.as_str()), Some(Arc::downgrade(parent)));
     }
     /// get the state
     #[inline]
@@ -573,8 +632,8 @@ pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
         || super::bind::has_bindings() {
         return None;
     }
-    {
-        let inode = child_inner.inode.lock();
+    let detached = {
+        let mut inode = child_inner.inode.lock();
         let tmp = inode.as_ref()?.downcast_ref::<TmpInode>()?;
         if tmp.inode_type() != InodeMode::FILE { return None; }
         if let Err(err) = tmp.check_write_mount().and_then(|()| tmp.is_unlinkable()) {
@@ -582,11 +641,16 @@ pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
         }
         let inner = tmp.inode_inner();
         inner.set_nlink(inner.nlink().saturating_sub(1));
-    }
-    child.clear_inode();
+        // Detach under the same lock. Existing open files keep their own
+        // reference. Defer the last drop until after unlocking the map.
+        let detached = inode.take();
+        child_inner.state.store(DentryState::NEGATIVE as u8, Ordering::Release);
+        detached
+    };
     let removed = entry.remove_entry();
     if children.is_empty() && children.capacity() > 128 { *slot = None; }
     drop(slot);
+    drop(detached);
     drop(removed);
     Some(Ok(0))
 }

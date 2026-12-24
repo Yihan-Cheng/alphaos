@@ -8,6 +8,7 @@
 #include <sys/mman.h>
 #include <sys/select.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #define CHECK(x) do { if (!(x)) { printf("BULK FAIL line %d errno %d\n", __LINE__, errno); return 1; } } while (0)
@@ -28,6 +29,13 @@ static void nested(int sig, siginfo_t *info, void *context)
 
 int main(void)
 {
+    unsigned long original, current, input = 1UL << (SIGUSR1-1);
+    CHECK(!syscall(SYS_rt_sigprocmask, SIG_SETMASK, NULL, &original, sizeof original));
+    CHECK(!syscall(SYS_rt_sigprocmask, SIG_SETMASK, &input, &input, sizeof input));
+    CHECK(input == original);
+    CHECK(!syscall(SYS_rt_sigprocmask, SIG_SETMASK, &original, &current, sizeof current));
+    CHECK(current == (1UL << (SIGUSR1-1)));
+    puts("BULK PASS aliased signal masks");
     struct sigaction sa = {.sa_sigaction = nested, .sa_flags = SA_SIGINFO};
     sigemptyset(&sa.sa_mask);
     CHECK(!sigaction(SIGUSR1, &sa, NULL) && !sigaction(SIGUSR2, &sa, NULL));
@@ -57,6 +65,19 @@ int main(void)
         seed = seed * 1664525u + 1013904223u;
         src[i] = seed >> 24;
     }
+    const char *short_name = "/var/tmp/alpha-io/测试1";
+    const char *long_name = "/var/tmp/alpha-io/测试12";
+    int keep = open(short_name, O_CREAT | O_EXCL | O_RDWR, 0600);
+    CHECK(keep >= 0 && write(keep, "old", 3) == 3);
+    CHECK(!rename(short_name,long_name));
+    CHECK(!rename(long_name,short_name));
+    CHECK(!unlink(short_name));
+    int fresh_fd = open(short_name, O_CREAT | O_EXCL | O_RDWR, 0600);
+    CHECK(fresh_fd >= 0 && write(fresh_fd, "new", 3) == 3);
+    CHECK(pread(keep,dst,3,0) == 3 && !memcmp(dst,"old",3));
+    CHECK(pread(fresh_fd,dst,3,0) == 3 && !memcmp(dst,"new",3));
+    CHECK(!close(keep) && !close(fresh_fd) && !unlink(short_name));
+    puts("BULK PASS inline/shared UTF-8 rename and recreate");
     int fd = fds[1];
     static const char lookup[] = "/var/tmp/alpha-io/1";
     for (int i = 64; i <= 65; ++i)
@@ -94,7 +115,17 @@ int main(void)
             CHECK(!memcmp(src+3,p,n) && p[-1] == 0xab && p[n] == 0xab);
         }
     }
-    puts("BULK PASS 120 copy lengths and alignments");
+    for (int start=0; start<8; ++start) {
+        for (int dest=0; dest<8; ++dest) {
+            for (int n=127; n<=144; ++n) {
+                unsigned char *p = dst + 8 + dest;
+                memset(p-1,0xaa,n+2);
+                CHECK(pread(fd,p,n,start) == n);
+                CHECK(!memcmp(p,src+3+start,n) && p[-1] == 0xaa && p[n] == 0xaa);
+            }
+        }
+    }
+    puts("BULK PASS 120 bulk and 1152 threshold copy cases");
     puts("BULK PASS unaligned bytes, resident mmap and private COW");
     for (int i = 0; i < nfiles; i++) {
         snprintf(path, sizeof path, "/var/tmp/alpha-io/%d", i);

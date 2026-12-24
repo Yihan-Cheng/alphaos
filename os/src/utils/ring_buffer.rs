@@ -45,15 +45,19 @@ impl RingBuffer {
         let size = need.next_power_of_two().min(self.limit);
         // On pressure, apply backpressure at the existing capacity. A full
         // queue can then make progress again as soon as the reader drains it.
-        if self.arr.try_reserve_exact(size - self.arr.len()).is_err() {
+        let mut next = Vec::new();
+        if next.try_reserve_exact(size).is_err() {
             self.limit = self.arr.len();
             return;
         }
-        if self.head != 0 {
-            self.arr.rotate_left(self.head);
-            self.head = 0;
-        }
-        self.arr.resize(size, 0);
+        // A wrapped stream has at most two live ranges. Copy them in
+        // FIFO order instead of reallocating and rotating the whole ring.
+        let first = self.used.min(self.arr.len() - self.head);
+        next.extend_from_slice(&self.arr[self.head..self.head + first]);
+        next.extend_from_slice(&self.arr[..self.used - first]);
+        next.resize(size, 0);
+        self.arr = next;
+        self.head = 0;
     }
 
     #[inline]

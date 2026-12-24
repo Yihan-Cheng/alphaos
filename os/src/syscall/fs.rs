@@ -71,6 +71,8 @@ async fn read_with_signals<T>(
 // Resolve the descriptor once. A blocked operation keeps the same file
 // and verified slice even if another thread closes and reuses this fd.
 pub(crate) enum StreamIo {
+    // The datagram is queued. Never repeat the write after rescheduling.
+    Sent(usize),
     Read(Arc<dyn File>, crate::mm::UserSlice<u8, crate::mm::WriteMark>, bool),
     Write(Arc<dyn File>, crate::mm::UserSlice<u8, crate::mm::ReadMark>, bool),
 }
@@ -81,6 +83,7 @@ impl StreamIo {
         let n = result?;
         if n != 0 && fanotify::has_groups() {
             match self {
+                Self::Sent(_) => {},
                 Self::Read(file, _, _) => fanotify::emit(file, fanotify::ACCESS),
                 Self::Write(file, _, _) => fanotify::emit(file, fanotify::MODIFY),
             }
@@ -93,6 +96,7 @@ impl StreamIo {
     #[inline]
     fn try_now(&mut self, cx: &mut core::task::Context<'_>) -> Option<SysResult> {
         let (poll, polled_flag) = match self {
+            Self::Sent(_) => return None,
             Self::Read(file, user, polled) => (file.poll_io()?.poll_read(cx, user.to_mut()), polled),
             Self::Write(file, user, polled) => (file.poll_io()?.poll_write(cx, user.to_ref()), polled),
         };
@@ -107,6 +111,10 @@ impl StreamIo {
 
     pub(crate) async fn resume(mut self) -> SysResult {
         let result = match &mut self {
+            Self::Sent(bytes) => {
+                crate::utils::yield_now().await;
+                return Ok(*bytes as isize);
+            }
             Self::Read(file, user, already_polled) => {
                 let buf = user.to_mut();
                 if let Some(io) = file.poll_io() {
@@ -175,6 +183,11 @@ pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: 
                         if let Poll::Ready(res) = io.poll_write(&mut core::task::Context::from_waker(w), user.to_ref()) {
                             return Ok(Break(res? as isize));
                         }
+                    } else if let Some(udp) = udp_file(file.as_ref()) {
+                        if let Some(must_yield) = udp.try_connected_write(user.to_ref()) {
+                            if must_yield { return Ok(Continue(StreamIo::Sent(len))); }
+                            return Ok(Break(len as isize));
+                        }
                     }
                     Ok(Continue(StreamIo::Write(file.clone(), user, ready.is_some())))
                 } else {
@@ -182,6 +195,10 @@ pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: 
                     if let Some((io, w)) = ready {
                         if let Poll::Ready(res) = io.poll_read(&mut core::task::Context::from_waker(w), user.to_mut()) {
                             return Ok(Break(res? as isize));
+                        }
+                    } else if let Some(udp) = udp_file(file.as_ref()) {
+                        if let Some((n, _)) = udp.try_loopback_recv(user.to_mut(), len) {
+                            return Ok(Break(n as isize));
                         }
                     }
                     Ok(Continue(StreamIo::Read(file.clone(), user, ready.is_some())))
@@ -393,7 +410,7 @@ fn create_resident_file(
     let (inode, mount) = dir.create_open(mode)?;
     inode.inode_inner().set_uid(task.euid() as u32);
     inode.inode_inner().set_gid(gid);
-    let key: Arc<str> = Arc::from(name);
+    let key = dentry::EntryName::from(name);
     let child = TmpDentry::new_child(key.clone(), &parent, inode.clone())?;
     let file = crate::fs::tmpfs::file::TmpFile::on_mount(child.clone(), flags, Some(inode), Some(mount));
     let file = Arc::try_new(file).map_err(|_| SysError::ENOMEM)?;
