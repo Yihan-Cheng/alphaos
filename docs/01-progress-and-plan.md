@@ -21,6 +21,7 @@
 | P04 | Yihan-Cheng | cyclictest 定时器、实时调度及唤醒 | 对照 P1/P8 有无压力时的最大延迟与样本完整性 | 待认领 |
 | P05 | 杨启明 | lmbench 管道、select 和小块系统调用 | 分开测单读写者、多等待者及多描述符 | 待认领 |
 | P06 | 杨启明（Codex） | LA64 文件批量删除后 hackbench 启动慢。仅隔离验证 `os/src/mm/allocator/cached_heap.rs` 的 `CachedHeap::drain_for` 及专项测试，避开队友的 `alloc` 和 `live_bytes` | 对比逐块归还与预合并，检查分配对齐、存活数据、内存统计、双架构压力及 cyclictest 采样。接入前共同确认 | 隔离验证 · `b-express-lane@f6483a2`，复核 `Express-lane@55c2aff`。P01 本地回放在该路径出现长延迟，暂未发布 |
+| P07 | 杨启明（Codex） | B 独立线 lmbench 创建、删除路径扫描，限 utils/path.rs 的 basename、父级分量检测和 syscall/fs.rs 中 lookup_path 的两处调用，不改目录缓存及队友分支 | 双架构专项、路径边界、basic 和压力回归 | 隔离验证 · b-p07-path@455835e，已对照 Express-lane@506d180 的同类检测，接入前协调 |
 
 ### 同时开发时怎么配合
 
