@@ -75,7 +75,7 @@ impl UserVmSpace {
         self.verified_write = [0..0, 0..0];
     }
 
-    /// Share only fully resident, private anonymous pages with local
+    /// Share only fully resident, privately owned pages with local
     /// streams. The caller holds the VM lock, has a single VM user, and
     /// reserves the queue before entry. No access fault or sleep here.
     #[cfg(not(feature = "smp"))]
@@ -92,31 +92,49 @@ impl UserVmSpace {
                 && (addr < self.brk.start.0 || end.start_addr() > self.brk.end))
             || area.map_flags.contains(MapFlags::SHARED)
             || !area.map_perm.contains(required) || area.map_perm.contains(MapPerm::X)
-            || !matches!(area.file, UserVmFile::None) || end > area.range_vpn().end
+            || matches!(area.file, UserVmFile::Shm(_)) || end > area.range_vpn().end
         {
             return None;
         }
-        // Even a private file mapping can alias the cache after fork.
-        // Anonymous COW pages can only change through a private copy.
-        // Prove the whole range before modifying any entry.
+        // A private mapping can still point to the file cache. Only
+        // accept writable exclusive frames, or read-only frames marked
+        // by this transport. Fork alone never sets that marker.
+        // Check all PTEs before publishing references or changing a PTE.
+        let mut frames = area.frames.range(start..end);
         let mut next = start;
-        for (&vpn, frame) in area.frames.range(start..end) {
-            if vpn != next { return None; }
-            let (pte, _) = self.page_table.find_pte(vpn)?;
-            if !pte.is_valid() || !pte.is_user() || !pte.is_readable()
-                || pte.ppn() != frame.range_ppn.start
-                || (!pte.is_cow() && (!pte.is_writable() || frame.get_owners() != 1))
-            {
-                return None;
+        let mut protect = false;
+        let mut same = !send;
+        while next < end {
+            let entries = self.page_table.small_entries_from(next)?;
+            for pte in entries.iter().take(end.0 - next.0) {
+                let (&vpn, frame) = frames.next()?;
+                if vpn != next || !pte.is_valid() || !pte.is_user() || !pte.is_readable()
+                    || pte.ppn() != frame.range_ppn.start
+                {
+                    return None;
+                }
+                if pte.is_writable() {
+                    if frame.get_owners() != 1 { return None; }
+                    protect = true;
+                    same = false;
+                } else if !pte.is_cow() {
+                    return None;
+                }
+                if same && queue.get(vpn.0 - start.0)?.range_ppn.start != frame.range_ppn.start {
+                    same = false;
+                }
+                next += 1;
             }
-            next += 1;
         }
-        if next != end { return None; }
+        // A repeated receive of exactly the mapped, still protected
+        // frames only consumes the queued references. No stale TLB entry.
+        if same { return Some(()); }
         let mut changed = false;
         if send {
             for (_, frame) in area.frames.range(start..end) {
                 queue.push_back(frame.clone());
             }
+            if !protect { return Some(()); }
             self.page_table.visit_small_pages(start..end, |pte| {
                 if pte.is_writable() {
                     changed = true;

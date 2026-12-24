@@ -192,6 +192,27 @@ impl<A: FrameAllocatorHal + Clone> PageTable<A> {
         }
     }
 
+    /// Borrow the remainder of a single base-page table without
+    /// creating intermediate levels. Missing or huge mappings fall back.
+    /// The caller keeps the address space locked and checks each leaf.
+    #[inline]
+    pub fn small_entries_from(&self, vpn: VirtPageNum) -> Option<&[PageTableEntry]> {
+        use crate::addr::{PhysAddrHal, PhysPageNumHal, VirtPageNumHal};
+        use crate::constant::{Constant, ConstantsHal};
+
+        let mut ppn = self.root_ppn;
+        for &index in &vpn.indexes()[..Constant::PG_LEVEL - 1] {
+            let parent = &ppn.start_addr().get_ref::<[PageTableEntry; 512]>()[index];
+            #[cfg(target_arch = "riscv64")]
+            if !parent.is_valid() || parent.is_leaf() { return None; }
+            #[cfg(target_arch = "loongarch64")]
+            if parent.bits == 0 { return None; }
+            ppn = parent.ppn();
+        }
+        let entries = ppn.start_addr().get_ref::<[PageTableEntry; 512]>();
+        Some(&entries[vpn.0 & 511..])
+    }
+
     /// Visit resident base pages of a locked user VMA. A sparse, ordered
     /// run needs just one upper-level walk per 2 MiB. Do not visit holes or
     /// descend through a huge leaf. No table pointer survives the call.
