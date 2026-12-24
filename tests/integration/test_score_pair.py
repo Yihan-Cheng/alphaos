@@ -30,6 +30,7 @@ class PairTest(unittest.TestCase):
     def test_reject_incomplete_and_mixed_runs(self):
         rv, la = self.result('riscv64'), self.result('loongarch64')
         for change in (dict(icount_shift=None), dict(architecture='riscv64'),
+                       dict(source_sha256='other'),
                        dict(status='PARTIAL_TIMEOUT'), dict(runner_errors=['watchdog']),
                        dict(kernel_panic=True), dict(clean_shutdown=False), dict(runner_ok=False)):
             with self.assertRaises(ValueError):
@@ -37,6 +38,27 @@ class PairTest(unittest.TestCase):
         la['groups']['iozone-musl']['ended'] = False
         with self.assertRaises(ValueError):
             estimate(rv, la)
+
+    def test_child_error_is_visible_even_with_valid_timings(self):
+        rv, la = self.result('riscv64'), self.result('loongarch64')
+        with TemporaryDirectory() as tmp:
+            judges = Path(tmp)
+            (judges / 'judge_lmbench-musl.py').write_text(
+                """print('[{"name":"fork+execve","score":1.5},{"name":"fork+/bin/sh","score":2},'
+                      '{"name":"fork+exit","score":1.25}]')""")
+            content = ("#### OS COMP TEST GROUP START lmbench-musl ####\n"
+                       "sh: can't execute '/tmp/hello': Exec format error\n"
+                       "#### OS COMP TEST GROUP END lmbench-musl ####\n"
+                       "[contest-init] test runner wait status: 0\n"
+                       "[CINPHAL] system shutdown, failure: false\n")
+            parse_serial(la, content, judges, 0, False)
+            pair = estimate(rv, la)
+            self.assertTrue(pair['execution_warnings'])
+            self.assertEqual(pair['estimate'], 1434.75)
+            self.assertEqual(pair['estimate_without_hello'], 1431.25)
+            self.assertEqual(len(pair['hello_dependent_items']), 2)
+            parse_serial(la, content + 'system shutdown, failure: true\n', judges, 0, False)
+            self.assertEqual(la['status'], 'INCOMPLETE')
 
     def test_shutdown_does_not_mask_failure(self):
         with TemporaryDirectory() as tmp:

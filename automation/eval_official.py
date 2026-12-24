@@ -31,6 +31,8 @@ def parse_serial(result, content, judges, returncode, timed_out):
     for line in content.splitlines(keepends=True):
         start = re.search(r'#### OS COMP TEST GROUP START ([a-zA-Z0-9-]+) ####', line)
         if start:
+            if current is not None:
+                errors.append(f'unterminated group {current}')
             current = start[1]
             if current in chunks:
                 errors.append(f'duplicate group {current}')
@@ -39,9 +41,25 @@ def parse_serial(result, content, judges, returncode, timed_out):
             end = re.search(r'#### OS COMP TEST GROUP END ([a-zA-Z0-9-]+) ####', line)
             if current and end and current == end[1]:
                 chunks[current]['ended'] = True
+            else:
+                errors.append(f'unmatched group end {line.strip()}')
             current = None
         elif current:
             chunks[current]['text'] += line
+    # Some performance tools print timing data even if their child
+    # process failed. Keep judge points intact and flag those rows separately.
+    result['execution_warnings'] = {}
+    for group, chunk in chunks.items():
+        family = group.partition('-')[0]
+        if family not in {'lmbench', 'cyclictest', 'libcbench', 'iozone', 'iperf', 'netperf'}:
+            continue
+        warnings = {}
+        for line in chunk['text'].splitlines():
+            if re.search(r'Exec format error|not found|cannot execute|can.t execute|'
+                         r'iperf3: error|segmentation fault|enable_enobufs failed', line, re.I):
+                warnings[line] = warnings.get(line, 0) + 1
+        if warnings:
+            result['execution_warnings'][group] = warnings
     # Like the reference runner, feed an empty input to groups not reached.
     for path in sorted(judges.glob('judge_*.py')):
         group = path.stem.removeprefix('judge_')
@@ -78,7 +96,8 @@ def parse_serial(result, content, judges, returncode, timed_out):
         r'^\[contest-init\].*(?:watchdog exited|cannot arm timeout|test runner wait status: (?!0$)).*$',
         content, re.M)
     result['runner_ok'] = '[contest-init] test runner wait status: 0' in content.splitlines()
-    result['clean_shutdown'] = 'system shutdown, failure: false' in content
+    result['clean_shutdown'] = ('system shutdown, failure: false' in content
+                                and 'system shutdown, failure: true' not in content)
     if result['kernel_panic'] or (returncode != 0 and not timed_out) or not valid:
         result['status'] = 'FAILED'
     elif timed_out:

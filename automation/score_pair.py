@@ -16,6 +16,8 @@ def estimate(rv, la):
             raise ValueError(f'inconsistent or missing {key}')
     if rv.get('base_head') != la.get('base_head'):
         raise ValueError('different base commits')
+    if rv.get('source_sha256') != la.get('source_sha256'):
+        raise ValueError('different kernel source snapshots')
     if bool(rv.get('auxiliary_disk_sha256')) != bool(la.get('auxiliary_disk_sha256')):
         raise ValueError('different disk topologies')
     names = ('basic', 'busybox', 'lua', 'libctest', 'cyclictest', 'netperf',
@@ -42,9 +44,28 @@ def estimate(rv, la):
         if key.startswith('ltp-'):
             combined = 500 * math.log10(1 + 9 * min(combined, 10000) / 10000)
         rows[key] = dict(rv_raw=values[0], la_raw=values[1], points=combined)
+    total = sum(g['points'] for g in rows.values())
+    warnings = {}
+    suspect = []
+    for result in (rv, la):
+        arch = result['architecture']
+        for group, lines in result.get('execution_warnings', {}).items():
+            warnings[f'{arch}/{group}'] = lines
+            if not group.startswith('lmbench-') or not any('/tmp/hello' in line for line in lines):
+                continue
+            # The helper is used by both subtests. An error in the shell
+            # variant alone does not prove execve also failed. Exclude both
+            # in the sensitivity calculation, not in the judge total.
+            for item in result['groups'][group]['items']:
+                if any(tag in item['name'] for tag in ('fork+execve', 'fork+/bin/sh')):
+                    suspect.append(dict(architecture=arch, group=group, name=item['name'],
+                                        points=item['score']))
     return dict(scope='LOCAL_ESTIMATE_DEC23', icount_shift=rv['icount_shift'],
                 platform_score=None, kernels=[r['kernel_sha256'] for r in (rv, la)],
-                groups=rows, estimate=sum(g['points'] for g in rows.values()))
+                base_head=rv.get('base_head'), source_sha256=rv.get('source_sha256'),
+                execution_warnings=warnings, hello_dependent_items=suspect,
+                estimate_without_hello=total - sum(x['points'] for x in suspect),
+                groups=rows, estimate=total)
 
 
 def main():
