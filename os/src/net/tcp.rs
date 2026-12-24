@@ -294,6 +294,7 @@ impl TcpSocket {
         // the local queue after the normal pre-connect scheduling point.
         // Never hold a socket or listener lock across the yield.
         let mut yielded = false;
+        let mut waited = false;
         while addr.addr == LOCAL_IPV4 && !super::raw::observes_tcp() {
             let fast = self.update_state(SocketState::Closed, SocketState::Connected, || {
                 if LISTEN_TABLE.can_listen(addr.port) {
@@ -316,6 +317,19 @@ impl TcpSocket {
                 Ok(Err(SysError::EAGAIN)) if !yielded => {
                     yield_now().await;
                     yielded = true;
+                }
+                Ok(Err(SysError::EAGAIN)) if !waited && !self.nonblock()
+                    && LISTEN_TABLE.can_listen(addr.port) => {
+                    // A just-forked peer may itself be waiting on a timer
+                    // or I/O. A yield alone cannot wake it. Allow one
+                    // bounded retry only for an absent loopback listener.
+                    // Never wait on a full queue or allocate an ephemeral
+                    // port while the destination is absent.
+                    let limit = time::Duration::from_millis(2);
+                    let delay = self.get_timeout().filter(|t| !t.is_zero())
+                        .map_or(limit, |t| limit.min(t.into()));
+                    ksleep(delay).await;
+                    waited = true;
                 }
                 Ok(Err(SysError::EAGAIN)) => break,
                 Ok(Err(e)) => return Err(e),

@@ -14,7 +14,35 @@ use log::{info, warn};
 use hashbrown::HashMap;
 
 
-type ChildMap = HashMap<Arc<str>, Arc<dyn Dentry>>;
+// Directory keys are always a single str, including borrowed lookups.
+// Encode 1..=3 bytes plus the length as one integer for the existing
+// hasher. Keep its normal byte path for longer names, and always compare
+// complete keys (including after a resize or a hash collision).
+#[derive(Default)]
+pub(crate) struct NameHasher(
+    <hashbrown::hash_map::DefaultHashBuilder as core::hash::BuildHasher>::Hasher,
+);
+
+impl core::hash::Hasher for NameHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        match bytes {
+            [a] => self.0.write_u32(0x01000000 | *a as u32),
+            [a, b] => self.0.write_u32(u32::from_le_bytes([*a, *b, 0, 2])),
+            [a, b, c] => self.0.write_u32(u32::from_le_bytes([*a, *b, *c, 3])),
+            _ => self.0.write(bytes),
+        }
+    }
+    #[inline]
+    fn write_u8(&mut self, n: u8) {
+        // str::hash ends in a fixed 0xff, and no composite keys are used.
+        if n != 0xff { self.0.write_u8(n); }
+    }
+    #[inline]
+    fn finish(&self) -> u64 { self.0.finish() }
+}
+
+type ChildMap = HashMap<Arc<str>, Arc<dyn Dentry>, core::hash::BuildHasherDefault<NameHasher>>;
 
 // A leaf has no children. Keep the hash table outside its allocation.
 pub struct Children(SpinLock<Option<Box<ChildMap>>>);
@@ -167,7 +195,7 @@ pub trait Dentry: Send + Sync {
     fn reserve_child(&self) -> Result<(), SysError> {
         let mut slot = self.dentry_inner().children.lock();
         if slot.is_none() {
-            *slot = Some(Box::try_new(HashMap::new()).map_err(|_| SysError::ENOMEM)?);
+            *slot = Some(Box::try_new(ChildMap::default()).map_err(|_| SysError::ENOMEM)?);
         }
         slot.as_mut().unwrap().try_reserve(1).map_err(|_| SysError::ENOMEM)
     }
@@ -508,7 +536,7 @@ pub(crate) fn resident_parent(prefix: &str) -> Option<Arc<dyn Dentry>> {
 #[cfg(not(feature = "smp"))]
 pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
     use crate::fs::tmpfs::inode::TmpInode;
-    use hashbrown::hash_map::EntryRef;
+    use hashbrown::hash_map::RawEntryMut;
 
     let (prefix, name) = crate::utils::split_parent(path)?;
     if !prefix.starts_with('/') || prefix.len() > 128 || name.is_empty()
@@ -519,7 +547,7 @@ pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
     let parent = resident_parent(prefix)?;
     let mut slot = parent.dentry_inner().children.lock();
     let children = slot.as_mut()?;
-    let EntryRef::Occupied(entry) = children.entry_ref(name) else { return None; };
+    let RawEntryMut::Occupied(entry) = children.raw_entry_mut().from_key(name) else { return None; };
     let child = entry.get();
     let child_inner = child.dentry_inner();
     if child_inner.state.load(Ordering::Acquire) == DentryState::NEGATIVE as u8
