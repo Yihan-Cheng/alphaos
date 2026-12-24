@@ -122,6 +122,11 @@ impl File for TmpFile {
     fn inode(&self) -> Result<Arc<dyn Inode>, SysError> {
         self.inode.clone().ok_or(SysError::ENOENT)
     }
+    fn allows_stream(&self, write: bool) -> bool {
+        let flags = self.flags();
+        !flags.contains(OpenFlags::O_PATH)
+            && if write { flags.writable() } else { flags.readable() }
+    }
     fn readable(&self) -> bool {
         self.flags().readable()
     }

@@ -127,7 +127,7 @@ fn first_zero_byte(mask: u64) -> usize {
 impl UserPtrRaw<u8> {
     /// Snapshot short strings from one readable page in a single scan.
     /// On a page boundary or a long string, use the normal faulting walk.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn short_cstr(&self, vm: &mut UserVmSpace, buf: &mut crate::utils::path::PathBuffer)
         -> Result<Option<(usize, bool)>, SysError>
     {
@@ -146,6 +146,16 @@ impl UserPtrRaw<u8> {
             };
             // Bytes after NUL can only force an extra UTF-8 check.
             high |= w;
+            #[cfg(all(target_arch = "riscv64", target_feature = "zbb"))]
+            let zeros = {
+                let nonzero: u64;
+                unsafe {
+                    core::arch::asm!("orc.b {nz}, {word}", nz = out(reg) nonzero,
+                        word = in(reg) w, options(nomem, nostack, pure));
+                }
+                !nonzero
+            };
+            #[cfg(not(all(target_arch = "riscv64", target_feature = "zbb")))]
             let zeros = w.wrapping_sub(0x0101_0101_0101_0101) & !w & 0x8080_8080_8080_8080;
             // PathBuffer is 8-byte aligned and each chunk is exactly one word.
             unsafe { out.as_mut_ptr().cast::<u64>().write(w); }

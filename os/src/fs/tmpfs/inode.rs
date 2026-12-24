@@ -61,6 +61,12 @@ impl TmpInode {
         self.cache.call_once(|| {
             let cache = Arc::new(PageCache::new());
             if let Some(frame) = first.take() {
+                // A mapped last page can expose bytes past EOF. Clear them
+                // under the first-page lock before publishing any cache entry.
+                let size = self.inner.size();
+                if size < PAGE_SIZE {
+                    crate::utils::fast_zero(&mut frame.range_ppn.get_slice_mut::<u8>()[size..]);
+                }
                 let page = Page::from_frame(0, frame);
                 page.set_dirty();
                 cache.insert_page(0, page);
@@ -416,14 +422,18 @@ impl TmpInode {
                         }
                         return Err(SysError::ENOMEM);
                     };
-                    let bytes = frame.range_ppn.get_slice_mut::<u8>();
-                    if offset != 0 { crate::utils::fast_zero(&mut bytes[..offset]); }
-                    if end != PAGE_SIZE { crate::utils::fast_zero(&mut bytes[end..]); }
                     *first = Some(frame);
                 }
+                // Private first page: reads are bounded by size, and truncate,
+                // fallocate and mmap all promote through page_cache(). Only
+                // initialize newly visible bytes, including gaps before writes.
+                let size = self.inner.size();
                 let dst = first.as_ref().unwrap().range_ppn.get_slice_mut::<u8>();
+                if size < offset {
+                    crate::utils::fast_zero(&mut dst[size..offset]);
+                }
                 crate::utils::fast_copy(&mut dst[offset..end], buf);
-                if end > self.inner.size() {
+                if end > size {
                     self.inner.set_size(end);
                 }
                 return Ok(buf.len());

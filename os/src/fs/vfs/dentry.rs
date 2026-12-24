@@ -667,8 +667,8 @@ pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
         || super::bind::has_bindings() {
         return None;
     }
-    let detached = {
-        let mut inode = child_inner.inode.lock();
+    {
+        let inode = child_inner.inode.lock();
         let tmp = inode.as_ref()?.downcast_ref::<TmpInode>()?;
         if tmp.inode_type() != InodeMode::FILE { return None; }
         if let Err(err) = tmp.check_write_mount().and_then(|()| tmp.is_unlinkable()) {
@@ -676,16 +676,12 @@ pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
         }
         let inner = tmp.inode_inner();
         inner.set_nlink(inner.nlink().saturating_sub(1));
-        // Detach under the same lock. Existing open files keep their own
-        // reference. Defer the last drop until after unlocking the map.
-        let detached = inode.take();
+        // Only remove the name. Existing handles keep the original inode.
         child_inner.state.store(DentryState::NEGATIVE as u8, Ordering::Release);
-        detached
-    };
+    }
     let removed = entry.remove_entry();
     if children.is_empty() && children.capacity() > 128 { *slot = None; }
     drop(slot);
-    drop(detached);
     drop(removed);
     Some(Ok(0))
 }

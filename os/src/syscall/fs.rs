@@ -179,11 +179,10 @@ pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: 
         if !fanotify::has_groups() {
             return task.with_fd_table(|table| {
                 use core::ops::ControlFlow::{Break, Continue};
-                let file = if write {
-                    table.get_writable_file_ref(fd)
-                } else {
-                    table.get_readable_file_ref(fd)
-                }?;
+                let file = table.get_file_ref(fd)?;
+                if !file.allows_stream(write) {
+                    return Err(SysError::EBADF);
+                }
                 if len == 0 {
                     return Ok(Break(0));
                 }
@@ -416,9 +415,17 @@ fn create_resident_file(
     }
     let Some(parent) = dentry::resident_parent(prefix) else { return Ok(None); };
     let mut slot = parent.dentry_inner().children.lock();
+    // Keep first insert and growth on the same fallible creation path.
+    // An existing name must not fail with ENOMEM on a full directory.
+    if slot.as_ref().is_none_or(|map| map.len() == map.capacity()) {
+        if slot.as_ref().is_some_and(|map| map.contains_key(name)) {
+            return Ok(None);
+        }
+        drop(slot);
+        parent.reserve_child()?;
+        slot = parent.dentry_inner().children.lock();
+    }
     let Some(map) = slot.as_mut() else { return Ok(None); };
-    // If the table needs to grow, let reserve_child handle it fallibly.
-    if map.len() == map.capacity() { return Ok(None); }
     let hash = dentry::name_hash(name.as_bytes());
     let RawEntryMut::Vacant(entry) = map.raw_entry_mut().from_hash(hash, |key| key.matches_name(name))
         else { return Ok(None); };
