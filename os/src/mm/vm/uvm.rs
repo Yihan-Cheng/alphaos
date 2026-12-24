@@ -1607,24 +1607,16 @@ fn map_anon_fault(
     vpn: VirtPageNum,
     access: PageFaultAccessType,
 ) -> Result<(), ()> {
-    // A large run is only worthwhile on an established sequential stream.
-    // Preserve demand paging for sparse allocations.
+    // Sparse allocators often write a pair of pages at each allocation
+    // boundary. Require three consecutive predecessors before prefetching.
+    // A tree's total population does not establish sequential access.
     const MAX_RUN: usize = 32;
-    // One or two allocator metadata writes need not touch the intervening
-    // pages. Expand speculation only after consecutive faults.
-    let extending = vma.frames.last_key_value().is_some_and(|(last, _)| last.0 + 1 == vpn.0);
-    let limit = if extending && vma.frames.len() >= 16 {
-        MAX_RUN
-    } else if vma.frames.len() >= 3 {
-        8
-    } else {
-        1
-    };
-    let count = (vma.range_va.end.ceil().0 - vpn.0).min(limit).min(512 - (vpn.0 & 511));
-    if count > 1 && vpn > vma.range_va.start.floor()
+    let available = (vma.range_va.end.ceil().0 - vpn.0).min(512 - (vpn.0 & 511));
+    if available > 1 && vma.frames.len() >= 3 && vpn.0 >= vma.range_va.start.floor().0 + 3
         && !vma.map_flags.contains(MapFlags::SHARED)
-        && (extending || vma.frames.contains_key(&(vpn - 1)))
+        && vma.frames.range(..vpn).rev().nth(2).is_some_and(|(first, _)| first.0 + 3 == vpn.0)
     {
+        let count = available.min(if vma.frames.len() >= 16 { MAX_RUN } else { 8 });
         let mut perm = vma.map_perm;
         let write = access.contains(PageFaultAccessType::WRITE);
         let mut slots = [const { None }; MAX_RUN];
