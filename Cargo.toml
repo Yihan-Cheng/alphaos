@@ -88,6 +88,9 @@ autotests = false
 [lib]
 path = "src/lib.rs"
 
+[dev-dependencies]
+buddy_system_allocator.workspace = true
+
 [[test]]
 name = "memory_contract"
 path = "tests/unit/memory_contract.rs"

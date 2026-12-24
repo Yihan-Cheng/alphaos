@@ -454,10 +454,30 @@ pub(crate) fn invalidate_parent() {
     { *LAST_PARENT.lock() = None; }
 }
 
+// On these targets generic memcmp may visit one byte at a time. Compare
+// aligned prefixes in machine words, preserving exact equality for all tails.
+#[cfg(not(feature = "smp"))]
+#[inline]
+fn same_parent(a: &str, b: &str) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut n = 0;
+    if (a.as_ptr() as usize | b.as_ptr() as usize) & 7 == 0 {
+        while n + 8 <= a.len() {
+            unsafe {
+                if a.as_ptr().add(n).cast::<u64>().read() != b.as_ptr().add(n).cast::<u64>().read() {
+                    return false;
+                }
+            }
+            n += 8;
+        }
+    }
+    a.as_bytes()[n..] == b.as_bytes()[n..]
+}
+
 #[cfg(not(feature = "smp"))]
 pub(crate) fn resident_parent(prefix: &str) -> Option<Arc<dyn Dentry>> {
     if let Some((key, weak)) = LAST_PARENT.lock().as_ref() {
-        if key == prefix {
+        if same_parent(key, prefix) {
             if let Some(parent) = weak.upgrade().filter(|p| !p.is_negative()) {
                 return Some(parent);
             }
@@ -490,7 +510,7 @@ pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
     use crate::fs::tmpfs::inode::TmpInode;
     use hashbrown::hash_map::EntryRef;
 
-    let (prefix, name) = path.rsplit_once('/')?;
+    let (prefix, name) = crate::utils::split_parent(path)?;
     if !prefix.starts_with('/') || prefix.len() > 128 || name.is_empty()
         || name == "." || name == ".." {
         return None;
@@ -505,8 +525,7 @@ pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
     if child_inner.state.load(Ordering::Acquire) == DentryState::NEGATIVE as u8
         || child_inner.has_mount.load(Ordering::Acquire)
         || child_inner.is_mount_root_flag.load(Ordering::Acquire)
-        || super::bind::cover_of(child.as_ref()).is_some()
-        || super::bind::mounted_at(child.as_ref()).is_some() {
+        || super::bind::has_bindings() {
         return None;
     }
     {
@@ -534,7 +553,7 @@ pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
 pub fn global_find_dentry(path: &str) -> Result<Arc<dyn Dentry>, SysError> {
     log::debug!("global find dentry: {}", path);
     #[cfg(not(feature = "smp"))]
-    if let Some((prefix, name)) = path.rsplit_once('/') {
+    if let Some((prefix, name)) = crate::utils::split_parent(path) {
         if prefix.starts_with('/') && prefix.len() <= 128 && !name.is_empty()
             && name != "." && name != ".." {
             if let Some(dir) = resident_parent(prefix) {

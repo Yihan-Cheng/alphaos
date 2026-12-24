@@ -331,10 +331,9 @@ impl Inode for Ext4Inode {
 
     fn read_page_at(self: Arc<Self>, offset: usize) -> Option<Arc<Page>> {
         if offset < self.cache.end() {
-            let pages = self.cache.get_pages().rlock();
-            if offset < self.cache.end() {
-                if let Some(page) = pages.get(&offset) {
-                    return Some(page.clone());
+            if let Some(page) = self.cache.get_page(offset) {
+                if offset < self.cache.end() {
+                    return Some(page);
                 }
             }
         }

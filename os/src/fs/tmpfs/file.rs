@@ -10,7 +10,7 @@ use crate::{fs::{tmpfs::inode::TmpInode, vfs::{file::SeekFrom, Dentry, File, Fil
 pub struct TmpFile {
     inner: UPSafeCell<FileInner>,
     inode: Option<Arc<dyn Inode>>,
-    _mount: Option<Arc<dyn SuperBlock>>,
+    mount: Option<Arc<dyn SuperBlock>>,
 }
 
 unsafe impl Send for TmpFile {}
@@ -35,7 +35,7 @@ impl TmpFile {
         });
         Self {
             inode,
-            _mount: mount,
+            mount,
             inner: UPSafeCell::new(FileInner { 
                 offset: AtomicUsize::new(0), 
                 dentry, 
@@ -71,7 +71,7 @@ impl PollIo for TmpFile {
         }
         let pos = self.pos();
         let size = if let Some(tmp) = self.inode.as_deref().and_then(|i| i.downcast_ref::<TmpInode>()) {
-            let written = tmp.write_cached(pos, buf)?;
+            let written = tmp.write_on_mount(pos, buf, self.mount.as_deref())?;
             if written > 0 {
                 tmp.inode_inner().update_mtime();
             }
@@ -96,7 +96,7 @@ impl File for TmpFile {
 
     fn sync_write_at(&self, offset: usize, buf: &[u8]) -> Option<Result<usize, SysError>> {
         self.inode.as_deref().and_then(|i| i.downcast_ref::<TmpInode>()).map(|tmp| {
-            tmp.write_cached(offset, buf).map(|written| {
+            tmp.write_on_mount(offset, buf, self.mount.as_deref()).map(|written| {
                 if written > 0 {
                     tmp.inode_inner().update_mtime();
                 }

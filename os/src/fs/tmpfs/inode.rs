@@ -353,7 +353,13 @@ impl TmpInode {
 
     pub fn write_cached(&self, offset: usize, buf: &[u8]) -> Result<usize, SysError> {
         let sb = self.inner.super_block.as_ref().and_then(Weak::upgrade);
-        if sb.as_ref().is_some_and(|sb| sb.inner().mount_flags()
+        self.write_on_mount(offset, buf, sb.as_deref())
+    }
+
+    pub(super) fn write_on_mount(
+        &self, offset: usize, buf: &[u8], sb: Option<&dyn SuperBlock>,
+    ) -> Result<usize, SysError> {
+        if sb.is_some_and(|sb| sb.inner().mount_flags()
             .contains(crate::fs::vfs::fstype::MountFlags::MS_RDONLY))
         {
             return Err(SysError::EROFS);

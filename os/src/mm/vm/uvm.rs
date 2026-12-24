@@ -800,6 +800,7 @@ impl UserVmSpace {
         return true;
     }
     
+    #[inline]
     pub fn ensure_access(&mut self, va: VirtAddr, len: usize, access_type: PageFaultAccessType) -> Result<(), ()> {
         let limit = Constant::USER_ADDR_SPACE.end;
         if va.0 >= limit || len > limit - va.0 {
@@ -808,17 +809,26 @@ impl UserVmSpace {
         if len == 0 {
             return Ok(());
         }
-        // The caller already holds the VM lock. Walk upper page-table levels once per 2 MiB chunk.
-        let write = access_type.contains(PageFaultAccessType::WRITE);
-        let mut cur = va.floor();
+        let cur = va.floor();
         let end = (va + len).ceil();
         if access_type == PageFaultAccessType::READ || access_type == PageFaultAccessType::WRITE {
-            let cached = if write { &self.verified_write } else { &self.verified_read };
-            // Keep both the payload and a separate control/stack range hot.
-            // Read and write permissions continue to be validated independently.
+            let cached = if access_type == PageFaultAccessType::WRITE {
+                &self.verified_write
+            } else {
+                &self.verified_read
+            };
             if cached.iter().any(|r| r.start <= cur.0 && end.0 <= r.end) {
                 return Ok(());
             }
+        }
+        self.verify_pages(cur, end, access_type)
+    }
+
+    // Keep the hit path small. Only a miss walks page tables or faults pages in.
+    #[inline(never)]
+    fn verify_pages(&mut self, mut cur: VirtPageNum, end: VirtPageNum, access_type: PageFaultAccessType) -> Result<(), ()> {
+        let write = access_type.contains(PageFaultAccessType::WRITE);
+        if access_type == PageFaultAccessType::READ || access_type == PageFaultAccessType::WRITE {
             let first = cur.0;
             while let Some(fault_vpn) = self.page_table.first_fault_vpn(cur, end, write) {
                 self.handle_page_fault(fault_vpn.start_addr(), access_type)?;
@@ -1521,15 +1531,21 @@ impl UserLazyFaultHandler for UserDataHandler {
                 let offset = vma.offset + area_offset;
                 let len = Constant::PAGE_SIZE.min(vma.len - area_offset);
                 PageFaultProcessor::map_private_file(
-                    page_table, 
-                    vpn,
-                    access_type, 
-                    file.clone(), 
-                    offset,
-                    len,
-                    vma.map_perm, 
-                    &mut vma.frames
-                )
+                    page_table, vpn, access_type, file.clone(), offset, len,
+                    vma.map_perm, &mut vma.frames,
+                )?;
+                // ELF text tends to fault in clusters on repeated exec.
+                // Exclude writable segments, partial pages (BSS zero-fill),
+                // and new table leaves. Keep the window small for sparse code.
+                if vma.map_perm.contains(MapPerm::X) && !vma.map_perm.contains(MapPerm::W) {
+                    let complete = (vma.len - area_offset) / PAGE_SIZE;
+                    let run = complete.min(8).min(512 - (vpn.0 & 511));
+                    let end = (vpn.0 + run).min(vma.range_va.end.floor().0);
+                    if end > vpn.0 + 1 {
+                        map_resident_neighbors(vma, page_table, &file, vpn, offset, end, false);
+                    }
+                }
+                Ok(())
             } else {
                 PageFaultProcessor::map_zero_page(
                     page_table, 
@@ -1622,6 +1638,43 @@ impl UserLazyFaultHandler for UserHeapHandler {
     }
 }
 
+/// Reuse resident, full file pages without fetching data or resolving
+/// private writes. The caller clips the window to this mapping's file data.
+fn map_resident_neighbors(
+    vma: &mut UserVmArea, page_table: &mut PageTable, file: &Arc<dyn File>,
+    vpn: VirtPageNum, offset: usize, end_vpn: usize, shared: bool,
+) {
+    let Some(cache) = file.inode().ok().and_then(|inode| inode.cache()) else {
+        return;
+    };
+    let pages = cache.get_pages().rlock();
+    let mut perm = vma.map_perm;
+    if !shared {
+        perm.remove(MapPerm::W);
+    }
+    let Some(start) = offset.checked_add(PAGE_SIZE) else { return };
+    let end = cache.end().min(offset.saturating_add((end_vpn - vpn.0) * PAGE_SIZE));
+    if start >= end {
+        return;
+    }
+    // Fill vacant consecutive slots, stopping at holes and COW pages.
+    let mut resident = pages.range(start..end);
+    let mut next = VirtPageNum(vpn.0 + 1);
+    while next.0 < end_vpn {
+        let run = (end_vpn - next.0).min(512 - (next.0 & 511));
+        let n = page_table.map_vacant_run(next, run, perm, false, |at| {
+            let (&off, page) = resident.next()?;
+            if off != offset + (at.0 - vpn.0) * PAGE_SIZE { return None; }
+            let alloc::collections::btree_map::Entry::Vacant(slot) = vma.frames.entry(at)
+                else { return None; };
+            slot.insert(page.frame());
+            Some(page.ppn())
+        });
+        if n < run { break; }
+        next.0 += n;
+    }
+}
+
 impl UserLazyFaultHandler for UserMmapHandler {
     fn handle_lazy_page_fault(
         vma: &mut UserVmArea,
@@ -1656,36 +1709,7 @@ impl UserLazyFaultHandler for UserMmapHandler {
             {
                 return Ok(());
             }
-            let Some(cache) = file.inode().ok().and_then(|inode| inode.cache()) else {
-                return Ok(());
-            };
-            let pages = cache.get_pages().rlock();
-            let mut perm = vma.map_perm;
-            if !shared {
-                perm.remove(MapPerm::W);
-            }
-            let Some(start) = offset.checked_add(PAGE_SIZE) else { return Ok(()) };
-            let end = cache.end().min(offset.saturating_add((end_vpn - vpn.0) * PAGE_SIZE));
-            if start >= end {
-                return Ok(());
-            }
-            // The first fault already established the leaf. Only fill
-            // vacant consecutive slots, stopping at holes and COW pages.
-            let mut resident = pages.range(start..end);
-            let mut next = VirtPageNum(vpn.0 + 1);
-            while next.0 < end_vpn {
-                let run = (end_vpn - next.0).min(512 - (next.0 & 511));
-                let n = page_table.map_vacant_run(next, run, perm, false, |at| {
-                    let (&off, page) = resident.next()?;
-                    if off != offset + (at.0 - vpn.0) * PAGE_SIZE { return None; }
-                    let alloc::collections::btree_map::Entry::Vacant(slot) = vma.frames.entry(at)
-                        else { return None; };
-                    slot.insert(page.frame());
-                    Some(page.ppn())
-                });
-                if n < run { break; }
-                next.0 += n;
-            }
+            map_resident_neighbors(vma, page_table, &file, vpn, offset, end_vpn, shared);
             Ok(())
         } else if let UserVmFile::Shm(shm) = vma_file {
             // shm mapping

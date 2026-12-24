@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -13,8 +14,25 @@
 enum { len = 145 * 4096 + 113, nfiles = 137 };
 static unsigned char src[len+64], dst[len+64];
 
+static volatile sig_atomic_t sequence;
+static void nested(int sig, siginfo_t *info, void *context)
+{
+    if (!context || !info || info->si_signo != sig) return;
+    if (sig == SIGUSR1 && sequence == 0) {
+        sequence = 1;
+        if (!kill(getpid(), SIGUSR2) && sequence == 2) sequence = 3;
+    } else if (sig == SIGUSR2 && sequence == 1) {
+        sequence = 2;
+    }
+}
+
 int main(void)
 {
+    struct sigaction sa = {.sa_sigaction = nested, .sa_flags = SA_SIGINFO};
+    sigemptyset(&sa.sa_mask);
+    CHECK(!sigaction(SIGUSR1, &sa, NULL) && !sigaction(SIGUSR2, &sa, NULL));
+    CHECK(!kill(getpid(), SIGUSR1) && sequence == 3);
+    puts("BULK PASS nested signal frames");
     int fds[nfiles], high = 0;
     char path[120];
     fd_set set;
@@ -61,6 +79,14 @@ int main(void)
             CHECK(!fstat(fds[i], &st) && st.st_nlink == 0);
             CHECK(!close(fds[i]));
         }
+    }
+    // Offsets cover all word alignments and a pathname crossing a page.
+    _Alignas(4096) static char names[8192];
+    for (int i = 0; i < 10; i++) {
+        char *name = names + (i < 8 ? i : 4095);
+        snprintf(name, 120, "/var/tmp/alpha-io/测试-%0*d", i == 9 ? 66 : 2, i);
+        int fresh = open(name, O_CREAT | O_EXCL | O_WRONLY, 0600);
+        CHECK(fresh >= 0 && !close(fresh) && !unlink(name));
     }
     CHECK(!rmdir("/var/tmp/alpha-io"));
     puts("BULK PASS unlink and held handles");

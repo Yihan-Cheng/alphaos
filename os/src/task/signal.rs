@@ -193,13 +193,6 @@ impl TaskControlBlock {
                     };
 
                     let mut new_sp = (base_sp - size_of::<UContext>()) & !0xf;
-                    let mut ucontext =
-                        UContext::save_current_context(old_blocked_sigs.bits(), trap_cx);
-                    ucontext.uc_link = sig_manager.top_ucontext();
-                    if let Some(stack) = alt_stack {
-                        ucontext.uc_stack = stack;
-                    }
-
                     let mut vm = self.get_vm_space().lock();
                     let Some(dst) = UserPtrRaw::new(new_sp as *mut UContext)
                         .ensure_write(&mut vm)
@@ -213,7 +206,22 @@ impl TaskControlBlock {
                         core_sig_handler(SIGSEGV as i32);
                         break;
                     };
-                    dst.write(ucontext);
+                    // The frame is 16-byte aligned, writable and pinned by
+                    // the VM lock. Fill it in place without copying any kernel
+                    // padding to the user. Both ABIs contain only integers.
+                    let frame = dst.to_mut();
+                    let bytes = unsafe {
+                        core::slice::from_raw_parts_mut(
+                            core::ptr::from_mut(frame).cast::<u8>(), size_of::<UContext>(),
+                        )
+                    };
+                    crate::utils::fast_zero(bytes);
+                    frame.save_current_context(old_blocked_sigs.bits(), trap_cx);
+                    frame.uc_link = sig_manager.top_ucontext();
+                    let stack = alt_stack.unwrap_or_else(SigStack::new);
+                    frame.uc_stack.ss_sp = stack.ss_sp;
+                    frame.uc_stack.ss_flags = stack.ss_flags;
+                    frame.uc_stack.ss_size = stack.ss_size;
                     let ucontext_addr = new_sp;
                     sig_manager.push_ucontext(ucontext_addr);
                     self.set_sig_ucontext_ptr(ucontext_addr);
@@ -224,11 +232,6 @@ impl TaskControlBlock {
                     // SA_SIGINFO: void (*sa_sigaction)(int, siginfo_t *, void *ucontext)
                     if sa_flags.contains(SigActionFlag::SA_SIGINFO) {
                         trap_cx.set_arg_nth(2, ucontext_addr);
-                        let mut siginfo_v = LinuxSigInfo::default();
-                        siginfo_v.si_signo = sig.si_signo as _;
-                        siginfo_v.si_code = sig.si_code;
-                        siginfo_v._pad[0] = sig.si_pid.unwrap_or(0) as i32;
-                        siginfo_v._pad[1] = sig.si_pid.unwrap_or(0) as i32;
                         new_sp = (new_sp - size_of::<LinuxSigInfo>()) & !0xf;
                         let Some(dst) = UserPtrRaw::new(new_sp as *mut LinuxSigInfo)
                             .ensure_write(&mut vm)
@@ -238,7 +241,12 @@ impl TaskControlBlock {
                             core_sig_handler(SIGSEGV as i32);
                             break;
                         };
-                        dst.write(siginfo_v);
+                        let info = dst.to_mut();
+                        *info = LinuxSigInfo::default();
+                        info.si_signo = sig.si_signo as _;
+                        info.si_code = sig.si_code;
+                        info._pad[0] = sig.si_pid.unwrap_or(0) as i32;
+                        info._pad[1] = sig.si_pid.unwrap_or(0) as i32;
                         trap_cx.set_arg_nth(1, new_sp);
                     }
                     drop(vm);
@@ -258,7 +266,7 @@ impl TaskControlBlock {
                         sigreturn_trampoline_addr()
                     };
                     *trap_cx.ra() = restorer;
-                    *trap_cx.tp() = ucontext.uc_mcontext.get_tp();
+                    // The thread pointer remains live in trap_cx throughout delivery.
 
                     break;
                 } else {

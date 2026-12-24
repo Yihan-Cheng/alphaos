@@ -20,6 +20,19 @@ const fn class_cap(class: usize) -> usize {
     }
 }
 
+// Index by the number of 8-byte units minus one. For larger blocks
+// reuse the same table with 256-byte units, shifting by five classes.
+// This avoids synthesizing clz/ctz on RV64 without the Zbb extension.
+const ORDER: [u8; 256] = {
+    let mut entries = [0; 256];
+    let mut i = 1usize;
+    while i < entries.len() {
+        entries[i] = (usize::BITS - i.leading_zeros()) as u8;
+        i += 1;
+    }
+    entries
+};
+
 pub(super) struct CachedHeap {
     buddy: Heap,
     /// Intrusive singly-linked free list heads per power-of-two size class.
@@ -50,7 +63,12 @@ impl CachedHeap {
         if size > 1 << 14 {
             return None;
         }
-        Some(size.next_power_of_two().trailing_zeros() as usize - MIN_ORDER)
+        let units = (size - 1) >> MIN_ORDER;
+        Some(if units < 256 {
+            ORDER[units] as usize
+        } else {
+            5 + ORDER[units >> 5] as usize
+        })
     }
 
     #[inline(always)]
@@ -172,6 +190,19 @@ impl CachedHeap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn class_matches_buddy_for_all_cached_sizes() {
+        for order in 0..=15 {
+            let align = 1usize << order;
+            for size in 0..=16385 {
+                let layout = Layout::from_size_align(size, align).unwrap();
+                let padded = size.max(align).max(1 << MIN_ORDER).next_power_of_two();
+                let expected = (padded <= 16384).then_some(padded.trailing_zeros() as usize - MIN_ORDER);
+                assert_eq!(CachedHeap::class(layout), expected);
+            }
+        }
+    }
 
     #[test]
     fn reuse_alignment_and_pressure() {

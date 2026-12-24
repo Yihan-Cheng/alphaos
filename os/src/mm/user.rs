@@ -112,6 +112,7 @@ impl<T> UserPtrRaw<T> {
 impl UserPtrRaw<u8> {
     /// Snapshot short strings from one readable page in a single scan.
     /// On a page boundary or a long string, use the normal faulting walk.
+    #[inline]
     pub(crate) fn short_cstr(&self, vm: &mut UserVmSpace, buf: &mut [u8; 64])
         -> Result<Option<(usize, bool)>, SysError>
     {

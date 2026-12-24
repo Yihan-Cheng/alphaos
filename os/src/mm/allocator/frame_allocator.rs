@@ -148,7 +148,6 @@ impl FrameAllocatorHal for FrameAllocator {
         crate::utils::fast_zero(bytes);
     }
 
-
     fn alloc_with_align(&self, cnt: usize, align_log2: usize) -> Option<Range<PhysPageNum>> {
         if cnt == 0 {
             return None

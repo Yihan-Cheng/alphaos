@@ -20,6 +20,12 @@ use core::sync::atomic::{AtomicBool, Ordering};
 static HAS_BINDINGS: AtomicBool = AtomicBool::new(false);
 static BINDINGS: SpinNoIrqLock<BTreeMap<usize, Binding>> = SpinNoIrqLock::new(BTreeMap::new());
 
+#[cfg(not(feature = "smp"))]
+#[inline]
+pub(super) fn has_bindings() -> bool {
+    HAS_BINDINGS.load(Ordering::Acquire)
+}
+
 fn key(dentry: &dyn Dentry) -> usize {
     dentry as *const dyn Dentry as *const () as usize
 }

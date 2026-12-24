@@ -76,3 +76,6 @@ fn fixed_and_growing_rings_match_a_bounded_queue() {
         }
     }
 }
+
+#[path = "../../os/src/mm/allocator/cached_heap.rs"]
+mod cached_heap;

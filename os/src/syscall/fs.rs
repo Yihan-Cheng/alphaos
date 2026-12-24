@@ -371,7 +371,7 @@ fn create_resident_file(
     use core::hash::BuildHasher;
     use hashbrown::hash_map::RawEntryMut;
 
-    let Some((prefix, name)) = path.rsplit_once('/') else { return Ok(None); };
+    let Some((prefix, name)) = split_parent(path) else { return Ok(None); };
     if !prefix.starts_with('/') || prefix.len() > 128 || name.is_empty()
         || name == "." || name == ".." {
         return Ok(None);
@@ -413,7 +413,8 @@ pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> S
     let open_flags = OpenFlags::from_bits_truncate(flags as i32);
     let at_flags = AtFlags::from_bits_truncate(flags as i32);
     let task = current_task().unwrap();
-    let path = user_path_to_stack(
+    let mut storage = PathBuffer([0; 64]);
+    let path = user_path_to_stack(&mut storage,
             UserPtrRaw::new(pathname), 
             &mut task.get_vm_space().lock()
     )?;
@@ -485,7 +486,8 @@ fn publish_open_file(task: &TaskControlBlock, file: Arc<dyn File>, open_flags: O
 /// If pathname is absolute, then dirfd is ignored.
 pub fn sys_mkdirat(dirfd: isize, pathname: *const u8, mode: usize) -> SysResult {
     let task = current_task().unwrap();
-    let path = user_path_to_stack(UserPtrRaw::new(pathname), &mut task.get_vm_space().lock())?;
+    let mut storage = PathBuffer([0; 64]);
+    let path = user_path_to_stack(&mut storage, UserPtrRaw::new(pathname), &mut task.get_vm_space().lock())?;
     let dentry = lookup_path(task, dirfd, &path, AtFlags::AT_SYMLINK_NOFOLLOW)?;
     if !dentry.is_negative() {
         return Err(SysError::EEXIST);
@@ -802,7 +804,8 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
         return Err(SysError::EINVAL);
     }
     let task = current_task().unwrap();
-    let path = user_path_to_stack(
+    let mut storage = PathBuffer([0; 64]);
+    let path = user_path_to_stack(&mut storage,
             UserPtrRaw::new(pathname), 
             &mut task.get_vm_space().lock()
         )?;
@@ -2918,7 +2921,8 @@ pub fn at_helper(task: Arc<TaskControlBlock>, dirfd: isize, pathname: *const u8,
     if pathname.is_null() && !flags.contains(AtFlags::AT_EMPTY_PATH) {
         return Err(SysError::EFAULT);
     }
-    let path = user_path_to_stack(
+    let mut storage = PathBuffer([0; 64]);
+    let path = user_path_to_stack(&mut storage,
             UserPtrRaw::new(pathname), 
             &mut task.get_vm_space().lock()
     )?;

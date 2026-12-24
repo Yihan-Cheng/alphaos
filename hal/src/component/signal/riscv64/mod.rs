@@ -81,19 +81,12 @@ impl SigStack {
 }
 
 impl UContextHal for UContext {
-    fn save_current_context(old_blocked_sigs: usize, cx: &TrapContext) -> Self {
-        let uc_stack = SigStack::new();
-        let mut ucx = Self {
-            uc_flags: 0,
-            uc_link: 0,
-            uc_stack: uc_stack,
-            uc_sigmask: old_blocked_sigs,
-            uc_sig: [0; 15],
-            __uc_pad: 0,
-            uc_mcontext: MContext { user_x: cx.x, fpstate: [0; 66]},
-        };
-        ucx.uc_mcontext.user_x[0] = cx.sepc;
-        ucx
+    #[inline]
+    fn save_current_context(&mut self, old_blocked_sigs: usize, cx: &TrapContext) {
+        // The caller clears the complete user frame, including ABI padding.
+        self.uc_sigmask = old_blocked_sigs;
+        self.uc_mcontext.user_x = cx.x;
+        self.uc_mcontext.user_x[0] = cx.sepc;
     }
     fn restore_old_context(&self, cx: &mut TrapContext) {
         cx.sepc = self.uc_mcontext.user_x[0];
