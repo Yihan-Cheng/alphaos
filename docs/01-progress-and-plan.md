@@ -25,6 +25,7 @@
 | P08 | 杨启明（Codex） | libcbench mmap 与 lmbench，限 utils/range-map 间隙查找、区间校验、插入及 B 线 UserVmSpace 的 mmap_gap / 分配与 munmap 完整区间路径 | 区间模型校验、双架构映射与缺页、basic、LTP 和完整回放 | 隔离验证 · b-p07-path@455835e + P07，已对照 Express-lane@506d180，避开队友 remove_whole 与 mremap |
 | P09 | 杨启明（Codex） | B 线 tmpfs 多页读取与目录项寻址，限 tmpfs/inode.rs 的 read_cached、page/cache.rs 的 PageMap 和 vfs/dentry.rs 的 Children | 稀疏和共享页读写、查找与删除、双架构对照 | 待 P08 对照 · 同一基线，不改队友分支 |
 | P10 | 杨启明（Codex） | B 线 automation/eval_official.py 固定 shift=3，syscall/io.rs 零描述符 pselect6 短等待 | 核对超时、信号和同级任务进展，双架构短探针 | 隔离验证 · b-p07-path@455835e + P07–09，已对照 Wave24，不改调度算法 |
+| P11 | 杨启明（Codex） | B 独立整合 Wave25，移植 P07–10 的路径、range-map、mmap 和零 fd 等待，核对 lmbench 文件、映射与程序启动，限 B 线 vfs、uvm、syscall/fs、io、mm、utils/path、评测入口及专项 | 同镜像双架构检查，shift=3 压力、shift=1 估分分开，确认后再接入 | 隔离验证 · b-wave25-2790@002f655（同 415f86e）与 b-p07-path@455835e 工作树，不改 Express-lane |
 
 ### 同时开发时怎么配合
 
