@@ -92,6 +92,8 @@ __restore:
     ld sp, 2*8(sp)
     sret
 
+    # stvec reserves bits 1:0 for MODE even with compressed instructions.
+    .balign 4
 __trap_from_kernel:
     # need to save caller-saved regs
     sd  t0, -17*8(sp)
