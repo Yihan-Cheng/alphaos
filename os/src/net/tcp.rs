@@ -290,33 +290,38 @@ impl TcpSocket {
 
 impl TcpSocket {
     pub async fn connect(&self, addr: IpEndpoint) ->SockResult<()>{
-        // Fast-path IPv4 loopback connect when a local listener is already bound
-        // and no raw TCP observer needs wire-level packets.
-        if addr.addr == LOCAL_IPV4 && !super::raw::observes_tcp() {
-            let mut connected = false;
+        // On a miss, let a runnable local server finish bind/listen. Retry
+        // the local queue after the normal pre-connect scheduling point.
+        // Never hold a socket or listener lock across the yield.
+        let mut yielded = false;
+        while addr.addr == LOCAL_IPV4 && !super::raw::observes_tcp() {
             let fast = self.update_state(SocketState::Closed, SocketState::Connected, || {
+                if LISTEN_TABLE.can_listen(addr.port) {
+                    return Err(SysError::EAGAIN);
+                }
                 let robust = self.robost_port_endpoint()?;
                 let local = IpEndpoint::new(LOCAL_IPV4, robust.port);
                 if let Some(client_end) = LISTEN_TABLE.connect_loopback(local, addr) {
                     self.set_local_endpoint(local);
                     self.set_remote_endpoint(addr);
                     self.set_loopback(client_end);
-                    connected = true;
                     Ok(())
                 } else {
                     Err(SysError::EAGAIN)
                 }
             });
             match fast {
-                Ok(Ok(())) if connected => return Ok(()),
+                Ok(Ok(())) => return Ok(()),
                 Err(_) => return Err(SysError::EEXIST),
-                Ok(Err(SysError::EAGAIN)) => {}
+                Ok(Err(SysError::EAGAIN)) if !yielded => {
+                    yield_now().await;
+                    yielded = true;
+                }
+                Ok(Err(SysError::EAGAIN)) => break,
                 Ok(Err(e)) => return Err(e),
-                _ => {}
             }
         }
-        // first yield now 
-        yield_now().await;
+        if !yielded { yield_now().await; }
         // now change the state to connecting , wait for poll connect event
         self.update_state(SocketState::Closed, SocketState::Connecting, ||{
             let handle = self.handle().unwrap_or_else(|| SOCKET_SET.add_socket(SocketSetWrapper::new_tcp_socket(addr.addr)));

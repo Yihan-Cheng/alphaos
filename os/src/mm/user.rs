@@ -109,6 +109,21 @@ impl<T> UserPtrRaw<T> {
     }
 }
 
+// On baseline RV64GC, counting trailing zero bits can require a software
+// sequence. Only the first marked byte matters. Its isolated bit, shifted
+// to the byte's low bit, selects the corresponding digit from this word.
+#[inline]
+fn first_zero_byte(mask: u64) -> usize {
+    debug_assert_ne!(mask, 0);
+    #[cfg(target_arch = "riscv64")]
+    {
+        let byte = (mask & mask.wrapping_neg()) >> 7;
+        (byte.wrapping_mul(0x0001_0203_0405_0607) >> 56) as usize
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    { mask.trailing_zeros() as usize / 8 }
+}
+
 impl UserPtrRaw<u8> {
     /// Snapshot short strings from one readable page in a single scan.
     /// On a page boundary or a long string, use the normal faulting walk.
@@ -134,7 +149,7 @@ impl UserPtrRaw<u8> {
             let zeros = w.wrapping_sub(0x0101_0101_0101_0101) & !w & 0x8080_8080_8080_8080;
             out.copy_from_slice(&w.to_le_bytes());
             if zeros != 0 {
-                return Ok(Some((i * 8 + zeros.trailing_zeros() as usize / 8, high & 0x8080_8080_8080_8080 == 0)));
+                return Ok(Some((i * 8 + first_zero_byte(zeros), high & 0x8080_8080_8080_8080 == 0)));
             }
         }
         Ok(None)
@@ -158,11 +173,17 @@ impl UserPtrRaw<u8> {
                     let word = unsafe { cur.cast::<u64>().read() };
                     let zeros = word.wrapping_sub(0x0101_0101_0101_0101)
                         & !word & 0x8080_8080_8080_8080;
-                    if zeros == 0 {
-                        len += 8;
-                        cur = unsafe { cur.add(8) };
-                        continue;
+                    if zeros != 0 {
+                        return Ok(UserSlice {
+                            raw: UserSliceRaw { len: len + first_zero_byte(zeros), ptr: self.ptr },
+                            _mark: PhantomData,
+                            _sum_guard: sum_guard,
+                            locker: UserVmPagesLocker {},
+                        });
                     }
+                    len += 8;
+                    cur = unsafe { cur.add(8) };
+                    continue;
                 }
                 if unsafe { *cur != 0u8 } {
                     len += 1;

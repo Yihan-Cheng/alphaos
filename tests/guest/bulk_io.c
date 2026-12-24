@@ -58,12 +58,26 @@ int main(void)
         src[i] = seed >> 24;
     }
     int fd = fds[1];
+    static const char lookup[] = "/var/tmp/alpha-io/1";
+    for (int i = 64; i <= 65; ++i)
+        memcpy(src + 3 + i * 4096, lookup, sizeof lookup);
     CHECK(fd != high && write(fd, src+3, len) == len);
     memset(dst, 0x9a, sizeof dst);
     CHECK(pread(fd, dst+13, len, 0) == len);
     CHECK(!memcmp(src+3, dst+13, len) && dst[12] == 0x9a && dst[len+13] == 0x9a);
     unsigned char *view = mmap(NULL, len, PROT_READ|PROT_WRITE, MAP_PRIVATE, fd, 0);
     CHECK(view != MAP_FAILED);
+    // Cache an odd translation with its even sibling absent. Install
+    // that sibling at the far end of a separate 64-page fault window,
+    // then use it from the kernel without a prior user-space read.
+    size_t even = 64 + (((unsigned long)view >> 12) & 1);
+    volatile unsigned char *touch = view;
+    CHECK(touch[(even+1)*4096] == src[3+(even+1)*4096]);
+    CHECK(touch[(even-63)*4096] == src[3+(even-63)*4096]);
+    struct stat mapped, opened;
+    CHECK(!stat((const char *)view + even*4096, &mapped) && !fstat(fd, &opened));
+    CHECK(mapped.st_ino == opened.st_ino && mapped.st_size == len);
+    puts("BULK PASS adjacent translation and syscall pathname");
     view[100*4096] = 77;
     CHECK(!memcmp(view, src+3, 100*4096));
     CHECK(!memcmp(view+100*4096+1, src+3+100*4096+1, len-100*4096-1));

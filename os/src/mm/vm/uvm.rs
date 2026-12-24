@@ -1360,8 +1360,7 @@ impl PageFaultProcessor {
                     .expect("vpn is already mapped");
             frames.insert(vpn, ZERO_PAGE_ARC.clone());
         }
-        // LoongArch64 tlbrefill caches invalid (V=0) PTEs in TLB, so invtlb is mandatory
-        // for the faulting page. Speculative unaccessed neighbors never entered TLB.
+        // LA64 refills a pair, including a possibly invalid sibling.
         // RISC-V Sv39 hardware never caches V=0 PTEs, so skipping sfence.vma avoids TB exits.
         #[cfg(target_arch = "loongarch64")]
         if flush_tlb {
@@ -1580,6 +1579,18 @@ impl UserLazyFaultHandler for UserStackHandler {
     }
 }
 
+// LDPTE fills both halves of a pair. A previous access to a mapped
+// sibling may have cached V=0 even for a page we never touched. Invalidate
+// each installed pair before a syscall can dereference it under the VM lock.
+#[cfg(target_arch = "loongarch64")]
+#[inline]
+fn invalidate_installed_pairs(start: VirtPageNum, count: usize) {
+    if count == 0 { return; }
+    for index in ((start.0 & !1)..start.0 + count).step_by(2) {
+        unsafe { Instruction::tlb_flush_addr(VirtPageNum(index).start_addr().0); }
+    }
+}
+
 // First touches stay lazy. A sequential run stops at a mapped page,
 // a VMA boundary or a hardware leaf boundary.
 fn map_anon_fault(
@@ -1620,7 +1631,7 @@ fn map_anon_fault(
         });
         if installed != 0 {
             #[cfg(target_arch = "loongarch64")]
-            unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
+            invalidate_installed_pairs(vpn, installed);
             return Ok(());
         }
     }
@@ -1670,6 +1681,8 @@ fn map_resident_neighbors(
             slot.insert(page.frame());
             Some(page.ppn())
         });
+        #[cfg(target_arch = "loongarch64")]
+        invalidate_installed_pairs(next, n);
         if n < run { break; }
         next.0 += n;
     }

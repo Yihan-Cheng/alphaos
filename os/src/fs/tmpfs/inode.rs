@@ -34,6 +34,9 @@ struct TmpExtras {
 
 pub struct TmpInode {
     inner: InodeInner,
+    // Quota identity is fixed before the root inode is published. Share
+    // only that counter, never pin the mount through its own children.
+    quota: Option<Arc<crate::fs::vfs::superblock::PageQuota>>,
     // A small ordinary file needs just the frame. Once a mapping or a
     // second page needs the cache, transfer that same frame exactly once.
     first: SpinLock<Option<crate::mm::FrameTracker>>,
@@ -78,17 +81,22 @@ impl TmpInode {
 
     /// create a new tmp inode
     pub fn new(super_block: Weak<dyn SuperBlock>, mode: InodeMode) -> Arc<Self> {
-        Arc::new(Self::with_seals(super_block, mode, None))
+        let quota = super_block.upgrade().and_then(|sb| sb.inner().page_quota.clone());
+        Arc::new(Self::with_seals(super_block, mode, None, quota))
     }
 
     pub fn new_memfd(super_block: Weak<dyn SuperBlock>, sealing: bool) -> Arc<Self> {
+        let quota = super_block.upgrade().and_then(|sb| sb.inner().page_quota.clone());
         Arc::new(Self::with_seals(super_block, InodeMode::FILE | InodeMode::from_bits_truncate(0o777),
-            Some(if sealing { 0 } else { SEAL_SEAL })))
+            Some(if sealing { 0 } else { SEAL_SEAL }), quota))
     }
 
-    fn with_seals(super_block: Weak<dyn SuperBlock>, mode: InodeMode, seals: Option<u32>) -> Self {
+    fn with_seals(super_block: Weak<dyn SuperBlock>, mode: InodeMode, seals: Option<u32>,
+        quota: Option<Arc<crate::fs::vfs::superblock::PageQuota>>,
+    ) -> Self {
         Self {
             inner: InodeInner::new(Some(super_block), mode, 0),
+            quota,
             cache: spin::Once::new(),
             first: SpinLock::new(None),
             memfd: seals.map(|seals| Box::new(SpinLock::new(MemfdState { seals, shared_writers: 0 }))),
@@ -224,8 +232,7 @@ impl TmpInode {
         if missing > free.saturating_sub(1024) {
             return Err(SysError::ENOSPC);
         }
-        let sb = self.inner.super_block.as_ref().and_then(Weak::upgrade);
-        let quota = sb.as_ref().and_then(|sb| sb.inner().page_quota.as_ref());
+        let quota = self.quota.as_deref();
         let mut staged = Vec::new();
         staged.try_reserve_exact(missing).map_err(|_| SysError::ENOMEM)?;
         if quota.is_some_and(|quota| !quota.reserve(missing)) {
@@ -278,8 +285,7 @@ impl TmpInode {
         if let Some(page) = pages.get(&offset) {
             return Ok(page.clone());
         }
-        let sb = self.inner.super_block.as_ref().and_then(Weak::upgrade);
-        let quota = sb.as_ref().and_then(|sb| sb.inner().page_quota.as_ref());
+        let quota = self.quota.as_deref();
         if quota.is_some_and(|quota| !quota.reserve(1)) {
             return Err(SysError::ENOSPC);
         }
@@ -297,10 +303,8 @@ impl TmpInode {
         if count == 0 {
             return;
         }
-        if let Some(sb) = self.inner.super_block.as_ref().and_then(Weak::upgrade) {
-            if let Some(quota) = &sb.inner().page_quota {
-                quota.release(count);
-            }
+        if let Some(quota) = &self.quota {
+            quota.release(count);
         }
     }
 
@@ -382,7 +386,7 @@ impl TmpInode {
         if buf.is_empty() {
             return Ok(0);
         }
-        let quota = sb.as_ref().and_then(|sb| sb.inner().page_quota.as_ref());
+        let quota = self.quota.as_deref();
         let end = offset + buf.len();
         if end <= PAGE_SIZE && self.cache.get().is_none() {
             let mut first = self.first.lock();
@@ -462,10 +466,8 @@ impl TmpInode {
 
 impl Drop for TmpInode {
     fn drop(&mut self) {
-        if let Some(sb) = self.inner.super_block.as_ref().and_then(Weak::upgrade) {
-            if let Some(quota) = &sb.inner().page_quota {
-                quota.release(self.allocated_pages());
-            }
+        if let Some(quota) = &self.quota {
+            quota.release(self.allocated_pages());
         }
     }
 }
@@ -504,7 +506,7 @@ impl Inode for TmpInode {
     fn create(&self, _name: &str, mode: InodeMode) -> Result<Arc<dyn Inode>, SysError> {
         self.check_write_mount()?;
         let sb = self.inode_inner().super_block.clone().unwrap();
-        Ok(Arc::try_new(Self::with_seals(sb, mode, None)).map_err(|_| SysError::ENOMEM)?)
+        Ok(Arc::try_new(Self::with_seals(sb, mode, None, self.quota.clone())).map_err(|_| SysError::ENOMEM)?)
     }
 
     fn remove(&self, _name: &str, _mode: InodeMode) -> Result<usize, i32> {
