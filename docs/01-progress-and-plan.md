@@ -24,6 +24,7 @@
 | P07 | 杨启明（Codex） | B 独立线 lmbench 创建、删除路径扫描，限 utils/path.rs 的 basename、父级分量检测、syscall/fs.rs 中 lookup_path 的两处调用，第二步在 B 线单独验证 Dentry::walk 分量迭代与缺失中间目录，联查 open_file 和 load_dl_interp_if_needed 的路径错误传播，不改目录缓存及队友分支 | 双架构专项、路径边界、basic 和压力回归 | 隔离验证 · b-p07-path@455835e，已对照 Express-lane@506d180 的同类检测，接入前协调 |
 | P08 | 杨启明（Codex） | libcbench mmap 与 lmbench，限 utils/range-map 间隙查找、区间校验、插入及 B 线 UserVmSpace 的 mmap_gap / 分配与 munmap 完整区间路径 | 区间模型校验、双架构映射与缺页、basic、LTP 和完整回放 | 隔离验证 · b-p07-path@455835e + P07，已对照 Express-lane@506d180，避开队友 remove_whole 与 mremap |
 | P09 | 杨启明（Codex） | B 线 tmpfs 多页读取与目录项寻址，限 tmpfs/inode.rs 的 read_cached、page/cache.rs 的 PageMap 和 vfs/dentry.rs 的 Children | 稀疏和共享页读写、查找与删除、双架构对照 | 待 P08 对照 · 同一基线，不改队友分支 |
+| P10 | 杨启明（Codex） | B 线 automation/eval_official.py 固定 shift=3，syscall/io.rs 零描述符 pselect6 短等待 | 核对超时、信号和同级任务进展，双架构短探针 | 隔离验证 · b-p07-path@455835e + P07–09，已对照 Wave24，不改调度算法 |
 
 ### 同时开发时怎么配合
 
