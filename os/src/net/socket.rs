@@ -8,6 +8,117 @@ use crate::{fs::{vfs::{file::PollEvents, inode::InodeMode, Dentry, DentryInner, 
 use crate::syscall::net::SocketType;
 use super::{addr::{SockAddr, SockAddrIn4, ZERO_IPV4_ADDR}, poll_interfaces, tcp::TcpSocket, udp::UdpSocket, SaFamily, UnixSocket};
 pub type SockResult<T> = Result<T, SysError>;
+
+// run_tasks installs one stable executor waker before the first user
+// trap. Keep only a weak task identity for that waker. Timed-out polls
+// must not pin a dead task's executor allocation until the next packet.
+// A different executor or nested future must keep its actual waker.
+pub(super) enum SocketWaiter {
+    User(alloc::sync::Weak<crate::task::task::TaskControlBlock>),
+    Other(core::task::Waker),
+}
+
+impl SocketWaiter {
+    #[inline]
+    fn new(w: &core::task::Waker) -> Self {
+        if let Some(task) = current_task() {
+            if task.waker_ref().as_ref().is_some_and(|real| real.will_wake(w)) {
+                return Self::User(Arc::downgrade(task));
+            }
+        }
+        Self::Other(w.clone())
+    }
+
+    #[inline]
+    fn live(&self) -> bool {
+        match self {
+            Self::User(task) => task.strong_count() != 0,
+            Self::Other(_) => true,
+        }
+    }
+
+    #[inline]
+    fn matches(&self, w: &core::task::Waker) -> bool {
+        match self {
+            Self::User(old) => current_task().is_some_and(|task| {
+                old.as_ptr() == Arc::as_ptr(task)
+                    && task.waker_ref().as_ref().is_some_and(|real| real.will_wake(w))
+            }),
+            Self::Other(old) => old.will_wake(w),
+        }
+    }
+
+    #[inline]
+    fn wake(self) {
+        match self {
+            Self::User(old) => {
+                if let Some(task) = old.upgrade() {
+                    if let Some(w) = task.waker_ref() { w.wake_by_ref(); }
+                }
+            }
+            Self::Other(w) => w.wake(),
+        }
+    }
+}
+
+// An endpoint can be shared by threads, dup and poll. Keep the usual
+// single waiter inline. Only distinct concurrent waiters allocate.
+#[derive(Default)]
+pub(super) enum SocketWaiters {
+    #[default]
+    Empty,
+    One(SocketWaiter),
+    Many(Vec<SocketWaiter>),
+}
+
+impl SocketWaiters {
+    #[inline]
+    pub(super) fn register(&mut self, w: &core::task::Waker) {
+        match self {
+            Self::Empty => *self = Self::One(SocketWaiter::new(w)),
+            Self::One(old) if old.matches(w) => {}
+            _ => self.register_shared(w),
+        }
+    }
+
+    #[cold]
+    fn register_shared(&mut self, w: &core::task::Waker) {
+        match core::mem::take(self) {
+            Self::One(old) if old.live() => {
+                *self = Self::Many(alloc::vec![old, SocketWaiter::new(w)]);
+            }
+            Self::Many(mut all) => {
+                // Only prune dead task identities. A live reader may be
+                // stopped or between registration and going to sleep.
+                all.retain(SocketWaiter::live);
+                if !all.iter().any(|old| old.matches(w)) {
+                    all.push(SocketWaiter::new(w));
+                }
+                if all.len() == 1 {
+                    *self = Self::One(all.pop().unwrap());
+                } else {
+                    if all.len() < all.capacity() / 4 { all.shrink_to_fit(); }
+                    *self = Self::Many(all);
+                }
+            }
+            _ => *self = Self::One(SocketWaiter::new(w)),
+        }
+    }
+
+    #[inline]
+    pub(super) fn take(&mut self) -> Option<Self> {
+        if matches!(self, Self::Empty) { None } else { Some(core::mem::take(self)) }
+    }
+
+    #[inline]
+    pub(super) fn wake(self) {
+        match self {
+            Self::Empty => {}
+            Self::One(w) => w.wake(),
+            Self::Many(all) => for w in all { w.wake(); },
+        }
+    }
+}
 /// a trait for differnt socket types
 /// net poll results.
 #[derive(Debug, Default, Clone, Copy)]
@@ -108,13 +219,19 @@ impl Sock {
     }
     /// send data to the socket
     pub async fn send(&self, data: &[u8], remote_addr: Option<IpEndpoint>) -> SockResult<usize>{
+        self.send_flags(data, remote_addr, false).await
+    }
+
+    pub(crate) async fn send_flags(&self, data: &[u8], remote_addr: Option<IpEndpoint>,
+        dontwait: bool) -> SockResult<usize> {
         match self {
             Sock::TCP(tcp) => tcp.send(data, remote_addr).await,
             Sock::UDP(udp_socket) => {
-                match remote_addr {
-                    Some(addr) => udp_socket.send_to(data,addr).await,
-                    None => udp_socket.send(data).await,
-                }
+                let peer = match remote_addr {
+                    Some(addr) => addr,
+                    None => udp_socket.peer_addr()?,
+                };
+                udp_socket.send_to_flags(data, peer, dontwait).await
             },
             Sock::Raw(raw) => raw.send(data, remote_addr).await,
             Sock::Unix(_) =>  Err(SysError::EAFNOSUPPORT),
@@ -123,9 +240,13 @@ impl Sock {
     }
     /// recv data from the socket
     pub async fn recv(&self, data: &mut [u8]) -> SockResult<(usize, IpEndpoint)>{
+        self.recv_flags(data, false).await
+    }
+
+    pub(crate) async fn recv_flags(&self, data: &mut [u8], dontwait: bool) -> SockResult<(usize, IpEndpoint)> {
         match self {
             Sock::TCP(tcp) => tcp.recv(data).await,
-            Sock::UDP(udp_socket) => udp_socket.recv(data).await,
+            Sock::UDP(udp_socket) => udp_socket.recv_flags(data, dontwait).await,
             Sock::Unix(_) =>  Err(SysError::EAFNOSUPPORT),
             Sock::SocketPair(pair) => {
                 let res = pair.recv(data).await?;
@@ -138,7 +259,7 @@ impl Sock {
     pub fn shutdown(&self, how: u8) -> SockResult<()>{
         match self {
             Sock::TCP(tcp) => tcp.shutdown(how),
-            Sock::UDP(udp_socket) => udp_socket.shutdown(),
+            Sock::UDP(udp_socket) => udp_socket.shutdown(how),
             Sock::Unix(_) =>  Err(SysError::EAFNOSUPPORT),
             Sock::SocketPair(pair) => Ok(pair.close()),
             Sock::Raw(raw) => raw.shutdown(),
@@ -447,9 +568,13 @@ impl File for Socket {
 
     fn poll_now(&self, waker: &core::task::Waker, events: PollEvents) -> Option<PollEvents> {
         let state = match &self.sk {
-            Sock::TCP(tcp) => tcp.poll_local_stream(waker)?,
+            Sock::TCP(tcp) => tcp.poll_local_stream(waker,
+                events.contains(PollEvents::IN), events.contains(PollEvents::OUT))?,
             Sock::UDP(udp) => {
-                if events.contains(PollEvents::IN) && !events.contains(PollEvents::OUT)
+                if !events.intersects(PollEvents::IN | PollEvents::OUT) {
+                    return Some(if udp.watch_hangup(waker) { PollEvents::HUP } else { PollEvents::empty() });
+                }
+                if !udp.hung_up() && events.contains(PollEvents::IN) && !events.contains(PollEvents::OUT)
                     && udp.loopback_datagram_len().is_some()
                 {
                     return Some(PollEvents::IN);
@@ -457,11 +582,11 @@ impl File for Socket {
                 // A connected local writer needs no NIC receive scan. If
                 // smoltcp's TX queue is full, keep normal polling so it can
                 // drain. A read request may also need external packets.
-                if events == PollEvents::OUT && udp.local_tx_ready() {
+                if !udp.hung_up() && events == PollEvents::OUT && udp.local_tx_ready() {
                     return Some(PollEvents::OUT);
                 }
                 poll_interfaces();
-                udp.poll_now(waker)
+                udp.poll_now(waker, events.contains(PollEvents::IN), events.contains(PollEvents::OUT))
             }
             _ => return None,
         };
@@ -469,6 +594,11 @@ impl File for Socket {
     }
 
     async fn base_poll(&self, events:PollEvents) -> PollEvents {
+        // epoll calls base_poll directly. Keep direction-only and HUP-only
+        // subscriptions identical to the synchronous poll path.
+        if let Some(ready) = self.poll_now(&crate::utils::get_waker().await, events) {
+            return ready;
+        }
         if let Sock::SocketPair(socket_pair) = &self.sk {
             return socket_pair.poll(events).await;
         }else {

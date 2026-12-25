@@ -86,14 +86,14 @@ impl UContextHal for UContext {
         // The caller cleared the header. Initialize every machine word,
         // including unused extension slots, without clearing registers twice.
         self.uc_sigmask = old_blocked_sigs;
-        self.uc_mcontext.user_x = cx.x;
+        super::copy_registers(&mut self.uc_mcontext.user_x, &cx.x);
         self.uc_mcontext.user_x[0] = cx.sepc;
         let fx = &cx.user_fx;
         if fx.signal_dirty != 0 {
             let state = &mut self.uc_mcontext.fpstate;
             // Register images are 64-bit words on both targets. Preserve
             // every bit, including NaN payloads, without a temporary array.
-            state[..32].copy_from_slice(unsafe {
+            super::copy_registers((&mut state[0..32]).try_into().unwrap(), unsafe {
                 &*core::ptr::from_ref(&fx.fx).cast::<[usize; 32]>()
             });
             state[32] = fx.fcsr as usize;
@@ -102,16 +102,18 @@ impl UContextHal for UContext {
             self.uc_mcontext.fpstate.fill(0);
         }
     }
+    #[inline]
     fn restore_old_context(&self, cx: &mut TrapContext) {
         cx.sepc = self.uc_mcontext.user_x[0];
-        cx.x = self.uc_mcontext.user_x;
+        super::copy_registers(&mut cx.x, &self.uc_mcontext.user_x);
         let state = &self.uc_mcontext.fpstate;
         let fx = &mut cx.user_fx;
         // f64 accepts every bit pattern. Both arrays have the
         // same alignment and length as the saved 32-register image.
-        fx.fx.copy_from_slice(unsafe {
-            &*state.as_ptr().add(0).cast::<[f64; 32]>()
-        });
+        super::copy_registers(
+            unsafe { &mut *core::ptr::from_mut(&mut fx.fx).cast::<[usize; 32]>() },
+            state[0..32].try_into().unwrap(),
+        );
         fx.fcsr = state[32] as u32;
         fx.need_save = 0;
         fx.need_restore = 1;

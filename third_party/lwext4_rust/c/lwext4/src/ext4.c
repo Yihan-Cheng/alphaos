@@ -2219,6 +2219,11 @@ int ext4_owner_set(const char *path, uint32_t uid, uint32_t gid)
 
 int ext4_mode_get(const char *path, uint32_t *mode)
 {
+	return ext4_mode_size_get(path, mode, NULL);
+}
+
+int ext4_mode_size_get(const char *path, uint32_t *mode, uint64_t *size)
+{
 	struct ext4_inode_ref inode_ref;
 	struct ext4_mountpoint *mp = ext4_get_mount(path);
 	ext4_file f;
@@ -2238,6 +2243,8 @@ int ext4_mode_get(const char *path, uint32_t *mode)
 		goto Finish;
 
 	*mode = ext4_inode_get_mode(&mp->fs.sb, inode_ref.inode);
+	if (size)
+		*size = ext4_inode_get_size(&mp->fs.sb, inode_ref.inode);
 	r = ext4_fs_put_inode_ref(&inode_ref);
 
 	Finish:

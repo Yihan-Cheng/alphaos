@@ -56,15 +56,24 @@ impl<U: Ord + Copy + Add<usize, Output = U>, V, A: Allocator + Clone> RangeMap<U
     /// Check both neighbours and insert at the same gap. Use this when
     /// the caller needs only success, not a reference to the new value.
     pub fn insert_disjoint(&mut self, range: Range<U>, value: V) -> Result<(), V> {
+        self.insert_disjoint_with(range, value, |_| {})
+    }
+
+    /// Check the gap, publish the new interval and initialize its
+    /// value without a second search. No callback on a collision.
+    pub fn insert_disjoint_with(
+        &mut self, range: Range<U>, value: V, initialize: impl FnOnce(&mut V),
+    ) -> Result<(), V> {
         if range.start >= range.end { return Err(value); }
         let mut gap = self.0.lower_bound_mut(core::ops::Bound::Included(&range.start));
         if gap.peek_prev().is_some_and(|(_, node)| node.end > range.start)
             || gap.peek_next().is_some_and(|(&next, _)| next < range.end) {
             return Err(value);
         }
-        // The predecessor is strictly before start, the successor is
-        // at or beyond end. BTreeMap independently checks this order.
         gap.insert_before(range.start, Node { end: range.end, value }).unwrap();
+        // insert_before leaves the cursor immediately after the new key.
+        let (_, node) = gap.peek_prev().unwrap();
+        initialize(&mut node.value);
         Ok(())
     }
 
@@ -220,6 +229,43 @@ impl<U: Ord + Copy + Add<usize, Output = U>, V, A: Allocator + Clone> RangeMap<U
         let Node { end: n_end, value } = self.0.remove(&range.start).unwrap();
         assert!(n_end == range.end);
         value
+    }
+
+    /// Split an interior suffix in one descent. The cursor after the
+    /// covering interval is also the gap for inserting the suffix. Report
+    /// whether there is a contiguous right neighbor to consider for merging.
+    pub fn split_suffix_if(
+        &mut self, suffix: Range<U>, accepts: impl FnOnce(&V) -> bool,
+        split: impl FnOnce(&mut V) -> V, initialize: impl FnOnce(&mut V),
+    ) -> Option<bool> {
+        if suffix.start >= suffix.end { return None; }
+        let mut gap = self.0.lower_bound_mut(core::ops::Bound::Included(&suffix.start));
+        let (&start, node) = gap.peek_prev()?;
+        if start >= suffix.start || node.end != suffix.end || !accepts(&node.value) {
+            return None;
+        }
+        let right = split(&mut node.value);
+        node.end = suffix.start;
+        let adjacent = gap.peek_next().is_some_and(|(&key, _)| key == suffix.end);
+        gap.insert_before(suffix.start, Node { end: suffix.end, value: right }).unwrap();
+        let (_, inserted) = gap.peek_prev().unwrap();
+        initialize(&mut inserted.value);
+        Some(adjacent)
+    }
+
+    /// Only the last key below new_end can own the former tail if the
+    /// extension is collision-free. The reference stays inside the cursor.
+    pub fn grow_tail_with(
+        &mut self, old_end: U, new_end: U, accepts: impl FnOnce(&V) -> bool,
+        changed: impl FnOnce(&mut V),
+    ) -> bool {
+        if new_end <= old_end { return false; }
+        let mut gap = self.0.lower_bound_mut(core::ops::Bound::Included(&new_end));
+        let Some((_, node)) = gap.peek_prev() else { return false };
+        if node.end != old_end || !accepts(&node.value) { return false; }
+        node.end = new_end;
+        changed(&mut node.value);
+        true
     }
 
     /// Grow the segment ending at old_end with one lookup. A conflicting

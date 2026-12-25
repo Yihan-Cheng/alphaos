@@ -22,6 +22,8 @@ impl ZeroInode {
 }
 
 impl Inode for ZeroInode {
+    fn supports_borrowed_stream(&self) -> bool { true }
+
     fn inode_inner(&self) -> &InodeInner {
         &self.inner
     }

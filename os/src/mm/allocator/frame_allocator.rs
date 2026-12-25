@@ -28,6 +28,8 @@ trait FrameAllocatorTrait {
 // Keep the page numbers of recently returned single frames. No frames
 // are pinned: a failed contiguous request drains the cache to the bitmap.
 const FRAME_CACHE_CAP: usize = 32768;
+// Keep returned short extents intact. Entries are free, not a reservation.
+const RUN_CAP: usize = 1024;
 
 /// Bitmap Frame Allocator, the supported maximum memory space is 64GiB
 struct BitMapFrameAllocator {
@@ -42,6 +44,8 @@ struct BitMapFrameAllocator {
     /// O(1) hot LIFO cache for single-page allocations/frees
     free_cache: [usize; FRAME_CACHE_CAP],
     cache_len: usize,
+    runs: [[usize; RUN_CAP]; 3],
+    run_len: [usize; 3],
 }
 
 impl FrameAllocatorTrait for BitMapFrameAllocator {
@@ -53,6 +57,8 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
         last: 0,
         free_cache: [0; FRAME_CACHE_CAP],
         cache_len: 0,
+        runs: [[0; RUN_CAP]; 3],
+        run_len: [0; 3],
         next: 0,
     };
 
@@ -99,18 +105,20 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
         }
         // The slow path aligns relative to base. A larger alignment needs
         // an absolute page boundary even when base is not suitably aligned.
+        let (base_alignment, end) = (self.align_log2, self.range.end.0);
         let search = |bitmap: &mut BitAlloc16M| {
-            if align_log2 <= self.align_log2 {
+            if align_log2 <= base_alignment {
                 bitmap.alloc_contiguous(None, size, align_log2)
             } else {
                 let step = 1usize << align_log2;
                 let start = base.checked_add(step - 1)? & !(step - 1);
-                (start..=self.range.end.0 - size).step_by(step)
+                (start..=end - size).step_by(step)
                     .find_map(|n| bitmap.alloc_contiguous(Some(n - base), size, 0))
             }
         };
         let mut allocation = search(&mut self.inner);
-        if allocation.is_none() && self.cache_len > 0 {
+        if allocation.is_none() && (self.cache_len > 0 || self.run_len != [0; 3]) {
+            self.drain_runs();
             while self.cache_len > 0 {
                 self.cache_len -= 1;
                 let ppn = self.free_cache[self.cache_len];
@@ -140,6 +148,13 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
             self.free_cache[self.cache_len] = range_ppn.start.0;
             self.cache_len += 1;
             self.last += 1;
+            return;
+        }
+        if (2..=4).contains(&size) && self.run_len[size - 2] < RUN_CAP {
+            let i = size - 2;
+            self.runs[i][self.run_len[i]] = range_ppn.start.0;
+            self.run_len[i] += 1;
+            self.last += size;
             return;
         }
         if (2..=4).contains(&size) && self.cache_len + size <= FRAME_CACHE_CAP {
@@ -176,10 +191,16 @@ impl BitMapFrameAllocator {
             self.next += 1;
             n
         } else {
-            self.inner.alloc()? + self.range.start.0
+            self.take_fragment()?
         };
         self.last -= 1;
         Some(n)
+    }
+
+    #[inline(never)]
+    fn take_fragment(&mut self) -> Option<usize> {
+        if self.run_len != [0; 3] { return self.split_run(); }
+        Some(self.inner.alloc()? + self.range.start.0)
     }
 }
 
@@ -203,7 +224,14 @@ impl FrameAllocatorHal for FrameAllocator {
         if cnt == 0 {
             return None
         }
-        if let Some(range) = FRAME_ALLOCATOR.lock().alloc_contiguous(cnt, align_log2) {
+        // Keep single-page demand faults and page table growth off the
+        // large contiguous-search stack frame. Failure still reaches the
+        // same cache reclaim path after releasing the allocator lock.
+        if cnt == 1 && align_log2 == 0 {
+            if let Some(n) = FRAME_ALLOCATOR.lock().take_one() {
+                return Some(PhysPageNum(n)..PhysPageNum(n + 1));
+            }
+        } else if let Some(range) = FRAME_ALLOCATOR.lock().alloc_contiguous(cnt, align_log2) {
             return Some(range);
         }
         if crate::fs::page::cache::reclaim_all_disk_cache() > 0 {
@@ -276,6 +304,46 @@ pub(crate) fn reserve_fault_frames(slots: &mut [Option<FrameTracker>]) {
     }
 }
 
+/// Consume owners only after the caller has detached their mappings.
+/// Shared releases (including the zero page and COW references) never
+/// reach the free stack. Do not call Drop or the heap under the frame lock.
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+pub(crate) fn release_detached(slots: &mut [Option<hal::util::smart_point::StrongArc<FrameTracker>>]) {
+    const BATCH: usize = 32;
+    let mut pages = [0usize; BATCH];
+    let mut n = 0;
+    for slot in slots {
+        let Some(owner) = slot.take() else { continue };
+        let Some(frame) = owner.into_inner() else { continue };
+        // Unusual multi-page trackers keep the normal run-cache policy.
+        if frame.range_ppn.end.0 != frame.range_ppn.start.0 + 1 { continue; }
+        pages[n] = frame.leak().start.0;
+        n += 1;
+        if n == BATCH {
+            return_singles(&pages);
+            n = 0;
+        }
+    }
+    if n != 0 { return_singles(&pages[..n]); }
+}
+
+// The slice consists of exclusively owned single frames transferred by
+// release_detached. Account for the cached prefix once and use the normal
+// bitmap fallback (including its accounting) for the uncached suffix.
+#[cfg(not(feature = "smp"))]
+fn return_singles(pages: &[usize]) {
+    let mut a = FRAME_ALLOCATOR.lock();
+    let start = a.cache_len;
+    let count = pages.len().min(FRAME_CACHE_CAP - start);
+    a.free_cache[start..start + count].copy_from_slice(&pages[..count]);
+    a.cache_len += count;
+    a.last += count;
+    for &page in &pages[count..] {
+        a.return_to_bitmap(PhysPageNum(page), 1);
+    }
+}
+
 /// Managed page count and currently unallocated pages from the same snapshot.
 pub fn frame_counts() -> (usize, usize) {
     let allocator = FRAME_ALLOCATOR.lock();
@@ -284,7 +352,7 @@ pub fn frame_counts() -> (usize, usize) {
 
 /// No reclaim, no page table allocation and no use of the demand
 /// reserve. Check the watermark and take the page under the same lock.
-#[inline]
+#[inline(always)]
 pub(crate) fn try_private_frame() -> Option<FrameTracker> {
     let mut a = FRAME_ALLOCATOR.lock();
     if a.last <= 16384 { return None; }
@@ -317,6 +385,36 @@ impl BitMapFrameAllocator {
     fn find_short_run(&mut self, pages: usize) -> Option<usize> {
         (1..=8).find_map(|skip| self.cached_run(pages, skip))
     }
+
+    // All runs are also available to regular allocations. Never strand
+    // pages here when the single-page stack or bitmap is exhausted.
+    #[inline(never)]
+    fn split_run(&mut self) -> Option<usize> {
+        for i in 0..3 {
+            if self.run_len[i] != 0 {
+                self.run_len[i] -= 1;
+                let start = self.runs[i][self.run_len[i]];
+                // Only called with an empty single-frame stack.
+                for j in 0..=i {
+                    self.free_cache[j] = start + j + 1;
+                }
+                self.cache_len = i + 1;
+                return Some(start);
+            }
+        }
+        None
+    }
+
+    #[inline(never)]
+    fn drain_runs(&mut self) {
+        for i in 0..3 {
+            for &n in &self.runs[i][..self.run_len[i]] {
+                let start = n - self.range.start.0;
+                assert!(self.inner.dealloc_contiguous(start, i + 2));
+            }
+            self.run_len[i] = 0;
+        }
+    }
 }
 
 // Optional storage for short writes. Avoid reclaim and leave at least
@@ -327,9 +425,13 @@ pub(crate) fn try_short_run(pages: usize) -> Option<FrameTracker> {
     if !(1..=4).contains(&pages) || a.last < 16384 + pages { return None; }
     let start = if pages == 1 {
         // A single page does not have to be adjacent to anything.
-        if a.cache_len == 0 && a.next == a.range.end.0 { return None; }
+        if a.cache_len == 0 && a.next == a.range.end.0 && a.run_len == [0; 3] { return None; }
         let n = a.take_one()?;
         return Some(FrameTracker::new_in(PhysPageNum(n)..PhysPageNum(n+1), FrameAllocator));
+    } else if a.run_len[pages - 2] != 0 {
+        let i = pages - 2;
+        a.run_len[i] -= 1;
+        a.runs[i][a.run_len[i]]
     } else if let Some(n) = a.cached_run(pages, 0) {
         n
     } else if a.next + pages <= a.range.end.0 {
@@ -384,4 +486,12 @@ pub fn frame_allocator_test() {
     }
     drop(v);
     println!("frame_allocator_test passed!");
+}
+
+/// Move a uniquely owned private run straight back to the same allocator.
+/// Consuming the tracker prevents a second return through Drop.
+#[cfg(not(feature = "smp"))]
+#[inline(always)]
+pub(crate) fn release_private(run: FrameTracker) {
+    FrameAllocator.dealloc(run.leak());
 }

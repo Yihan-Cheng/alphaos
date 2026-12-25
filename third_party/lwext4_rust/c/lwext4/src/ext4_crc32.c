@@ -44,6 +44,10 @@
 
 #include "ext4_crc32.h"
 
+#if defined(__loongarch64) && !defined(ALPHAOS_CRC_SOFTWARE)
+#include <larchintrin.h>
+#endif
+
 static const uint32_t crc32_tab[] = {
 	0x00000000, 0x77073096, 0xee0e612c, 0x990951ba, 0x076dc419, 0x706af48f,
 	0xe963a535, 0x9e6495a3,	0x0edb8832, 0x79dcb8a4, 0xe0d5e91e, 0x97d2d988,
@@ -179,6 +183,28 @@ uint32_t ext4_crc32(uint32_t crc, const void *buf, uint32_t size)
 
 uint32_t ext4_crc32c(uint32_t crc, const void *buf, uint32_t size)
 {
+#if defined(__loongarch64) && !defined(ALPHAOS_CRC_SOFTWARE)
+	/* AlphaOS: CPUCFG.1 bit 25 advertises CRC32. CRCC uses the
+	 * Castagnoli polynomial and takes the raw running checksum.
+	 * Only read complete aligned words, including for packed fields. */
+	if (size && (__cpucfg(1) & (1u << 25))) {
+		const uint8_t *p = (const uint8_t *)buf;
+		while (size && ((uintptr_t)p & 7)) {
+			crc = __crcc_w_b_w(*p++, crc);
+			--size;
+		}
+		while (size >= 8) {
+			uint64_t word;
+			__builtin_memcpy(&word, p, sizeof(word));
+			crc = __crcc_w_d_w(word, crc);
+			p += 8;
+			size -= 8;
+		}
+		while (size--)
+			crc = __crcc_w_b_w(*p++, crc);
+		return crc;
+	}
+#endif
 	return crc32(crc, buf, size, crc32c_tab);
 }
 

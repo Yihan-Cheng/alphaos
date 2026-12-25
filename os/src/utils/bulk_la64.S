@@ -130,6 +130,7 @@ memcpy:
     addi.d $a3, $a3, 64
     addi.d $a2, $a2, -64
     bgeu $a2, $t0, .Lmc_blocks
+    beqz $a2, .Lmc_done
 .Lmc_words:
     .irp size,32,16,8
     andi $t0, $a2, \size
@@ -295,3 +296,58 @@ memmove:
 .Lmm_done:
     jr $ra
 .size memmove, .-memmove
+
+# C ABI memset. Use only general registers, including during early
+# boot and interrupt handling. No stores outside [a0,a0+a2).
+.balign 16
+.global memset
+.type memset, @function
+memset:
+    beqz $a2, .Lms_done
+    move $a3, $a0
+    andi $t0, $a3, 7
+    bnez $t0, .Lms_peel
+.Lms_aligned:
+    andi $a1, $a1, 255
+    beqz $a1, .Lms_blocks
+    bstrins.d $a1, $a1, 15, 8
+    bstrins.d $a1, $a1, 31, 16
+    bstrins.d $a1, $a1, 63, 32
+.Lms_blocks:
+    ori $t0, $zero, 128
+    bltu $a2, $t0, .Lms_words
+.Lms_loop:
+    .set ms_off, 0
+    .rept 16
+    st.d $a1, $a3, ms_off
+    .set ms_off, ms_off+8
+    .endr
+    addi.d $a2, $a2, -128
+    addi.d $a3, $a3, 128
+    bgeu $a2, $t0, .Lms_loop
+    beqz $a2, .Lms_done
+.Lms_words:
+    .irp size,64,32,16,8
+    andi $t0, $a2, \size
+    beqz $t0, 1f
+    .set ms_off, 0
+    .rept (\size / 8)
+    st.d $a1, $a3, ms_off
+    .set ms_off, ms_off+8
+    .endr
+    addi.d $a3, $a3, \size
+1:
+    .endr
+    andi $a2, $a2, 7
+    beqz $a2, .Lms_done
+.Lms_peel:
+    st.b $a1, $a3, 0
+    addi.d $a3, $a3, 1
+    addi.d $a2, $a2, -1
+    beqz $a2, .Lms_done
+    andi $t0, $a3, 7
+    bnez $t0, .Lms_peel
+    b .Lms_aligned
+.Lms_done:
+    jr $ra
+.size memset, .-memset

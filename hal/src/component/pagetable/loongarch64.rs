@@ -224,6 +224,11 @@ impl PageTableEntryHal for PageTableEntry {
         let pte: PTEFlags = map_flags.into();
         self.bits &= !Self::FLAGS_MASK;
         self.bits |= pte.bits as usize & Self::FLAGS_MASK;
+        // Hardware accepts stores on a D translation without checking
+        // our software W bit. Revoke both before invalidating the TLB.
+        if !map_flags.contains(MapPerm::W) {
+            self.bits &= !PTEFlags::D.bits;
+        }
         self
     }
     
@@ -248,7 +253,7 @@ impl PageTableEntryHal for PageTableEntry {
         if writable {
             self.bits |= PTEFlags::W.bits as usize;
         } else {
-            self.bits &= !(PTEFlags::W.bits as usize);
+            self.bits &= !(PTEFlags::W.bits | PTEFlags::D.bits);
         }
         self
     }

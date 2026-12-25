@@ -35,6 +35,77 @@ use virtio_drivers::transport::{DeviceType, Transport};
 
 use crate::config::BLOCK_SIZE;
 
+// The root image is private to the VM. On UP a lookup and any namespace
+// operation run synchronously. Cache only definite misses on that image,
+// never a device error or a loop volume. Keep a generation outside the
+// slot for O(1) invalidation even when no names are cached.
+#[cfg(not(feature = "smp"))]
+mod missing {
+    use crate::sync::mutex::SpinLock;
+
+    const CAP: usize = 32;
+    const MAX_PATH: usize = 128;
+
+    #[derive(Clone, Copy)]
+    struct Entry {
+        generation: usize,
+        len: usize,
+        bytes: [u8; MAX_PATH],
+    }
+
+    struct Table {
+        generation: usize,
+        slots: [Entry; CAP],
+    }
+
+    static TABLE: SpinLock<Table> = SpinLock::new(Table {
+        generation: 1,
+        slots: [Entry { generation: 0, len: 0, bytes: [0; MAX_PATH] }; CAP],
+    });
+
+    // A collision can evict an entry, but cannot hide another file.
+    fn slot(path: &[u8]) -> usize {
+        let tail = &path[path.len().saturating_sub(8)..];
+        let h = crate::fs::vfs::dentry::name_hash(tail) as usize;
+        (h ^ (h >> 32) ^ path.len()) & (CAP - 1)
+    }
+
+    pub(super) fn contains(path: &[u8]) -> bool {
+        if path.len() > MAX_PATH || path.first() != Some(&b'/') { return false; }
+        let table = TABLE.lock();
+        let e = &table.slots[slot(path)];
+        e.generation == table.generation && e.len == path.len() && e.bytes[..e.len] == *path
+    }
+
+    pub(super) fn insert(path: &[u8]) {
+        if path.len() > MAX_PATH || path.first() != Some(&b'/') { return; }
+        let mut table = TABLE.lock();
+        let generation = table.generation;
+        let e = &mut table.slots[slot(path)];
+        e.bytes[..path.len()].copy_from_slice(path);
+        e.len = path.len();
+        e.generation = generation;
+    }
+
+    pub(super) fn invalidate() {
+        let mut table = TABLE.lock();
+        table.generation = table.generation.wrapping_add(1);
+        if table.generation == 0 {
+            for e in &mut table.slots { e.generation = 0; }
+            table.generation = 1;
+        }
+    }
+}
+
+// Invalidate before entering lwext4, including when a later step fails
+// after changing a name. Cover all mounts because hard links, symlinks
+// and renames may have destinations outside the source directory.
+#[inline]
+pub(super) fn namespace_change() {
+    #[cfg(not(feature = "smp"))]
+    missing::invalidate();
+}
+
 /// The inode of the Ext4 filesystem
 pub struct Ext4Inode {
     inner: InodeInner,
@@ -150,7 +221,7 @@ impl Ext4Inode {
 
     /// Create a new inode
     pub fn new(super_block: Weak<dyn SuperBlock>, path: &str, types: InodeTypes) -> Self {
-        Self::with_backend_size(super_block, path, types, false)
+        Self::with_backend_size(super_block, path, types, false, None)
     }
 
     fn with_backend_size(
@@ -158,13 +229,15 @@ impl Ext4Inode {
         path: &str,
         types: InodeTypes,
         newly_created_file: bool,
+        known_size: Option<u64>,
     ) -> Self {
         //info!("Inode new {:?} {}", types, path);
         let mode = InodeMode::from_inode_type(types.clone());
         let mut file  = Ext4File::new(path, types);
-        // (todo) notice that lwext4 mention in file_size(): should open file as RDONLY first 
-        // may be a bug in the future
-        let size = if mode.get_type() == InodeMode::FILE && !newly_created_file {
+        // A successful lookup already observed the length under the mount lock.
+        let size = if let Some(length) = known_size {
+            if mode.get_type() == InodeMode::FILE { length as usize } else { 0 }
+        } else if mode.get_type() == InodeMode::FILE && !newly_created_file {
             let path = file.get_path();
             file.file_open(&path.to_str().unwrap(), O_RDONLY).expect("failed to open");
             let fsize = file.file_size() as usize;
@@ -205,11 +278,7 @@ impl Ext4Inode {
         if buf.is_empty() {
             return Some(0);
         }
-        let end = self.cache.end();
-        if self.backend_empty.load(Ordering::Relaxed) || buf.len() <= end.saturating_sub(offset) {
-            return self.cache.read_direct(offset, buf);
-        }
-        None
+        self.cache.read_resident(offset, buf, self.backend_empty.load(Ordering::Relaxed))
     }
 
     #[inline]
@@ -253,6 +322,7 @@ impl Ext4Inode {
     }
 
     pub fn move_to(&self, target: &str) -> Result<(), SysError> {
+        namespace_change();
         self.backend_empty.store(false, Ordering::Relaxed);
         let mut file = self.file.lock();
         let path = file.get_path();
@@ -372,12 +442,19 @@ impl Inode for Ext4Inode {
     /// Return the node if found.
     fn lookup(&self, name: &str) -> Option<Arc<dyn Inode>> {
         let path = self.child_path(name).ok()?;
+        #[cfg(not(feature = "smp"))]
+        if missing::contains(path.as_bytes()) { return None; }
         let cpath = CString::new(path.as_str()).ok()?;
         let mut mode = 0;
         // A single untyped walk also handles negative lookups. lwext4
         // returns the final inode mode without following a symlink.
-        let rc = unsafe { lwext4_rust::bindings::ext4_mode_get(cpath.as_ptr(), &mut mode) };
+        let mut size = 0;
+        let rc = unsafe { lwext4_rust::bindings::ext4_mode_size_get(cpath.as_ptr(), &mut mode, &mut size) };
         if rc != 0 {
+            #[cfg(not(feature = "smp"))]
+            if rc == lwext4_rust::bindings::ENOENT as i32 {
+                missing::insert(path.as_bytes());
+            }
             return None;
         }
         let kind = match mode & 0o170000 {
@@ -386,8 +463,8 @@ impl Inode for Ext4Inode {
             0o120000 => InodeTypes::EXT4_DE_SYMLINK,
             _ => return None,
         };
-        Some(Arc::new(Ext4Inode::new(
-            self.inode_inner().super_block.clone()?, &path, kind,
+        Some(Arc::new(Ext4Inode::with_backend_size(
+            self.inode_inner().super_block.clone()?, &path, kind, false, Some(size),
         )))
     }
 
@@ -728,6 +805,7 @@ impl Inode for Ext4Inode {
 
     /// Create a new inode and return the inode
     fn create(&self, name: &str, mode: InodeMode) -> Result<Arc<dyn Inode>, SysError> {
+        namespace_change();
         let ty: InodeTypes = mode.get_type().into();
         let mut file = self.file.lock();
         let parent_path = file.get_path().to_str().expect("cpath failed").to_string();
@@ -764,7 +842,7 @@ impl Inode for Ext4Inode {
                 let newly_created_file = types == InodeTypes::EXT4_DE_REG_FILE;
                 Ok(Arc::new(Ext4Inode::with_backend_size(
                     self.inode_inner().super_block.clone().unwrap(),
-                    fpath, types, newly_created_file)))
+                    fpath, types, newly_created_file, None)))
             }
         }
     }
@@ -880,6 +958,7 @@ impl Inode for Ext4Inode {
     }
 
     fn symlink(&self, target_path: &str, link_path: &str) -> Result<Arc<dyn Inode>, SysError> {
+        namespace_change();
         let file = self.file.lock();
         // create symlink
         file.symlink_create(target_path, link_path).map_err(|e| SysError::from_i32(e))?;
@@ -892,6 +971,7 @@ impl Inode for Ext4Inode {
     }
 
     fn link(&self, target_path: &str) -> Result<usize, SysError> {
+        namespace_change();
         self.backend_empty.store(false, Ordering::Relaxed);
         let file = self.file.lock();
         // create hard link
@@ -901,18 +981,18 @@ impl Inode for Ext4Inode {
 
     fn readlink(&self) -> Result<String, SysError> {
         let file = self.file.lock();
-        let mut path_buf: Vec<u8> = vec![0u8; 512];
-        let len = file.symlink_read(&mut path_buf).map_err(|e| SysError::from_i32(e))?;
-        path_buf.truncate(len + 1);
-        let path = CString::from_vec_with_nul(path_buf)
-            .unwrap()
-            .into_string()
-            .unwrap();
-        Ok(path)
+        // lwext4 reports raw bytes, with no trailing NUL. A full buffer
+        // must not be passed to CString::from_vec_with_nul().unwrap().
+        let mut bytes = vec![0u8; 4096];
+        let len = file.symlink_read(&mut bytes).map_err(SysError::from_i32)?;
+        if len >= bytes.len() { return Err(SysError::ENAMETOOLONG); }
+        bytes.truncate(len);
+        String::from_utf8(bytes).map_err(|_| SysError::EINVAL)
     }
 
     /// remove the file that Ext4Inode holds
     fn unlink(&self) -> Result<usize, i32> {
+        namespace_change();
         let mut file = self.file.lock();
         let itype = file.get_type();
         let cpath = file.get_path();
@@ -935,6 +1015,7 @@ impl Inode for Ext4Inode {
     }
 
     fn remove(&self, name: &str, mode: InodeMode) -> Result<usize, i32> {
+        namespace_change();
         let ty = InodeTypes::from(mode);
         let mut file = self.file.lock();
         let parent_path = String::from(file.get_path().to_str().unwrap());
@@ -960,6 +1041,7 @@ impl Inode for Ext4Inode {
     }
 
     fn rename(&self, target: &str, new_inode: Option<Arc<dyn Inode>>) -> Result<(), SysError> {
+        namespace_change();
         self.backend_empty.store(false, Ordering::Relaxed);
         let mut file = self.file.lock();
         let path = file.get_path();

@@ -31,10 +31,28 @@ use crate::utils::suspend_now;
 
 /// syscall: kill
 pub fn sys_kill(pid: isize, signo: i32) -> SysResult {
+    kill_from(current_task().unwrap(), pid, signo)
+}
+
+pub(crate) fn kill_from(cur_task: &Arc<crate::task::task::TaskControlBlock>, pid: isize, signo: i32) -> SysResult {
     if signo < 0 || signo as usize > SIGRTMAX {
         return Err(SysError::EINVAL);
     }
-    let cur_task = current_task().unwrap();
+    #[cfg(not(feature = "smp"))]
+    if pid > 0 && pid as usize == cur_task.pid() && cur_task.is_leader() {
+        if signo == 0 { return Ok(0); }
+        // The running sole recipient needs no wakeup, even for a blocked
+        // signal. Still enqueue it normally and defer delivery until the
+        // usual signal and rescheduling checks on the way back to user mode.
+        if cur_task.with_mut_thread_group(|group| group.only_member(cur_task.tid())) {
+            let mut signals = cur_task.sig_manager.lock();
+            signals.receive(SigInfo {
+                si_signo: signo as usize, si_code: SigInfo::USER, si_pid: Some(cur_task.pid()),
+            });
+            cur_task.signal_work.store(true, core::sync::atomic::Ordering::Release);
+            return Ok(0);
+        }
+    }
     log::debug!("[sys_kill]: task {} sending signo: {} to pid: {}", cur_task.tid(), signo, pid);
 
     match pid {
@@ -133,6 +151,21 @@ pub fn sys_kill(pid: isize, signo: i32) -> SysResult {
 }
 
 
+// Keep unaligned fallbacks out of the main ABI copies. Inlining merges
+// both arms into a bytewise copy on RV64 even for an aligned user stack.
+// Callers validate the exact extent under the VM guard before either form.
+#[cold]
+#[inline(never)]
+unsafe fn read_packed_action<T: Copy>(p: *const T) -> T {
+    unsafe { p.read_unaligned() }
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn write_packed_action<T: Copy>(p: *mut T, value: T) {
+    unsafe { p.write_unaligned(value) }
+}
+
 /// syscall: rt_sigaction
 pub fn sys_rt_sigaction(
     signo: i32,
@@ -140,6 +173,10 @@ pub fn sys_rt_sigaction(
     old_action: usize,
     sigsetsize: usize,
 ) -> SysResult {
+    rt_sigaction_from(current_task().unwrap(), signo, action, old_action, sigsetsize)
+}
+
+pub(crate) fn rt_sigaction_from(task: &Arc<crate::task::task::TaskControlBlock>, signo: i32, action: usize, old_action: usize, sigsetsize: usize) -> SysResult {
     if sigsetsize != core::mem::size_of::<SigSet>() {
         return Err(SysError::EINVAL);
     }
@@ -151,52 +188,55 @@ pub fn sys_rt_sigaction(
         return Err(SysError::EINVAL);
     }
 
-    let task = current_task().unwrap();
 
-    // Parse incoming action first so we also know whether caller uses SA_RESTORER ABI
+    // sig_manager -> VM matches sigprocmask and signal frame setup.
+    // Copy the input before touching old_action (the two may alias).
+    // Reading three words must still work at the end of a mapped page.
+    let sig_manager = task.sig_manager.lock();
+    let mut vm = task.get_vm_space().lock();
     let parsed_new_action = if action != 0 {
-        let mut vm = task.vm_space.lock();
-        let base = *UserPtrRaw::new(action as *const KernelSigActionNoRestorer)
-            .ensure_read(&mut vm)
-            .ok_or(SysError::EFAULT)?
-            .to_ref();
-        let sig_action = if (base.sa_flags as u32 & SigActionFlag::SA_RESTORER.bits()) != 0 {
-            let full = *UserPtrRaw::new(action as *const KernelSigActionWithRestorer)
-                .ensure_read(&mut vm)
-                .ok_or(SysError::EFAULT)?
-                .to_ref();
-            let mut mask = full.sa_mask[0];
-            mask.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
-            SigAction {
-                sa_handler: full.sa_handler,
-                sa_flags: full.sa_flags,
-                sa_restorer: full.sa_restorer,
-                sa_mask: [mask],
-            }
+        let checked = UserPtrRaw::new(action as *const KernelSigActionNoRestorer)
+            .ensure_read(&mut vm).ok_or(SysError::EFAULT)?;
+        let base = if action & 7 == 0 {
+            *checked.to_ref()
         } else {
-            let mut mask = base.sa_mask[0];
-            mask.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
-            SigAction {
-                sa_handler: base.sa_handler,
-                sa_flags: base.sa_flags,
-                sa_restorer: 0,
-                sa_mask: [mask],
-            }
+            unsafe { read_packed_action(action as *const KernelSigActionNoRestorer) }
         };
-        Some(sig_action)
+        let (sa_restorer, mut mask) = if base.sa_flags as u32 & SigActionFlag::SA_RESTORER.bits() != 0 {
+            let last = action + size_of::<KernelSigActionNoRestorer>();
+            // Only the optional fourth word may extend into another
+            // page. Stay on the validated page unless its last byte differs.
+            if (last + size_of::<SigSet>() - 1) / crate::config::PAGE_SIZE
+                != (last - 1) / crate::config::PAGE_SIZE {
+                UserPtrRaw::new(last as *const SigSet)
+                    .ensure_read(&mut vm).ok_or(SysError::EFAULT)?;
+            }
+            let bits = unsafe {
+                let ptr = last as *const SigSet;
+                if last & 7 == 0 { ptr.read() } else { read_packed_action(ptr) }
+            };
+            (base.sa_mask[0].bits(), bits)
+        } else {
+            (0, base.sa_mask[0])
+        };
+        mask.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
+        Some(SigAction {
+            sa_handler: base.sa_handler, sa_flags: base.sa_flags,
+            sa_restorer, sa_mask: [mask],
+        })
     } else {
         None
     };
 
+    let k_sig_hand = &sig_manager.sig_handler[signo as usize];
+    // Compare even on installation without a request for the old action.
+    let unchanged = k_sig_hand.is_user && parsed_new_action == Some(k_sig_hand.sa)
+        && (sig_manager.uses_sa_restorer
+            || k_sig_hand.sa.sa_flags as u32 & SigActionFlag::SA_RESTORER.bits() == 0);
     if old_action != 0 {
         // One locked snapshot of both the action and the restorer ABI.
         // In a single-thread group an identical user installation
         // requires no table publication. Still validate and write oldact.
-        let sig_manager = task.sig_manager.lock();
-        let k_sig_hand = &sig_manager.sig_handler[signo as usize];
-        let unchanged = k_sig_hand.is_user && parsed_new_action == Some(k_sig_hand.sa)
-            && (sig_manager.uses_sa_restorer
-                || k_sig_hand.sa.sa_flags as u32 & SigActionFlag::SA_RESTORER.bits() == 0);
         let uses_sa_restorer = sig_manager.uses_sa_restorer
             || parsed_new_action.map_or(false, |a| {
                 (a.sa_flags as u32 & SigActionFlag::SA_RESTORER.bits()) != 0
@@ -210,9 +250,6 @@ pub fn sys_rt_sigaction(
             }
         }
         old_sa.sa_mask[0].remove(SigSet::SIGKILL | SigSet::SIGSTOP);
-        drop(sig_manager);
-
-        let mut vm = task.vm_space.lock();
         let write_with_restorer = uses_sa_restorer
             || (old_sa.sa_flags as u32 & SigActionFlag::SA_RESTORER.bits()) != 0
             || (parsed_new_action.is_none()
@@ -226,28 +263,27 @@ pub fn sys_rt_sigaction(
                 sa_restorer: old_sa.sa_restorer,
                 sa_mask: old_sa.sa_mask,
             };
-            UserPtrRaw::new(old_action as *mut KernelSigActionWithRestorer)
-                .ensure_write(&mut vm)
-                .ok_or(SysError::EFAULT)?
-                .write(out);
+            let ptr = old_action as *mut KernelSigActionWithRestorer;
+            let checked = UserPtrRaw::new(ptr).ensure_write(&mut vm).ok_or(SysError::EFAULT)?;
+            if old_action & 7 == 0 { checked.write(out); }
+            else { unsafe { write_packed_action(ptr, out); } }
         } else {
             let out = KernelSigActionNoRestorer {
                 sa_handler: old_sa.sa_handler,
                 sa_flags: old_sa.sa_flags,
                 sa_mask: old_sa.sa_mask,
             };
-            UserPtrRaw::new(old_action as *mut KernelSigActionNoRestorer)
-                .ensure_write(&mut vm)
-                .ok_or(SysError::EFAULT)?
-                .write(out);
+            let ptr = old_action as *mut KernelSigActionNoRestorer;
+            let checked = UserPtrRaw::new(ptr).ensure_write(&mut vm).ok_or(SysError::EFAULT)?;
+            if old_action & 7 == 0 { checked.write(out); }
+            else { unsafe { write_packed_action(ptr, out); } }
         }
-        drop(vm);
-        #[cfg(not(feature = "smp"))]
-        if unchanged && task.with_mut_thread_group(|tg|
-            tg.only_member(task.tid()))
-        {
-            return Ok(0);
-        }
+    }
+    drop(vm);
+    drop(sig_manager);
+    #[cfg(not(feature = "smp"))]
+    if unchanged && task.with_mut_thread_group(|tg| tg.only_member(task.tid())) {
+        return Ok(0);
     }
 
     if let Some(mut sig_action) = parsed_new_action {
@@ -290,10 +326,13 @@ pub fn sys_rt_sigprocmask(
     old_set: *mut SigSet,
     sigsetsize: usize,
 ) -> SysResult {
+    rt_sigprocmask_from(current_task().unwrap(), how, set, old_set, sigsetsize)
+}
+
+pub(crate) fn rt_sigprocmask_from(task: &Arc<crate::task::task::TaskControlBlock>, how: i32, set: *const SigSet, old_set: *mut SigSet, sigsetsize: usize) -> SysResult {
     if sigsetsize != core::mem::size_of::<SigSet>() {
         return Err(SysError::EINVAL);
     }
-    let task = current_task().unwrap();
     // set and old_set may be the same user address. Copy the input
     // before writing the previous mask, and lock this VM just once.
     let mut sig_manager = task.sig_manager.lock();
@@ -337,8 +376,11 @@ pub fn sys_rt_sigprocmask(
 
 /// syscall: rt_sigreturn
 pub fn sys_rt_sigreturn() -> SysResult {
+    rt_sigreturn_from(current_task().unwrap())
+}
+
+pub(crate) fn rt_sigreturn_from(task: &Arc<crate::task::task::TaskControlBlock>) -> SysResult {
     let _sum_guard = SumGuard::new();
-    let task = current_task().unwrap();
     let mut sig_manager = task.sig_manager.lock();
     let ucontext_ptr = sig_manager
         .pop_ucontext()
@@ -359,7 +401,7 @@ pub fn sys_rt_sigreturn() -> SysResult {
     sig_manager.wake_sigs = !restored_mask;
     drop(sig_manager);
 
-    let cx = current_trap_cx(current_processor());
+    let cx = task.get_trap_cx();
     ucontext.restore_old_context(cx);
     Ok(cx.ret_nth(0) as isize)
 }

@@ -1,6 +1,5 @@
 use alloc::{collections::btree_map::BTreeMap, sync::{Arc, Weak}, vec::Vec};
 use log::info;
-use spin::Lazy;
 
 use crate::sync::mutex::SpinNoIrqLock;
 
@@ -8,12 +7,15 @@ use super::{task::TaskControlBlock, tid::{PGid, Tid}, INITPROC_PID};
 
 // TIDs start at 1, grow monotonically and are recycled on final TCB
 // destruction. Keep at most one page of direct slots on the two 64-bit
-// targets. The tree owns every ID at or above the current vector length.
-const DIRECT_TIDS: usize = 512;
+// targets. IDs outside this range retain the ordered tree fallback.
+// The direct slots are initialized statically and never need to grow
+// under the task-table lock.
+pub(crate) const DIRECT_TIDS: usize = 512;
 
-#[derive(Default)]
 struct TaskTable {
-    slots: Vec<Option<Arc<TaskControlBlock>>>,
+    slots: [Option<Arc<TaskControlBlock>>; DIRECT_TIDS],
+    // Upper bound for snapshots, so small groups do not scan a page.
+    end: usize,
     used: usize,
     overflow: BTreeMap<Tid, Arc<TaskControlBlock>>,
 }
@@ -27,28 +29,13 @@ impl TaskTable {
     #[inline]
     fn insert(&mut self, task: Arc<TaskControlBlock>) -> Option<Arc<TaskControlBlock>> {
         let tid = task.tid();
-        if tid >= self.slots.len() && !self.extend(tid) {
+        let Some(slot) = self.slots.get_mut(tid) else {
             return self.overflow.insert(tid, task);
-        }
-        let previous = self.slots[tid].replace(task);
+        };
+        self.end = self.end.max(tid + 1);
+        let previous = slot.replace(task);
         self.used += usize::from(previous.is_none());
         previous
-    }
-
-    // A failed reservation routes the new task to the ordinary map.
-    // Do not move the boundary past an earlier fallback entry, even
-    // when a lower recycled ID arrives after an allocation failure.
-    #[cold]
-    fn extend(&mut self, tid: Tid) -> bool {
-        if tid >= DIRECT_TIDS || !self.overflow.is_empty() {
-            return false;
-        }
-        let len = (tid + 1).next_power_of_two().max(16);
-        if self.slots.try_reserve_exact(len - self.slots.len()).is_err() {
-            return false;
-        }
-        self.slots.resize_with(len, || None);
-        true
     }
 
     #[inline]
@@ -72,7 +59,7 @@ impl TaskTable {
 
     fn snapshot(&self) -> Vec<Arc<TaskControlBlock>> {
         let mut out = Vec::with_capacity(self.len());
-        out.extend(self.slots.iter().flatten().cloned());
+        out.extend(self.slots[..self.end].iter().flatten().cloned());
         out.extend(self.overflow.values().cloned());
         out
     }
@@ -82,8 +69,13 @@ impl TaskTable {
 pub struct TaskManager(SpinNoIrqLock<TaskTable>);
 impl TaskManager {
     /// Create a new task manager.
-    pub fn new() -> Self {
-        Self(SpinNoIrqLock::new(TaskTable::default()))
+    pub const fn new() -> Self {
+        Self(SpinNoIrqLock::new(TaskTable {
+            slots: [const { None }; DIRECT_TIDS],
+            end: 0,
+            used: 0,
+            overflow: BTreeMap::new(),
+        }))
     }
     /// Publish a strong reference until the normal exit or reap path.
     pub fn add_task(&self, task: &Arc<TaskControlBlock>) {
@@ -145,6 +137,18 @@ impl ProcessGroupManager {
         self.0.lock().get_mut(&pgid).unwrap()
         .push(Arc::downgrade(task));
     }
+    /// Publishing a detached leader inherits its already initialized
+    /// pgid. No extra lock round trip is needed to write the same pgid.
+    pub(crate) fn inherit_group(&self, child: &Arc<TaskControlBlock>) {
+        let pgid = child.pgid();
+        self.0.lock().get_mut(&pgid).unwrap().push(Arc::downgrade(child));
+    }
+
+    /// Membership checks need no allocation or per-member Weak clones.
+    pub(crate) fn has_group(&self, pgid: PGid) -> bool {
+        self.0.lock().contains_key(&pgid)
+    }
+
     /// get a group by pgid
     pub fn get_group(&self, pgid: PGid) -> Option<Vec<Weak<TaskControlBlock>>> {
         self.0.lock().get(&pgid).cloned()
@@ -162,6 +166,6 @@ impl ProcessGroupManager {
     }
 }
 /// The global task manager
-pub static TASK_MANAGER: Lazy<TaskManager> = Lazy::new(TaskManager::new);
+pub static TASK_MANAGER: TaskManager = TaskManager::new();
 /// The global process group manager
 pub static PROCESS_GROUP_MANAGER: ProcessGroupManager = ProcessGroupManager::new();

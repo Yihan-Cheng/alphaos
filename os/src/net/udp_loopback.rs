@@ -11,7 +11,7 @@ use smoltcp::wire::{IpEndpoint, IpListenEndpoint};
 
 use crate::{sync::mutex::SpinLock, syscall::SysError};
 
-use super::{addr::LOCAL_IPV4, raw};
+use super::{addr::LOCAL_IPV4, raw, socket::SocketWaiters, RCV_SHUTDOWN, SEND_SHUTDOWN, SHUTDOWN_MASK};
 
 #[cfg(not(feature = "smp"))]
 use {
@@ -52,6 +52,10 @@ const RECYCLE_COUNT: usize = 64;
 // Keep payloads naturally aligned even after moving into VecDeque.
 #[repr(align(8))]
 struct InlineBytes([u8; INLINE_DGRAM_CAP]);
+
+impl Default for InlineBytes {
+    fn default() -> Self { Self([0; INLINE_DGRAM_CAP]) }
+}
 
 // A datagram is one queue entry, even when the receiver truncates
 // it. Keep the frequently modified header and trailing partial page
@@ -173,6 +177,12 @@ struct Datagram {
 
 #[derive(Default)]
 struct InboxState {
+    // A short datagram arriving to an empty inbox can be consumed in
+    // place. Subsequent packets (including short ones) stay in FIFO order
+    // behind it. The source marks occupancy, even for a zero-byte message.
+    first_source: Option<IpEndpoint>,
+    first_len: u8,
+    first_data: InlineBytes,
     datagrams: VecDeque<Datagram>,
     spare: Vec<Vec<u8>>,
     bulk: Vec<Vec<u8>>,
@@ -181,8 +191,29 @@ struct InboxState {
     // of retained full-datagram buffers. No live frames in the pool.
     #[cfg(not(feature = "smp"))]
     free_packets: [Option<Box<PagePacket>>; 8],
+    #[cfg(not(feature = "smp"))]
+    free_count: usize,
     bytes: usize,
-    reader: Option<Waker>,
+    reader: SocketWaiters,
+    writer: SocketWaiters,
+    hangup: SocketWaiters,
+    shutdown: u8,
+}
+
+impl InboxState {
+    #[inline]
+    fn full(&self, len: usize) -> bool {
+        self.shutdown & RCV_SHUTDOWN != 0
+            || self.datagrams.len() + usize::from(self.first_source.is_some()) >= RX_DATAGRAMS
+            || len > RX_BYTES - self.bytes
+    }
+
+    #[inline]
+    fn register_reader(&mut self, reader: &Waker) {
+        if self.shutdown & RCV_SHUTDOWN == 0 {
+            self.reader.register(reader);
+        }
+    }
 }
 
 pub(super) struct Inbox {
@@ -267,17 +298,20 @@ pub(super) fn deliver_pages(
         .filter(|entry| entry.gen == gen && entry.dst == destination)?.inbox.upgrade()?;
     let spare = {
         let mut state = queue.state.lock();
-        if state.datagrams.len() == RX_DATAGRAMS || len > RX_BYTES - state.bytes {
+        if state.full(len) {
             return None;
         }
         state.datagrams.try_reserve(1).ok()?;
-        state.free_packets.iter_mut().find_map(Option::take)
+        if let Some(index) = state.free_count.checked_sub(1) {
+            state.free_count = index;
+            state.free_packets[index].take()
+        } else { None }
     };
     let packet = PagePacket::snapshot(vm, ptr, len, spare)?;
     let mut state = queue.state.lock();
     // No other syscall runs on this single core between reservation
     // and publication. Recheck both limits for the ordinary drop case.
-    if state.datagrams.len() == RX_DATAGRAMS || len > RX_BYTES - state.bytes {
+    if state.full(len) {
         return Some(RX_BYTES);
     }
     state.datagrams.push_back(Datagram {
@@ -292,6 +326,7 @@ pub(super) fn deliver_pages(
     Some(queued)
 }
 
+#[inline]
 pub(super) fn deliver_cached(
     local: IpListenEndpoint,
     destination: IpEndpoint,
@@ -317,6 +352,15 @@ pub(super) fn deliver_cached(
             }
         }
     }
+    deliver_uncached(source, destination, gen, data, cache)
+}
+
+// Keep the binding-table walk and its temporary references out of
+// the usual connected send path. Every bind/reconnect still invalidates
+// the generation, and a dead receiver must pass through lookup again.
+#[inline(never)]
+fn deliver_uncached(source: IpEndpoint, destination: IpEndpoint, gen: u64,
+    data: &[u8], cache: &SpinLock<Option<PeerCache>>) -> Option<usize> {
     let queue = {
         let ports = PORTS.lock();
         let Some(bindings) = ports.get(&destination.port) else {
@@ -359,13 +403,19 @@ impl Inbox {
 
     #[inline]
     pub(super) fn front_len(&self) -> Option<usize> {
-        self.state.lock().datagrams.front().map(|packet| packet.data.len())
+        let state = self.state.lock();
+        if state.first_source.is_some() {
+            Some(state.first_len as usize)
+        } else {
+            state.datagrams.front().map(|packet| packet.data.len())
+        }
     }
 
     #[cfg(not(feature = "smp"))]
     pub(super) fn receive_pages(&self, vm: &mut UserVmSpace, ptr: usize, cap: usize) -> Option<usize> {
         let len = {
             let state = self.state.lock();
+            if state.first_source.is_some() { return None; }
             let pending = &state.datagrams.front()?.data;
             if !matches!(pending, DatagramData::Pages(_)) || pending.len() > cap {
                 return None;
@@ -381,6 +431,7 @@ impl Inbox {
             Some(UserSliceRaw::new((ptr + len - tail) as *mut u8, tail).ensure_write(vm)?)
         };
         let mut state = self.state.lock();
+        if state.first_source.is_some() { return None; }
         let pending = &mut state.datagrams.front_mut()?.data;
         if pending.len() != len { return None; }
         let DatagramData::Pages(packet) = pending else { return None; };
@@ -393,8 +444,10 @@ impl Inbox {
         state.bytes -= len;
         if let DatagramData::Pages(packet) = consumed.data {
             debug_assert!(packet.body.is_empty());
-            if let Some(slot) = state.free_packets.iter_mut().find(|s| s.is_none()) {
-                *slot = Some(packet);
+            let index = state.free_count;
+            if index < state.free_packets.len() {
+                state.free_packets[index] = Some(packet);
+                state.free_count += 1;
             }
         }
         Some(len)
@@ -410,30 +463,51 @@ impl Inbox {
         self.pop(dst, None, cap)
     }
 
+    #[inline]
     fn pop(&self, dst: &mut [u8], reader: Option<&Waker>, cap: usize) -> Option<(usize, IpEndpoint)> {
-        let mut datagram = {
-            let mut state = self.state.lock();
-            let Some(front) = state.datagrams.front() else {
-                if let Some(waker) = reader {
-                    state.reader = Some(waker.clone());
-                }
-                return None;
-            };
-            if front.data.len().min(cap) > dst.len() {
-                return None;
+        let mut state = self.state.lock();
+        if let Some(source) = state.first_source {
+            let len = state.first_len as usize;
+            let n = len.min(cap);
+            if n > dst.len() { return None; }
+            crate::utils::fast_copy(&mut dst[..n], &state.first_data.0[..n]);
+            state.first_source = None;
+            state.bytes -= len;
+            return Some((n, source));
+        }
+        let Some(front) = state.datagrams.front() else {
+            if let Some(waker) = reader {
+                state.register_reader(waker);
             }
-            let datagram = state.datagrams.pop_front().unwrap();
-            state.bytes -= datagram.data.len();
-            datagram
+            return None;
         };
+        if front.data.len().min(cap) > dst.len() {
+            return None;
+        }
+        // Pop the owned buffer without moving a datagram-sized enum
+        // through the general page packet and bulk recycling paths.
+        if let DatagramData::Heap(data) = &front.data {
+            if data.capacity() <= RECYCLE_SIZE && state.spare.len() < RECYCLE_COUNT {
+                let Datagram { source, data: DatagramData::Heap(data) } =
+                    state.datagrams.pop_front().unwrap() else { unreachable!() };
+                let n = data.len().min(cap);
+                crate::utils::fast_copy(&mut dst[..n], &data[..n]);
+                state.bytes -= data.len();
+                state.spare.push(data);
+                return Some((n, source));
+            }
+        }
+        let datagram = state.datagrams.pop_front().unwrap();
+        state.bytes -= datagram.data.len();
+        drop(state);
+        self.finish_pop(datagram, dst)
+    }
+
+    #[inline(never)]
+    fn finish_pop(&self, mut datagram: Datagram, dst: &mut [u8]) -> Option<(usize, IpEndpoint)> {
         let size = datagram.data.copy_to(dst);
         if let DatagramData::Heap(data) = datagram.data {
-            if data.capacity() <= RECYCLE_SIZE {
-                let mut state = self.state.lock();
-                if state.spare.len() < RECYCLE_COUNT {
-                    state.spare.push(data);
-                }
-            } else if data.capacity() <= BULK_SIZE {
+            if data.capacity() > RECYCLE_SIZE && data.capacity() <= BULK_SIZE {
                 let mut state = self.state.lock();
                 if state.bulk.len() < BULK_COUNT {
                     state.bulk.push(data);
@@ -446,12 +520,20 @@ impl Inbox {
     fn enqueue(&self, source: IpEndpoint, data: &[u8]) -> usize {
         let (queued, reader) = {
             let mut state = self.state.lock();
-            if state.datagrams.len() == RX_DATAGRAMS || data.len() > RX_BYTES - state.bytes {
+            if state.full(data.len()) {
                 return RX_BYTES;
             }
-            let spare = if data.len() <= RECYCLE_SIZE { &mut state.spare } else { &mut state.bulk };
-            let payload = DatagramData::from_slice(data, spare);
-            state.datagrams.push_back(Datagram { source, data: payload });
+            if data.len() <= INLINE_DGRAM_CAP && state.first_source.is_none()
+                && state.datagrams.is_empty()
+            {
+                crate::utils::fast_copy(&mut state.first_data.0[..data.len()], data);
+                state.first_source = Some(source);
+                state.first_len = data.len() as u8;
+            } else {
+                let spare = if data.len() <= RECYCLE_SIZE { &mut state.spare } else { &mut state.bulk };
+                let payload = DatagramData::from_slice(data, spare);
+                state.datagrams.push_back(Datagram { source, data: payload });
+            }
             state.bytes += data.len();
             (state.bytes, state.reader.take())
         };
@@ -467,27 +549,54 @@ impl Inbox {
 
     pub(super) fn readable(&self, reader: &Waker) -> bool {
         let mut state = self.state.lock();
-        if state.datagrams.is_empty() {
-            state.reader = Some(reader.clone());
+        if state.shutdown & RCV_SHUTDOWN == 0 && state.first_source.is_none() && state.datagrams.is_empty() {
+            state.register_reader(reader);
             false
         } else {
             true
         }
     }
 
+    pub(super) fn watch_hangup(&self, waker: &Waker) -> bool {
+        let mut state = self.state.lock();
+        if state.shutdown == SHUTDOWN_MASK { return true; }
+        state.hangup.register(waker);
+        false
+    }
+
+    // A blocked NIC writer must also observe a local SHUT_WR.
+    pub(super) fn watch_writer(&self, waker: &Waker) -> bool {
+        let mut state = self.state.lock();
+        if state.shutdown & SEND_SHUTDOWN != 0 { return false; }
+        state.writer.register(waker);
+        true
+    }
+
+    pub(super) fn shutdown(&self, mask: u8) {
+        let mut state = self.state.lock();
+        state.shutdown |= mask;
+        let mut wake = [None, None, None];
+        if mask & RCV_SHUTDOWN != 0 { wake[0] = state.reader.take(); }
+        if mask & SEND_SHUTDOWN != 0 { wake[1] = state.writer.take(); }
+        if state.shutdown == SHUTDOWN_MASK { wake[2] = state.hangup.take(); }
+        drop(state);
+        for waiters in wake.into_iter().flatten() { waiters.wake(); }
+    }
+
     pub(super) fn close(&self) {
-        let reader = {
+        self.shutdown(SHUTDOWN_MASK);
+        {
             let mut state = self.state.lock();
+            state.first_source = None;
             state.datagrams.clear();
             state.spare.clear();
             state.bulk.clear();
             #[cfg(not(feature = "smp"))]
-            { state.free_packets = core::array::from_fn(|_| None); }
+            {
+                state.free_packets = core::array::from_fn(|_| None);
+                state.free_count = 0;
+            }
             state.bytes = 0;
-            state.reader.take()
-        };
-        if let Some(reader) = reader {
-            reader.wake();
         }
     }
 }

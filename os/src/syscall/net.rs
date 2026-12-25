@@ -499,16 +499,55 @@ pub async fn sys_sendto(
     }
     log::debug!("addr is {}, addr_len is {}", addr, addr_len);
     let task = current_task().unwrap().clone();
-    let buf_slice = UserSliceRaw::new(buf as *mut u8, len)
-        .ensure_read(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?;
     let socket_file = task.with_fd_table(|table| {
         table.get_file(fd)})?
         .downcast_arc::<socket::Socket>()
         .map_err(|_| SysError::ENOTSOCK)?;
+    let remote = match socket_file.sk_type {
+        SocketType::DGRAM if len > 65507 => return Err(SysError::EMSGSIZE),
+        SocketType::DGRAM | SocketType::RAW if addr != 0 => {
+            Some(sockaddr_reader(addr, addr_len, &task)?.into_endpoint()?)
+        }
+        SocketType::STREAM if addr != 0 => return Err(SysError::EISCONN),
+        SocketType::DGRAM | SocketType::RAW | SocketType::STREAM => None,
+        _ => return Err(SysError::EAFNOSUPPORT),
+    };
+    let dontwait = _flags & MsgFlags::MSG_DONTWAIT.bits() as usize != 0;
+    if let Sock::UDP(udp) = &socket_file.sk {
+        let peer = match remote {
+            Some(peer) => peer,
+            None => udp.peer_addr()?,
+        };
+        // Automatic binding and local delivery need no suspend point.
+        // Only a NIC send can block with outstanding data. Snapshot that
+        // datagram under the VM lock, then release the mapping and lock.
+        let packet = {
+            let mut vm = task.get_vm_space().lock();
+            let src = UserSliceRaw::new(buf as *const u8, len)
+                .ensure_read(&mut vm).ok_or(SysError::EFAULT)?;
+            let data: &[u8] = if len == 0 { &[] } else { src.to_ref() };
+            match udp.start_send_to(data, peer)? {
+                Some(must_yield) => Err(must_yield),
+                None => Ok(data.to_vec()),
+            }
+        };
+        let packet = match packet {
+            Ok(data) => data,
+            Err(must_yield) => {
+                if must_yield { yield_now().await; }
+                return Ok(len as isize);
+            }
+        };
+        task.set_interruptable();
+        let result = udp.send_via_nic(&packet, peer, dontwait).await;
+        task.set_running();
+        return result.map(|n| n as isize);
+    }
+    let buf_slice = UserSliceRaw::new(buf as *mut u8, len)
+        .ensure_read(&mut task.get_vm_space().lock())
+        .ok_or(SysError::EFAULT)?;
     if socket_file.sk_type == SocketType::STREAM && addr == 0 {
         if let Sock::TCP(tcp) = &socket_file.sk {
-            let dontwait = _flags & MsgFlags::MSG_DONTWAIT.bits() as usize != 0;
             if let Some(res) = tcp.try_loopback_send(buf_slice.to_ref(), dontwait) {
                 if !matches!(res, Err(SysError::EAGAIN)) || dontwait || tcp.nonblock() {
                     return res.map(|bytes| bytes as isize);
@@ -520,17 +559,8 @@ pub async fn sys_sendto(
             }
         }
     }
-    let remote = match socket_file.sk_type {
-        SocketType::DGRAM if len > 65507 => return Err(SysError::EMSGSIZE),
-        SocketType::DGRAM | SocketType::RAW if addr != 0 => {
-            Some(sockaddr_reader(addr, addr_len, &task)?.into_endpoint()?)
-        }
-        SocketType::STREAM if addr != 0 => return Err(SysError::EISCONN),
-        SocketType::DGRAM | SocketType::RAW | SocketType::STREAM => None,
-        _ => return Err(SysError::EAFNOSUPPORT),
-    };
     task.set_interruptable();
-    let result = socket_file.sk.send(buf_slice.to_ref(), remote).await;
+    let result = socket_file.sk.send_flags(buf_slice.to_ref(), remote, dontwait).await;
     task.set_running();
     result.map(|bytes| bytes as isize)
 }
@@ -719,8 +749,22 @@ pub async fn sys_recvfrom(
             }
         }
     }
-    // Fast-path 2: direct zero-copy recv for loopback UDP when datagram is already queued.
+    // Keep the original socket, but defer importing the user buffer until
+    // the actual packet length is known. A spurious wake, a competing
+    // reader, an external packet or shutdown falls back to recv_flags.
     if let Sock::UDP(udp) = &socket_file.sk {
+        #[cfg(not(feature = "smp"))]
+        if _flags == 0 && cap != 0 && buf != 0 && udp.loopback_datagram_len().is_none() {
+            task.set_interruptable();
+            let waited = udp.wait_local_packet().await;
+            task.set_running();
+            waited?;
+            if addr == 0 && cap >= 5 * PAGE_SIZE {
+                if let Some((n, _)) = udp.transfer_datagram(&task, buf, cap, false) {
+                    return Ok(n as isize);
+                }
+            }
+        }
         if let Some(size) = udp.loopback_datagram_len().filter(|&n| n > 0 && cap > 0 && buf != 0) {
             let out = UserSliceRaw::new(buf as *mut u8, cap.min(size))
                 .ensure_write(&mut task.get_vm_space().lock());
@@ -734,12 +778,13 @@ pub async fn sys_recvfrom(
             }
         }
     }
+    let dontwait = _flags & MsgFlags::MSG_DONTWAIT.bits() as usize != 0;
     // Fast-path 3: compact stack buffer for small recvs (TCP_RR / UDP_RR / control),
     // avoiding heap alloc without bloating the async syscall future.
     if cap <= 256 {
         let mut stack_buf = [0u8; 256];
         task.set_interruptable();
-        let received = socket_file.sk.recv(&mut stack_buf[..cap]).await;
+        let received = socket_file.sk.recv_flags(&mut stack_buf[..cap], dontwait).await;
         task.set_running();
         let (bytes, remote_endpoint) = received?;
         if addr != 0 {
@@ -756,7 +801,7 @@ pub async fn sys_recvfrom(
     // User-address validation and the copy use the current mapping after the wait.
     let mut data = vec![0; cap];
     task.set_interruptable();
-    let received = socket_file.sk.recv(&mut data).await;
+    let received = socket_file.sk.recv_flags(&mut data, dontwait).await;
     task.set_running();
     let (bytes, remote_endpoint) = received?;
     if addr != 0 {
@@ -1647,6 +1692,7 @@ pub fn sys_getsockopt (
 /// sys_shutdown() allows a greater control over the behaviour of connection-oriented sockets.
 /// todo : how used for indicate read is shut down, write is shut down, or both 
 pub fn sys_shutdown(fd: usize, how: usize) -> SysResult {
+    if how > crate::net::SHUTRDWR as usize { return Err(SysError::EINVAL); }
     if (fd as isize) < 0 {
         return Err(SysError::EBADF);
     }
@@ -1849,10 +1895,12 @@ pub async fn sys_sendmsg(
         return encode(&socket_file, iovs, control_slice.to_ref())
     }
 
-    match socket_file.sk.send(kernel_iovec_buf.as_slice(), peer_addr).await {
-        Ok(len) => Ok(len as isize),
-        Err(e) => Err(e),
-    }
+    let dontwait = flags & MsgFlags::MSG_DONTWAIT.bits() as usize != 0;
+    let udp = matches!(&socket_file.sk, Sock::UDP(_));
+    if udp { task.set_interruptable(); }
+    let result = socket_file.sk.send_flags(kernel_iovec_buf.as_slice(), peer_addr, dontwait).await;
+    if udp { current_task().unwrap().set_running(); }
+    result.map(|n| n as isize)
 }
 
 bitflags::bitflags! {
@@ -1908,62 +1956,59 @@ pub async fn sys_recvmsg(
         table.get_file(fd)})?
         .downcast_arc::<socket::Socket>()
         .map_err(|_| SysError::ENOTSOCK)?;
-    let inner_msg = *UserPtrRaw::new(msg as *const MsgHdr)
-        .ensure_read(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?
-        .to_ref();
-    
-    if inner_msg.msg_controllen != 0 {
-        log::debug!("unsupported control data");
-    }
-    if (inner_msg.msg_namelen as i32) < 0 || (inner_msg.msg_controllen as i32) < 0 {
-        return Err(SysError::EINVAL);
-    }
-    // let iovs = unsafe {
-    //     Instruction::set_sum();
-    //     core::slice::from_raw_parts(inner_msg.msg_iov as *const IoVec, inner_msg.msg_iovlen as usize)
-    // };
-    let iovec_count = inner_msg.msg_iovlen as i32;
-    if iovec_count < 0 {
-        return Err(SysError::EMSGSIZE);
-    }
-    let iovs_slice = UserSliceRaw::new(inner_msg.msg_iov as *const IoVec, inner_msg.msg_iovlen as usize)
-        .ensure_read(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?;
-    let iovs = iovs_slice.to_ref();
-    let mut total_len: usize = 0;
-    for iov in iovs {
-        total_len = total_len.saturating_add(iov.len);
-    }
-    if total_len == 0 {
-        return Ok(0);
-    }
-    let mut tmp_buf = vec![0u8; total_len];
-    let (recv_len,src_addr) = socket_file.sk.recv(&mut tmp_buf).await?;
-    if recv_len == 0 {
-        return Ok(0);
-    }
+    // Snapshot descriptors before sleeping. A sibling can edit/unmap the
+    // iovec array while we wait, including by aliasing a receive buffer.
+    let (inner_msg, iovs) = {
+        let mut vm = task.get_vm_space().lock();
+        if msg == 0 || msg % mem::align_of::<MsgHdr>() != 0 {
+            return Err(SysError::EFAULT);
+        }
+        let header = *UserPtrRaw::new(msg as *const MsgHdr)
+            .ensure_read(&mut vm).ok_or(SysError::EFAULT)?.to_ref();
+        if (header.msg_namelen as i32) < 0 || (header.msg_controllen as i32) < 0 {
+            return Err(SysError::EINVAL);
+        }
+        let count = header.msg_iovlen as usize;
+        if count > super::fs::IOV_MAX { return Err(SysError::EMSGSIZE); }
+        if count == 0 { return Ok(0); }
+        if header.msg_iov == 0 || header.msg_iov % mem::align_of::<IoVec>() != 0 {
+            return Err(SysError::EFAULT);
+        }
+        let vectors = UserSliceRaw::new(header.msg_iov as *const IoVec, count)
+            .ensure_read(&mut vm).ok_or(SysError::EFAULT)?.to_ref().to_vec();
+        (header, vectors)
+    };
+    // Same maximum per receive as recvfrom. No allocation proportional
+    // to an unchecked userspace length. A UDP packet always fits.
+    let cap = iovs.iter().fold(0usize, |n, v| n.saturating_add(v.len)).min(256 * 1024);
+    if cap == 0 { return Ok(0); }
+    let mut tmp_buf = vec![0u8; cap];
+    task.set_interruptable();
+    let result = socket_file.sk.recv_flags(&mut tmp_buf,
+        flags.contains(MsgFlags::MSG_DONTWAIT)).await;
+    let task = current_task().unwrap();
+    task.set_running();
+    let (recv_len, src_addr) = result?;
+    if recv_len == 0 { return Ok(0); }
 
     let mut copied = 0;
-    let data = tmp_buf[..recv_len].to_vec();
-    for iov in iovs {
-        if copied >= recv_len {
-            break;
-        }
-        let to_copy = (iov.len as usize).min(recv_len - copied);
-        let dst = iov.base as *mut u8;
-        unsafe  {
-            core::ptr::copy_nonoverlapping(data[copied..].as_ptr(), dst, to_copy)
-        };
-        copied += to_copy;
+    let mut vm = task.get_vm_space().lock();
+    for iov in &iovs {
+        if copied == recv_len { break; }
+        let n = iov.len.min(recv_len - copied);
+        if n == 0 { continue; }
+        let dst = UserSliceRaw::new(iov.base as *mut u8, n)
+            .ensure_write(&mut vm).ok_or(SysError::EFAULT)?;
+        crate::utils::fast_copy(dst.to_mut(), &tmp_buf[copied..copied + n]);
+        copied += n;
     }
 
     if inner_msg.msg_name != 0 {
-        let length = copy_socket_address(task, inner_msg.msg_name, inner_msg.msg_namelen,
-                                         &SockAddr::from_endpoint(src_addr))?;
+        let length = copy_socket_address(&mut vm, inner_msg.msg_name,
+            inner_msg.msg_namelen, &SockAddr::from_endpoint(src_addr))?;
         let length_addr = msg + core::mem::offset_of!(MsgHdr, msg_namelen);
         UserPtrRaw::new(length_addr as *const u32)
-            .ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?
+            .ensure_write(&mut vm).ok_or(SysError::EFAULT)?
             .write(length);
     }
     Ok(copied as isize)
@@ -2014,15 +2059,17 @@ pub fn sockaddr_writer(task: &Arc<TaskControlBlock>, addr: usize, len: usize, ad
     if addr == 0 {
         return Ok(());
     }
+    // Keep the socklen read/write and address preflight in one VM critical
+    // section. Both permissions are checked before publishing the address.
+    let mut vm = task.get_vm_space().lock();
     let length = UserPtrRaw::new(len as *const u32);
-    let capacity = *length.ensure_read(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?.to_ref();
-    let length = length.ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
-    length.write(copy_socket_address(task, addr, capacity, &address)?);
+    let capacity = *length.ensure_read(&mut vm).ok_or(SysError::EFAULT)?.to_ref();
+    let length = length.ensure_write(&mut vm).ok_or(SysError::EFAULT)?;
+    length.write(copy_socket_address(&mut vm, addr, capacity, &address)?);
     Ok(())
 }
 
-fn copy_socket_address(task: &TaskControlBlock, addr: usize, capacity: u32, address: &SockAddr) -> SockResult<u32> {
+fn copy_socket_address(vm: &mut crate::mm::UserVmSpace, addr: usize, capacity: u32, address: &SockAddr) -> SockResult<u32> {
     let actual = match SaFamily::try_from(unsafe { address.family })? {
         SaFamily::AfInet => size_of::<SockAddrIn4>(),
         SaFamily::AfInet6 => size_of::<SockAddrIn6>(),
@@ -2034,7 +2081,7 @@ fn copy_socket_address(task: &TaskControlBlock, addr: usize, capacity: u32, addr
         // The active address variant initializes these bytes of the union.
         let bytes = unsafe { core::slice::from_raw_parts((address as *const SockAddr).cast::<u8>(), count) };
         let output = UserSliceRaw::new(addr as *const u8, count)
-            .ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+            .ensure_write(vm).ok_or(SysError::EFAULT)?;
         output.to_mut().copy_from_slice(bytes);
     }
     Ok(actual as u32)

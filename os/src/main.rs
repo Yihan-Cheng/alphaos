@@ -34,6 +34,7 @@
 #![feature(btreemap_alloc)]
 #![feature(arbitrary_self_types)]
 #![feature(new_zeroed_alloc)]
+#![cfg_attr(not(feature = "smp"), feature(get_mut_unchecked))]
 extern crate alloc;
 
 #[macro_use]

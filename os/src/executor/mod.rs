@@ -1,45 +1,65 @@
-use alloc::{collections::VecDeque, sync::Arc};
-use async_task::{Runnable, ScheduleInfo, Task, WithInfo};
+use alloc::{collections::VecDeque, sync::{Arc, Weak}};
+use async_task::{Builder, ScheduleInfo, WithInfo};
 use core::{future::Future, sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering}};
 
 use crate::signal::{SigInfo, SIGKILL};
 use crate::sync::mutex::SpinNoIrqLock;
 use crate::task::{manager::TASK_MANAGER, schedule::UserTaskFuture, task::TaskControlBlock, INITPROC_PID};
 
+// Keep identity with the runnable instead of copying it through every
+// enqueue/dequeue. A weak task link avoids a cycle through the TCB waker.
+// Kernel tasks use None, so they never match a user reprioritization.
+pub(crate) struct UserSchedule {
+    tid: usize,
+    task: Weak<TaskControlBlock>,
+    #[cfg(feature = "smp")]
+    last_cpu: AtomicUsize,
+}
+
+type Runnable = async_task::Runnable<Option<UserSchedule>>;
+type Task<T> = async_task::Task<T, Option<UserSchedule>>;
+
 struct ReadyTask {
     runnable: Runnable,
-    tid: Option<usize>,
     priority: i32,
 }
 
 struct ReadyQueues {
     realtime: VecDeque<ReadyTask>,
-    normal: VecDeque<ReadyTask>,
-    wakeup: Option<ReadyTask>,
+    normal: VecDeque<Runnable>,
+    wakeup: Option<Runnable>,
     prefer_wakeup: bool,
 }
 
 impl ReadyQueues {
-    fn insert(&mut self, task: ReadyTask, prefer_front: bool, waking: bool) {
-        if task.priority > 0 {
+    fn insert(&mut self, runnable: Runnable, priority: i32, prefer_front: bool, waking: bool) {
+        if priority > 0 {
+            let task = ReadyTask { runnable, priority };
             // Descending priority, FIFO among peers.
             let index = self.realtime.iter().position(|peer| {
                 peer.priority < task.priority || (prefer_front && peer.priority == task.priority)
             })
                 .unwrap_or(self.realtime.len());
             self.realtime.insert(index, task);
-        } else if waking {
-            // One recently woken normal thread can hand off to its peer promptly.
-            // fetch_normal alternates with the FIFO so repeated wakeups cannot monopolize it.
-            if let Some(previous) = self.wakeup.replace(task) {
-                self.normal.push_back(previous);
-            }
         } else {
-            self.normal.push_back(task);
+            self.insert_normal(runnable, waking);
         }
     }
 
-    fn fetch_normal(&mut self) -> Option<ReadyTask> {
+    #[inline(always)]
+    fn insert_normal(&mut self, runnable: Runnable, waking: bool) {
+        if waking {
+            // One recently woken normal thread can hand off to its peer promptly.
+            // fetch_normal alternates with the FIFO so repeated wakeups cannot monopolize it.
+            if let Some(previous) = self.wakeup.replace(runnable) {
+                self.normal.push_back(previous);
+            }
+        } else {
+            self.normal.push_back(runnable);
+        }
+    }
+
+    fn fetch_normal(&mut self) -> Option<Runnable> {
         if self.prefer_wakeup || self.normal.is_empty() {
             if let Some(task) = self.wakeup.take() {
                 self.prefer_wakeup = false;
@@ -50,16 +70,16 @@ impl ReadyQueues {
         self.normal.pop_front()
     }
 
-    fn remove_thread(&mut self, tid: usize) -> Option<ReadyTask> {
-        if self.wakeup.as_ref().is_some_and(|entry| entry.tid == Some(tid)) {
+    fn remove_thread(&mut self, tid: usize) -> Option<Runnable> {
+        let matches = |r: &Runnable| r.metadata().as_ref().is_some_and(|m| m.tid == tid);
+        if self.wakeup.as_ref().is_some_and(matches) {
             return self.wakeup.take();
         }
-        for queue in [&mut self.realtime, &mut self.normal] {
-            if let Some(i) = queue.iter().position(|entry| entry.tid == Some(tid)) {
-                return queue.remove(i);
-            }
+        if let Some(i) = self.realtime.iter().position(|entry| matches(&entry.runnable)) {
+            return self.realtime.remove(i).map(|entry| entry.runnable);
         }
-        None
+        let i = self.normal.iter().position(matches)?;
+        self.normal.remove(i)
     }
 }
 
@@ -93,13 +113,14 @@ impl RunQueue {
         let mut ready = self.ready.lock();
         let priority = task.map_or(0, |task| task.rt_priority());
         let front = task.is_some_and(|task| task.take_fifo_preemption());
-        ready.insert(ReadyTask { runnable, tid: task.map(|task| task.tid()), priority }, front, waking);
+        ready.insert(runnable, priority, front, waking);
         self.ready_hint.store(true, Ordering::Release);
         if priority > 0 {
             self.update_highest(&ready);
         }
     }
 
+    #[inline]
     fn fetch(&self) -> Option<Runnable> {
         // Avoid masking IRQs on every pass around an idle CPU. Both normal
         // and realtime producers publish while holding the queue lock.
@@ -107,16 +128,24 @@ impl RunQueue {
             return None;
         }
         let mut ready = self.ready.lock();
+        // Single peer handoff. Recheck both queues under the lock: a timer
+        // may have enqueued a realtime task or another normal runnable.
+        if ready.realtime.is_empty() && ready.normal.is_empty() {
+            let next = ready.wakeup.take();
+            ready.prefer_wakeup = next.is_none();
+            self.ready_hint.store(false, Ordering::Release);
+            return next;
+        }
         let next = if let Some(task) = ready.realtime.pop_front() {
             self.update_highest(&ready);
-            Some(task)
+            Some(task.runnable)
         } else {
             ready.fetch_normal()
         };
         if ready.realtime.is_empty() && ready.wakeup.is_none() && ready.normal.is_empty() {
             self.ready_hint.store(false, Ordering::Release);
         }
-        next.map(|task| task.runnable)
+        next
     }
 }
 
@@ -154,17 +183,68 @@ pub fn higher_priority_ready(task: &TaskControlBlock) -> bool {
     highest > 0 && highest > task.rt_priority()
 }
 
+// A user future owns its TCB until completion. Its scheduling callback
+// cannot own that same TCB (the TCB holds a waker). On UP the common
+// normal-policy case needs just one bit of information. Refresh on every
+// spawn (including recycled IDs) and each priority change. Never use this
+// hint as a task reference or to derive a real-time priority.
+#[cfg(not(feature = "smp"))]
+static NEED_RT_LOOKUP: [AtomicBool; crate::task::manager::DIRECT_TIDS] =
+    [const { AtomicBool::new(true) }; crate::task::manager::DIRECT_TIDS];
+
+#[cfg(not(feature = "smp"))]
+#[inline]
+fn refresh_policy_hint(task: &TaskControlBlock) {
+    if let Some(hint) = NEED_RT_LOOKUP.get(task.tid()) {
+        hint.store(task.is_rt(), Ordering::Release);
+    }
+}
+
 // A target may already be queued when another thread changes its policy.
 // Read its latest priority under the same lock used by enqueue.
 pub fn reprioritize(task: &TaskControlBlock) {
+    #[cfg(not(feature = "smp"))]
+    refresh_policy_hint(task);
     for queue in &RUN_QUEUES {
         let mut ready = queue.ready.lock();
-        if let Some(mut entry) = ready.remove_thread(task.tid()) {
-            entry.priority = task.rt_priority();
-            ready.insert(entry, false, false);
+        if let Some(runnable) = ready.remove_thread(task.tid()) {
+            ready.insert(runnable, task.rt_priority(), false, false);
             queue.update_highest(&ready);
         }
     }
+}
+
+// This function item captures nothing. In async-task an owned wake can
+// transfer its reference to the runnable directly; no extra waker ref is
+// needed to keep a captured scheduler alive. The library still arbitrates
+// cancelled, already queued and currently running tasks.
+fn schedule_user(runnable: Runnable, info: ScheduleInfo) {
+    let meta = runnable.metadata().as_ref().expect("user task metadata");
+    #[cfg(not(feature = "smp"))]
+    if NEED_RT_LOOKUP.get(meta.tid).is_some_and(|hint| !hint.load(Ordering::Acquire)) {
+        let queue = local_queue();
+        let mut ready = queue.ready.lock();
+        ready.insert_normal(runnable, !info.woken_while_running);
+        queue.ready_hint.store(true, Ordering::Release);
+        return;
+    }
+    let task = meta.task.upgrade();
+    #[cfg(feature = "smp")]
+    let queue = {
+        let allowed = task.as_ref().map_or(usize::MAX, |t| t.cpu_allowed());
+        let previous = meta.last_cpu.load(Ordering::Relaxed);
+        let cpu = if previous < RUN_QUEUES.len() && allowed & (1 << previous) != 0 {
+            previous
+        } else {
+            let cpu = crate::processor::schedule::select_run_queue_index(allowed);
+            meta.last_cpu.store(cpu, Ordering::Relaxed);
+            cpu
+        };
+        &RUN_QUEUES[cpu]
+    };
+    #[cfg(not(feature = "smp"))]
+    let queue = local_queue();
+    queue.enqueue(runnable, task.as_deref(), !info.woken_while_running);
 }
 
 pub fn spawn<F>(future: UserTaskFuture<F>) -> (Runnable, Task<F::Output>)
@@ -172,42 +252,15 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    let tid = future.task.tid();
-    let task_for_sched = Arc::downgrade(&future.task);
-    // Share the policy word, never a strong task reference. After the
-    // first realtime workload normal wakeups still skip Weak::upgrade.
     #[cfg(not(feature = "smp"))]
-    let scheduling = future.task.scheduling.clone();
-    #[cfg(feature = "smp")]
-    let last_cpu = AtomicUsize::new(usize::MAX);
-    let schedule = move |runnable: Runnable, info: ScheduleInfo| {
-        #[cfg(not(feature = "smp"))]
-        if scheduling.load(Ordering::Acquire) as i32 == 0 {
-            let queue = local_queue();
-            let mut ready = queue.ready.lock();
-            ready.insert(ReadyTask { runnable, tid: Some(tid), priority: 0 }, false, !info.woken_while_running);
-            queue.ready_hint.store(true, Ordering::Release);
-            return;
-        }
-        let task = task_for_sched.upgrade();
+    refresh_policy_hint(&future.task);
+    let meta = UserSchedule {
+        tid: future.task.tid(),
+        task: Arc::downgrade(&future.task),
         #[cfg(feature = "smp")]
-        let queue = {
-            let allowed = task.as_ref().map_or(usize::MAX, |t| t.cpu_allowed());
-            let previous = last_cpu.load(Ordering::Relaxed);
-            let cpu = if previous < RUN_QUEUES.len() && allowed & (1 << previous) != 0 {
-                previous
-            } else {
-                let cpu = crate::processor::schedule::select_run_queue_index(allowed);
-                last_cpu.store(cpu, Ordering::Relaxed);
-                cpu
-            };
-            &RUN_QUEUES[cpu]
-        };
-        #[cfg(not(feature = "smp"))]
-        let queue = local_queue();
-        queue.enqueue(runnable, task.as_deref(), !info.woken_while_running);
+        last_cpu: AtomicUsize::new(usize::MAX),
     };
-    async_task::spawn(future, WithInfo(schedule))
+    Builder::new().metadata(Some(meta)).spawn(move |_| future, WithInfo(schedule_user))
 }
 
 pub fn kernel_spawn<F>(future: F) -> (Runnable, Task<F::Output>)
@@ -216,7 +269,7 @@ where
     F::Output: Send + 'static,
 {
     let schedule = |runnable| local_queue().enqueue(runnable, None, false);
-    async_task::spawn(future, schedule)
+    Builder::new().metadata(None::<UserSchedule>).spawn(move |_| future, schedule)
 }
 
 #[repr(usize)]

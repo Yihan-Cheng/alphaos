@@ -96,24 +96,24 @@ impl Ext4File {
     }
 }
 
-use crate::fs::vfs::file::PollIo;
+use crate::fs::vfs::file::{ImmediateIo, PollIo, StreamTarget};
 
-impl PollIo for Ext4File {
-    fn poll_read(&self, _cx: &mut core::task::Context<'_>, buf: &mut [u8]) -> core::task::Poll<Result<usize, SysError>> {
+impl ImmediateIo for Ext4File {
+    fn read_now(&self, buf: &mut [u8]) -> Result<usize, SysError> {
         let offset = self.pos();
         if let Some(ext4) = self.ext4_inode.as_deref() {
             if let Some(size) = ext4.fast_read_at(offset, buf) {
                 self.set_pos(offset + size);
-                return core::task::Poll::Ready(Ok(size));
+                return Ok(size);
             }
         }
         let inode = self.inode()?;
         let size = inode.cache_read_at(offset, buf).map_err(SysError::from_i32)?;
         self.set_pos(offset + size);
-        core::task::Poll::Ready(Ok(size))
+        Ok(size)
     }
 
-    fn poll_write(&self, _cx: &mut core::task::Context<'_>, buf: &[u8]) -> core::task::Poll<Result<usize, SysError>> {
+    fn write_now(&self, buf: &[u8]) -> Result<usize, SysError> {
         if self.flags().contains(OpenFlags::O_APPEND) {
             self.set_pos(self.size());
         }
@@ -122,19 +122,25 @@ impl PollIo for Ext4File {
             if let Some(res) = ext4.fast_write_at(pos, buf) {
                 let size = res.map_err(SysError::from_i32)?;
                 self.set_pos(pos + size);
-                return core::task::Poll::Ready(Ok(size));
+                return Ok(size);
             }
         }
         let inode = self.inode()?;
         let size = inode.cache_write_at(pos, buf).map_err(SysError::from_i32)?;
         self.set_pos(pos + size);
-        core::task::Poll::Ready(Ok(size))
+        Ok(size)
     }
 }
 
 #[async_trait]
 impl File for Ext4File {
     fn poll_io(&self) -> Option<&dyn PollIo> { Some(self) }
+    #[inline]
+    fn checked_stream(&self, write: bool) -> Result<StreamTarget<'_>, SysError> {
+        if !self.allows_stream(write) { return Err(SysError::EBADF); }
+        Ok(StreamTarget::Immediate(self))
+    }
+
 
     fn sync_read_at(&self, offset: usize, buf: &mut [u8]) -> Option<Result<usize, SysError>> {
         if let Some(ext4) = self.ext4_inode.as_deref() {
@@ -179,10 +185,10 @@ impl File for Ext4File {
     }
 
     async fn read(&self, buf: &mut [u8]) -> Result<usize, SysError> {
-        core::future::poll_fn(|cx| self.poll_read(cx, buf)).await
+        self.read_now(buf)
     }
     async fn write(&self, buf: &[u8]) -> Result<usize, SysError> {
-        core::future::poll_fn(|cx| self.poll_write(cx, buf)).await
+        self.write_now(buf)
     }
 
     async fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, SysError> {

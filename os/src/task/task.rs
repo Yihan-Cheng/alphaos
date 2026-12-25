@@ -82,7 +82,91 @@ pub fn new_shared_option<T>(data: Option<T>) -> SharedOption<T> {
     }
 }
 
-/// Task 
+// CLONE_FS shares both fields independently of CLONE_THREAD and
+// CLONE_FILES. They always have the same allocation lifetime.
+pub(crate) struct FsContext {
+    pub(crate) cwd: crate::sync::mutex::SpinLock<Arc<dyn Dentry>>,
+    pub(crate) umask: crate::sync::mutex::SpinLock<u32>,
+}
+
+impl FsContext {
+    #[inline]
+    fn new(cwd: Arc<dyn Dentry>, umask: u32) -> Self {
+        Self {
+            cwd: crate::sync::mutex::SpinLock::new(cwd),
+            umask: crate::sync::mutex::SpinLock::new(umask),
+        }
+    }
+}
+
+// These fields have precisely the same ownership boundary: CLONE_THREAD.
+// Share one allocation, but keep independent locks (in particular, a
+// thread-group operation may need the parent or signal locks).
+pub struct ProcessState {
+    pub parent: SpinNoIrqLock<Option<Weak<TaskControlBlock>>>,
+    pub children: SpinNoIrqLock<BTreeMap<Pid, Arc<TaskControlBlock>>>,
+    pub child_waiters: SpinNoIrqLock<ChildWaiters>,
+    pub thread_group: SpinNoIrqLock<ThreadGroup>,
+    pub pgid: SpinNoIrqLock<PGid>,
+    pub elf: SpinNoIrqLock<Option<Arc<dyn File>>>,
+    pub itimers: SpinNoIrqLock<[ITimer; 3]>,
+}
+
+impl ProcessState {
+    fn new(parent: Option<Weak<TaskControlBlock>>, pgid: PGid, elf: Option<Arc<dyn File>>) -> Self {
+        Self {
+            parent: SpinNoIrqLock::new(parent),
+            children: SpinNoIrqLock::new(BTreeMap::new()),
+            child_waiters: SpinNoIrqLock::new(ChildWaiters::default()),
+            thread_group: SpinNoIrqLock::new(ThreadGroup::new()),
+            pgid: SpinNoIrqLock::new(pgid),
+            elf: SpinNoIrqLock::new(elf),
+            itimers: SpinNoIrqLock::new([ITimer::ZERO; 3]),
+        }
+    }
+}
+
+// waitpid usually has one waiter. Keep the lowest TID inline so that
+// notifications still visit all waiters in ascending order.
+#[derive(Default)]
+pub struct ChildWaiters {
+    first: Option<(Tid, Waker)>,
+    others: BTreeMap<Tid, Waker>,
+}
+
+impl ChildWaiters {
+    pub fn insert(&mut self, tid: Tid, waker: &Waker) {
+        match &mut self.first {
+            None => self.first = Some((tid, waker.clone())),
+            Some((id, old)) if *id == tid => old.clone_from(waker),
+            Some((id, old)) if tid < *id => {
+                self.others.insert(*id, core::mem::replace(old, waker.clone()));
+                *id = tid;
+            }
+            Some(_) => { self.others.insert(tid, waker.clone()); }
+        }
+    }
+
+    pub fn remove(&mut self, tid: &Tid) {
+        if self.first.as_ref().is_some_and(|(id, _)| id == tid) {
+            self.first = self.others.pop_first();
+        } else {
+            self.others.remove(tid);
+        }
+    }
+
+    pub fn into_values(self) -> impl Iterator<Item = Waker> {
+        self.first.into_iter().map(|(_, waker)| waker).chain(self.others.into_values())
+    }
+}
+
+impl Deref for TaskControlBlock {
+    type Target = ProcessState;
+    #[inline]
+    fn deref(&self) -> &Self::Target { &self.process }
+}
+
+/// Task
 pub struct TaskControlBlock {
     // ! immutable
     /// task id
@@ -108,8 +192,7 @@ pub struct TaskControlBlock {
     pub exit_code: AtomicUsize,
     /// Unconsumed job-control event. A stop stores the signal, continue stores 0xffff.
     pub wait_job_event: AtomicUsize,
-    /// ELF file the task executes
-    pub elf: Shared<Option<Arc<dyn File>>>,
+    process: Arc<ProcessState>,
     #[allow(unused)]
     /// base address of the user stack, can be used in thread create
     pub base_size: AtomicUsize,
@@ -123,30 +206,18 @@ pub struct TaskControlBlock {
     /// Lock-free cached page table root token and ASID for fast context switches
     pub pt_token: AtomicUsize,
     pub pt_asid: AtomicUsize,
-    /// parent task
-    pub parent: Shared<Option<Weak<TaskControlBlock>>>,
-    /// child tasks
-    pub children: Shared<BTreeMap<Pid, Arc<TaskControlBlock>>>,
-    pub child_waiters: Shared<BTreeMap<Tid, Waker>>,
     /// file descriptor table
     pub fd_table: Arc<crate::sync::mutex::SpinLock<FdTable>>,
-    /// thread group which contains this task
-    pub thread_group: Shared<ThreadGroup>,
-    /// process group id
-    pub pgid: Shared<PGid>,
-    /// use signal manager to handle all the signal
-    pub sig_manager: Shared<SigManager>,
+    // Private to a TID. Even when the disposition table is shared,
+    // the pending signals and mask belong to this task.
+    pub sig_manager: SpinNoIrqLock<SigManager>,
     /// pointer to user context for signal handling.
     pub sig_ucontext_ptr: AtomicUsize, 
     /// the signal stack
-    pub sig_stack: Shared<Option<SigStack>>,
-    /// current working dentry
-    pub cwd: Arc<crate::sync::mutex::SpinLock<Arc<dyn Dentry>>>,
-    pub umask: Arc<crate::sync::mutex::SpinLock<u32>>,
-    /// Interval timers for the task.
-    pub itimers: Shared<[ITimer; 3]>,
+    pub sig_stack: SpinNoIrqLock<Option<SigStack>>,
+    pub(crate) fs: Arc<FsContext>,
     /// posix timers
-    pub posix_timers: Shared<BTreeMap<TimerId, PosixTimer>>,
+    pub posix_timers: SpinNoIrqLock<BTreeMap<TimerId, PosixTimer>>,
     pub next_timer_id: AtomicU32,
     #[cfg(feature = "smp")]
     /// sche_entity of the task
@@ -158,7 +229,7 @@ pub struct TaskControlBlock {
     /// the priority of the task
     pub priority: AtomicI32,
     /// High word is the Linux policy (including RESET_ON_FORK); low word is RT priority.
-    pub(crate) scheduling: Arc<core::sync::atomic::AtomicU64>,
+    scheduling: core::sync::atomic::AtomicU64,
     /// A FIFO thread preempted by a higher priority keeps its place among equals.
     fifo_preempted: AtomicBool,
     pub ruid: AtomicI32,
@@ -342,7 +413,6 @@ impl TaskControlBlock {
         children: BTreeMap<Pid, Arc<TaskControlBlock>>,
         thread_group: ThreadGroup,
         sig_manager: SigManager,
-        cwd: Arc<dyn Dentry>,
         vm_space: UserVmSpace,
         itimers: [ITimer;3],
         posix_timers: BTreeMap<TimerId, PosixTimer>
@@ -372,6 +442,14 @@ impl TaskControlBlock {
         Interruptable,
         UnInterruptable
     );
+    pub fn with_cwd<T>(&self, f: impl FnOnce(&Arc<dyn Dentry>) -> T) -> T {
+        f(&self.fs.cwd.lock())
+    }
+
+    pub fn with_mut_cwd<T>(&self, f: impl FnOnce(&mut Arc<dyn Dentry>) -> T) -> T {
+        f(&mut self.fs.cwd.lock())
+    }
+
     /// get the process id for a process or leader id for a thread
     #[inline]
     pub fn pid(self: &Arc<Self>) -> Pid {
@@ -571,20 +649,13 @@ impl TaskControlBlock {
             vm_space: UPSafeCell::new(Arc::new(crate::sync::mutex::SpinLock::new(vm_space))),
             pt_token: AtomicUsize::new(pt_token),
             pt_asid: AtomicUsize::new(pt_asid),
-            parent: new_shared(None),
-            children:new_shared(BTreeMap::new()),
-            child_waiters: new_shared(BTreeMap::new()),
+            process: Arc::new(ProcessState::new(None, pgid, elf_file)),
             fd_table: Arc::new(crate::sync::mutex::SpinLock::new(FdTable::new())),
-            thread_group: new_shared(ThreadGroup::new()),
-            pgid: new_shared(pgid),
-            sig_manager: new_shared(SigManager::new()),
+            sig_manager: SpinNoIrqLock::new(SigManager::new()),
             sig_ucontext_ptr: AtomicUsize::new(0),
-            sig_stack: new_shared(None),
-            cwd: Arc::new(crate::sync::mutex::SpinLock::new(root_dentry)),
-            umask: Arc::new(crate::sync::mutex::SpinLock::new(0o022)),
-            elf: new_shared(elf_file),
-            itimers: new_shared([ITimer::ZERO; 3]),
-            posix_timers: new_shared(BTreeMap::new()),
+            sig_stack: SpinNoIrqLock::new(None),
+            fs: Arc::new(FsContext::new(root_dentry, 0o022)),
+            posix_timers: SpinNoIrqLock::new(BTreeMap::new()),
             next_timer_id: AtomicU32::new(0),
             robust: UPSafeCell::new(UserPtrRaw::new(null_mut())),
             #[cfg(feature = "smp")]
@@ -592,7 +663,7 @@ impl TaskControlBlock {
             cpu_allowed: AtomicUsize::new(CpuMask::CPU_ALL.bits()),
             processor_id: AtomicUsize::new(current_processor().id()),
             priority: AtomicI32::new(20),
-            scheduling: Arc::new(core::sync::atomic::AtomicU64::new(0)),
+            scheduling: core::sync::atomic::AtomicU64::new(0),
             fifo_preempted: AtomicBool::new(false),
             suid: AtomicI32::new(0),
             euid: AtomicI32::new(0),
@@ -685,13 +756,8 @@ impl TaskControlBlock {
         let status = AtomicUsize::new(self.get_status() as usize);
         let leader;
         let tgid;
-        let parent;
-        let children;
-        let thread_group;
-        let pgid;
-        let itimers;
-        let elf;
-        let sig_manager = new_shared(SigManager::from_another(&self.sig_manager.lock()));
+        let process;
+        let sig_manager = SpinNoIrqLock::new(SigManager::from_another(&self.sig_manager.lock()));
         let child_sig_stack = if flag.contains(CloneFlags::VM) {
             None
         } else {
@@ -706,29 +772,20 @@ impl TaskControlBlock {
                 Some(leader) => leader.clone(),
                 None => Arc::downgrade(self),
             });
-            parent = self.parent.clone();
-            children = self.children.clone();
-            thread_group = self.thread_group.clone();
-            pgid = self.pgid.clone();
-            itimers = self.itimers.clone();
-            elf = self.elf.clone();
+            process = self.process.clone();
         } else {
             tgid = tid_handle.0;
             leader = None;
-            parent =  new_shared(Some(Arc::downgrade(self)));
-            children = new_shared(BTreeMap::new());
-            thread_group = new_shared(ThreadGroup::new());
-            pgid = new_shared(*self.pgid.lock());
-            itimers = new_shared([ITimer::ZERO; 3]);
-            elf = new_shared(self.elf.lock().clone())
+            let pgid = self.pgid();
+            let elf = self.elf.lock().clone();
+            process = Arc::new(ProcessState::new(Some(Arc::downgrade(self)), pgid, elf));
         }
-        let (cwd, umask) = if flag.contains(CloneFlags::FS) {
-            (self.cwd.clone(), self.umask.clone())
+        let fs = if flag.contains(CloneFlags::FS) {
+            self.fs.clone()
         } else {
-            (
-                Arc::new(crate::sync::mutex::SpinLock::new(self.cwd())),
-                Arc::new(crate::sync::mutex::SpinLock::new(*self.umask.lock())),
-            )
+            let cwd = self.cwd();
+            let mask = *self.fs.umask.lock();
+            Arc::new(FsContext::new(cwd, mask))
         };
         let (vm_space, pt_token, pt_asid) = if flag.contains(CloneFlags::VM) {
             (
@@ -771,24 +828,13 @@ impl TaskControlBlock {
             vm_space,
             pt_token: AtomicUsize::new(pt_token),
             pt_asid: AtomicUsize::new(pt_asid),
-            parent,
-            children,
-            child_waiters: if flag.contains(CloneFlags::THREAD) {
-                self.child_waiters.clone()
-            } else {
-                new_shared(BTreeMap::new())
-            },
+            process,
             fd_table,
-            thread_group,
-            pgid,
             sig_manager,
             sig_ucontext_ptr: AtomicUsize::new(0),
-            sig_stack: new_shared(child_sig_stack),
-            cwd,
-            umask,
-            elf,
-            itimers,
-            posix_timers: new_shared(BTreeMap::new()),
+            sig_stack: SpinNoIrqLock::new(child_sig_stack),
+            fs,
+            posix_timers: SpinNoIrqLock::new(BTreeMap::new()),
             next_timer_id: AtomicU32::new(0),
             robust: UPSafeCell::new(UserPtrRaw::new(null_mut())),
             #[cfg(feature = "smp")]
@@ -796,7 +842,7 @@ impl TaskControlBlock {
             cpu_allowed: AtomicUsize::new(self.cpu_allowed()),
             processor_id: AtomicUsize::new(self.processor_id()),
             priority: self.priority(),
-            scheduling: Arc::new(core::sync::atomic::AtomicU64::new(self.inherited_scheduling())),
+            scheduling: core::sync::atomic::AtomicU64::new(self.inherited_scheduling()),
             fifo_preempted: AtomicBool::new(false),
             suid: AtomicI32::new(self.suid()),
             euid: AtomicI32::new(self.euid()),
@@ -815,7 +861,7 @@ impl TaskControlBlock {
         }
         child.thread_group.lock().push(child);
         if child.is_leader() {
-            PROCESS_GROUP_MANAGER.add_task_to_group(child.pgid(), child);
+            PROCESS_GROUP_MANAGER.inherit_group(child);
         }
         TASK_MANAGER.add_task(child);
     }
@@ -846,6 +892,8 @@ impl TaskControlBlock {
 
     fn handle_futex_death(&self, addr: UserPtrRaw<AtomicU32>, pi: bool, pending_op: bool, vm: &mut vm::UserVmSpace) -> Result<(), ()> {
         
+        let ptr = unsafe { addr.to_raw_ptr_unchecked() };
+        if ptr.is_null() || !ptr.is_aligned() { return Err(()); }
         let addr = addr.ensure_write(vm).ok_or(())?;
         let futex = addr.to_ref();
         let mut old_val = futex.load(Ordering::Acquire);
@@ -875,49 +923,47 @@ impl TaskControlBlock {
     }
 
     fn exit_robust_list(&self) -> Result<(), ()> {
-        let _sum_guard = SumGuard::new();
-        // head: 用户空间双重指针
-        fn fetch_robust_entry(head: UserPtrRaw<UserPtrRaw<RobustList>>, vm: &mut UserVmSpace) -> Option<(UserPtrRaw<RobustList>, bool)> {
-            let uentry = *head.cast::<usize>().ensure_read(vm)?.to_ref();
-            let ret = (
-                UserPtrRaw::new((uentry & !1) as *const _), 
-                uentry & 1 != 0
-            );
-            return Some(ret);
-        }
-        let head = self.robust.clone().ensure_read(&mut self.get_vm_space().lock()).ok_or(())?;
-        self.robust.exclusive_access().reset(null_mut());
-        
-        log::debug!("[exit_robust_list] task: {} robust list head: {:#x}", self.tid(), head.to_ref() as *const _ as usize);
-        let (mut entry, mut pi) = fetch_robust_entry(
-            UserPtrRaw::new(&head.to_ref().list.next as *const _), &mut self.get_vm_space().lock()
-        ).ok_or(())?;
-
-        let futex_offset = head.to_ref().futex_offset;
-
-        let (pending, pip) = fetch_robust_entry(
-            UserPtrRaw::new(&head.to_ref().list_op_pending as *const _), &mut self.get_vm_space().lock()
-        ).ok_or(())?;
-        
+        // No registered list is the normal case on musl. Avoid a VM
+        // lookup (and a possible fault walk at address zero) on every exit.
+        let raw = *self.robust.get_ref();
+        if raw.is_null() { return Ok(()); }
+        let head_addr = unsafe { raw.to_raw_ptr_unchecked() } as usize;
+        if head_addr % core::mem::align_of::<RobustListHead>() != 0 { return Err(()); }
+        let decode = |ptr: UserPtrRaw<RobustList>| {
+            let addr = unsafe { ptr.to_raw_ptr_unchecked() } as usize;
+            (UserPtrRaw::new((addr & !1) as *const RobustList), addr & 1 != 0)
+        };
+        // Header fields and the sentinel are in the same validated
+        // struct. Snapshot them once, with no user references surviving.
+        let (mut entry, mut pi, futex_offset, pending, pip) = {
+            let mut vm = self.get_vm_space().lock();
+            let head = raw.ensure_read(&mut vm).ok_or(())?;
+            self.robust.exclusive_access().reset(null_mut());
+            let head = head.to_ref();
+            let (first, pi) = decode(head.list.next);
+            let (pending, pip) = decode(head.list_op_pending);
+            (first, pi, head.futex_offset, pending, pip)
+        };
+        // glibc uses a negative signed offset. Form an integer address
+        // before validation, with no in-bounds pointer arithmetic on it.
+        let futex_at = |node: UserPtrRaw<RobustList>| {
+            let addr = unsafe { node.to_raw_ptr_unchecked() } as usize;
+            UserPtrRaw::new(addr.wrapping_add(futex_offset) as *const AtomicU32)
+        };
         let mut next_entry: UserPtrRaw<RobustList>;
         let mut next_pi: bool;
         let mut limit: usize = 2048;
-        while entry != &(head.to_ref().list) {
-
-            (next_entry, next_pi) = fetch_robust_entry(
-                UserPtrRaw::new(unsafe { &entry.to_ref_unchecked().next } as *const _), &mut self.get_vm_space().lock())
-            .ok_or(())?;
-            info!(
-                "[exit_robust_list] task: {} entry: {:?} futex: {:?}", 
-                self.tid(), entry, 
-                (entry.clone().cast::<u8>() + futex_offset).cast::<AtomicU32>()
-            );
-            if entry != pending {
-                if self.handle_futex_death((entry.cast::<u8>() + futex_offset).cast(), pi, false, &mut self.get_vm_space().lock()).is_err() {
-                    return Err(());
+        while entry != raw.cast::<RobustList>() {
+            let addr = unsafe { entry.to_raw_ptr_unchecked() } as usize;
+            if addr == 0 || addr % core::mem::align_of::<RobustList>() != 0 { return Err(()); }
+            {
+                let mut vm = self.get_vm_space().lock();
+                let node = entry.ensure_read(&mut vm).ok_or(())?;
+                (next_entry, next_pi) = decode(node.to_ref().next);
+                if entry != pending {
+                    self.handle_futex_death(futex_at(entry), pi, false, &mut vm)?;
                 }
             }
-
             entry = next_entry;
             pi = next_pi;
             limit -= 1;
@@ -926,8 +972,9 @@ impl TaskControlBlock {
             }
         }
         if !pending.is_null() {
-            let _ = pending.clone().ensure_read(&mut self.get_vm_space().lock()).ok_or(())?;
-            self.handle_futex_death((pending.cast::<u8>() + futex_offset).cast(), pip, true, &mut self.get_vm_space().lock())?;
+            let mut vm = self.get_vm_space().lock();
+            let _ = pending.ensure_read(&mut vm).ok_or(())?;
+            self.handle_futex_death(futex_at(pending), pip, true, &mut vm)?;
         }
         Ok(())
     }
@@ -973,7 +1020,7 @@ impl TaskControlBlock {
         let mut tg = self.thread_group.lock();
         tg.sub_alive(1);
         let is_last = tg.get_alive() == 0;
-        if tg.get_alive() == 0 && !tg.group_exiting {
+        if is_last && !tg.group_exiting {
             tg.group_exiting = true;
             tg.group_exit_code = code;
         }
@@ -995,8 +1042,7 @@ impl TaskControlBlock {
                     }
                     *child.parent.lock() = Some(Arc::downgrade(initproc));
                 }
-                initproc.children.lock().extend(children.clone()); 
-                children.clear();
+                initproc.children.lock().append(children);
             });
             log::debug!("do exit: clear fd table");
             self.with_mut_fd_table(|table|table.clear());
@@ -1011,11 +1057,13 @@ impl TaskControlBlock {
         } else {
             tg.group_exiting = true;
             tg.group_exit_code = code;
-            for task in tg.iter() {
-                if task.tid() == self.tid() || task.is_zombie() {
-                    continue;
+            if !tg.only_member(self.tid()) {
+                for task in tg.iter() {
+                    if task.tid() == self.tid() || task.is_zombie() {
+                        continue;
+                    }
+                    task.recv_sigs(SigInfo { si_signo: SIGKILL, si_code: SigInfo::KERNEL, si_pid: Some(self.pid()) });
                 }
-                task.recv_sigs(SigInfo { si_signo: SIGKILL, si_code: SigInfo::KERNEL, si_pid: Some(self.pid()) });
             }
         }
         drop(tg);

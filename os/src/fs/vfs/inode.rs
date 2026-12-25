@@ -132,6 +132,10 @@ impl InodeInner {
 
 /// Inode trait for all file system to implement
 pub trait Inode: DowncastSync {
+    /// May a TmpFile issue synchronous stream I/O on this inode while
+    /// borrowing the descriptor table? Opt in only for non-reentrant I/O.
+    fn supports_borrowed_stream(&self) -> bool { false }
+
     /// Borrow the cached tmpfs implementation for synchronous I/O.
     fn as_tmp(&self) -> Option<&crate::fs::tmpfs::inode::TmpInode> { None }
 

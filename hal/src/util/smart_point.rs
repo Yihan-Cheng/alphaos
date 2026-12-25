@@ -40,6 +40,38 @@ impl<T> StrongArc<T, Global> {
     pub fn new(data: T) -> Self {
         Self::new_in(data, Global)
     }
+
+    /// Consume one strong reference. Only the last owner receives the
+    /// payload, with the same release/acquire ordering as normal Drop.
+    /// Global has no destructor and this type holds no weak references.
+    #[inline]
+    pub fn into_inner(self) -> Option<T> {
+        let payload = core::mem::ManuallyDrop::new(self).payload;
+        // SAFETY: the owned reference keeps the count alive until this
+        // decrement. On a shared release the pointer is never used again.
+        unsafe {
+            if payload.as_ref().rc.fetch_sub(1, Ordering::Release) != 1 {
+                return None;
+            }
+            core::sync::atomic::fence(Ordering::Acquire);
+            let data = ptr::addr_of!((*payload.as_ptr()).data).read();
+            Global.deallocate(payload.cast(), Layout::new::<StrongArcPayload<T>>());
+            Some(data)
+        }
+    }
+
+    /// Allocate an optional owner. On failure, drop the supplied value
+    /// normally and never construct a dangling StrongArc.
+    #[inline]
+    pub fn try_new(data: T) -> Option<Self> {
+        let block = Global.allocate(Layout::new::<StrongArcPayload<T>>()).ok()?;
+        let payload = block.cast::<StrongArcPayload<T>>();
+        // The unique, aligned allocation above holds one complete payload.
+        unsafe {
+            payload.as_ptr().write(StrongArcPayload { data, rc: AtomicUsize::new(1) });
+        }
+        Some(Self { payload, alloc: Global })
+    }
 }
 
 #[allow(unused, missing_docs)]

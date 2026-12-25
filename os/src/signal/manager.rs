@@ -15,7 +15,10 @@ use super::{action::KSigAction, get_default_handler, ign_sig_handler, SigInfo, S
 
 pub struct SigManager {
     /// Pending standard signals
-    pub pending_sigs: VecDeque<SigInfo>,
+    // One standard signal needs no heap storage. If a second distinct
+    // signal arrives, move both into the FIFO to preserve arrival order.
+    single: Option<SigInfo>,
+    pending_sigs: VecDeque<SigInfo>,
     /// Pending real-time signals
     /// low-numbered signals have highest priority.
     /// Multiple instances of real-time signals can be queued
@@ -27,10 +30,16 @@ pub struct SigManager {
     /// Signal handler for every signal
     pub sig_handler: Arc<[KSigAction; SIGRTMAX + 1]>,
     ignored: SigSet,
+    // Only non-ignored actions installed since the last exec need to
+    // be reset. This includes SIG_DFL with non-default flags or mask.
+    reset_on_exec_mask: SigSet,
     /// Wake up signals
     pub wake_sigs: SigSet,
     /// LIFO stack of active user-space UContext pointers for nested signal frames
-    pub ucontext_stack: Vec<usize>,
+    // Signal frames normally have depth one. Retain ancestors only when
+    // handlers actually nest, with the same top/uc_link semantics.
+    current_frame: usize,
+    ucontext_stack: Vec<usize>,
     /// Saved signal mask from rt_sigsuspend to be placed into ucontext.uc_sigmask
     pub saved_sigmask: Option<SigSet>,
     /// Whether userspace passes k_sigaction with SA_RESTORER field (RISC-V64 musl vs glibc)
@@ -43,12 +52,15 @@ impl SigManager {
         let sig_handler = Arc::new(core::array::from_fn(|signo| KSigAction::new(signo, false)));
         Self {
             ignored: Self::ignored_mask(&sig_handler),
+            reset_on_exec_mask: SigSet::empty(),
+            single: None,
             pending_sigs: VecDeque::new(),
             pending_rt_sigs: BTreeMap::new(),
             bitmap: SigSet::empty(),
             blocked_sigs: SigSet::empty(),
             sig_handler,
             wake_sigs: !SigSet::empty(),
+            current_frame: 0,
             ucontext_stack: Vec::new(),
             saved_sigmask: None,
             uses_sa_restorer: false,
@@ -57,13 +69,16 @@ impl SigManager {
     pub fn from_another(sig_manager: &SigManager) -> Self {
         // Inherit signal dispositions and blocked signal mask; clear pending signals
         Self {
+            single: None,
             pending_sigs: VecDeque::new(),
             pending_rt_sigs: BTreeMap::new(),
             bitmap: SigSet::empty(),
             blocked_sigs: sig_manager.blocked_sigs,
             sig_handler: Arc::clone(&sig_manager.sig_handler),
             ignored: sig_manager.ignored,
+            reset_on_exec_mask: sig_manager.reset_on_exec_mask,
             wake_sigs: !sig_manager.blocked_sigs,
+            current_frame: 0,
             ucontext_stack: Vec::new(),
             saved_sigmask: None,
             uses_sa_restorer: sig_manager.uses_sa_restorer,
@@ -72,6 +87,7 @@ impl SigManager {
     /// signal manager receive a new signal
     /// according to linux manual, a process will only receive
     /// the information associated with the first instance of the signal.
+    #[inline]
     pub fn receive(&mut self, signo_info: SigInfo) {
         let signo = signo_info.si_signo;
         if signo == 0 || signo > SIGRTMAX {
@@ -80,22 +96,32 @@ impl SigManager {
         if signo < SIGRTMIN {
             if !self.bitmap.contain_sig(signo) {
                 self.bitmap.add_sig(signo);
-                self.pending_sigs.push_back(signo_info);
+                if self.single.is_none() && self.pending_sigs.is_empty() {
+                    self.single = Some(signo_info);
+                } else {
+                    self.enqueue_additional(signo_info);
+                }
             }
         } else {
-            self.pending_rt_sigs
-                .entry(signo)
-                .or_insert_with(VecDeque::new)
-                .push_back(signo_info);
+            self.enqueue_additional(signo_info);
+        }
+    }
+
+    #[inline(never)]
+    fn enqueue_additional(&mut self, info: SigInfo) {
+        if info.si_signo >= SIGRTMIN {
+            self.pending_rt_sigs.entry(info.si_signo).or_default().push_back(info);
+        } else {
+            if let Some(first) = self.single.take() {
+                self.pending_sigs.push_back(first);
+            }
+            self.pending_sigs.push_back(info);
         }
     }
 
     /// return all pending signals
     pub fn pending_sigs(&self) -> SigSet {
-        let mut ret = SigSet::empty();
-        for i in 0..self.pending_sigs.len() {
-            ret.add_sig(self.pending_sigs[i].si_signo);
-        }
+        let mut ret = self.bitmap;
         for (&signo, queue) in self.pending_rt_sigs.iter() {
             if !queue.is_empty() {
                 ret.add_sig(signo);
@@ -117,6 +143,9 @@ impl SigManager {
                 }
             }
             return None;
+        }
+        if self.single.is_some() {
+            return self.single;
         }
         for i in 0..self.pending_sigs.len() {
             if x.contain_sig(self.pending_sigs[i].si_signo) {
@@ -187,6 +216,11 @@ impl SigManager {
             // the entire shared table. Keep restorer ABI tracking above.
             if self.sig_handler[signo] == sigaction { return; }
             if signo != 0 {
+                if sigaction.sa.sa_handler == ign_sig_handler as *const () as usize {
+                    self.reset_on_exec_mask.remove_sig(signo);
+                } else {
+                    self.reset_on_exec_mask.add_sig(signo);
+                }
                 if Self::is_ignored(signo, &sigaction) {
                     self.ignored.add_sig(signo);
                 } else {
@@ -199,17 +233,22 @@ impl SigManager {
 
     /// Push a user UContext pointer onto the per-thread signal frame stack
     pub fn push_ucontext(&mut self, ucontext_ptr: usize) {
-        self.ucontext_stack.push(ucontext_ptr);
+        if self.current_frame != 0 {
+            self.ucontext_stack.push(self.current_frame);
+        }
+        self.current_frame = ucontext_ptr;
     }
 
     /// Pop the latest user UContext pointer from the per-thread signal frame stack
     pub fn pop_ucontext(&mut self) -> Option<usize> {
-        self.ucontext_stack.pop()
+        if self.current_frame == 0 { return None; }
+        let prev = self.ucontext_stack.pop().unwrap_or(0);
+        Some(core::mem::replace(&mut self.current_frame, prev))
     }
 
     /// Peek the current top UContext pointer (used for uc_link chaining)
     pub fn top_ucontext(&self) -> usize {
-        self.ucontext_stack.last().copied().unwrap_or(0)
+        self.current_frame
     }
 
     /// dequeue a pending signal to handle
@@ -218,6 +257,16 @@ impl SigManager {
         // If both standard and real-time signals are pending for a process,
         // Chronix, like many other implementations, gives priority to standard signals
         // stage1: check standard signals
+        if let Some(sig) = self.single {
+            if sig.si_signo == SIGKILL || sig.si_signo == SIGSTOP
+                || !self.blocked_sigs.contain_sig(sig.si_signo)
+            {
+                self.bitmap.remove_sig(sig.si_signo);
+                self.single = None;
+                return Some(sig);
+            }
+            // Blocked standard signals must not starve realtime signals.
+        }
         let len = self.pending_sigs.len();
         let mut cnt = 0usize;
         while cnt < len {
@@ -261,6 +310,11 @@ impl SigManager {
             log::warn!("[SigManager] no expected signals, expected: {:?}", expected);
             return None;
         }
+        if let Some(sig) = self.single.take() {
+            // x is nonempty and the singleton is the only standard signal.
+            self.bitmap.remove_sig(sig.si_signo);
+            return Some(sig);
+        }
         for i in 0..self.pending_sigs.len() {
             let sig = self.pending_sigs[i];
             if x.contain_sig(sig.si_signo) {
@@ -279,21 +333,26 @@ impl SigManager {
         // During an execve(2), the dispositions of handled
         // signals are reset to the default; the dispositions of ignored
         // signals are left unchanged.
-        let actions = Arc::make_mut(&mut self.sig_handler);
-        for signo in 1..=SIGRTMAX {
-            let old_action = actions[signo];
-            if old_action.sa.sa_handler == ign_sig_handler as *const() as usize {
-                // handler is ignore, 2 cases
-                // 1. default handler is IGN
-                // 2. default handler is not IGN, but explictly set to SIG_IGN
-                // for both case, left unchanged
-                continue;
-            } else {
-                let new_action = KSigAction::new(signo, false);
-                actions[signo] = new_action;
+        // The initial table consists entirely of defaults. A fork/exec
+        // with no replaced actions can keep sharing it, without forcing
+        // a 65-entry copy or rescanning the ignored set.
+        let mut pending = self.reset_on_exec_mask.bits();
+        if pending != 0 {
+            let actions = Arc::make_mut(&mut self.sig_handler);
+            while pending != 0 {
+                let signo = pending.trailing_zeros() as usize + 1;
+                pending &= pending - 1;
+                let default = KSigAction::new(signo, false);
+                actions[signo] = default;
+                if Self::is_ignored(signo, &default) {
+                    self.ignored.add_sig(signo);
+                } else {
+                    self.ignored.remove_sig(signo);
+                }
             }
+            self.reset_on_exec_mask = SigSet::empty();
         }
-        self.ignored = Self::ignored_mask(actions);
+        self.current_frame = 0;
         self.ucontext_stack.clear();
         self.saved_sigmask = None;
         self.uses_sa_restorer = false;

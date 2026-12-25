@@ -274,6 +274,39 @@ impl<A: FrameAllocatorHal + Clone> PageTable<A> {
         Some(&entries[vpn.0 & 511..])
     }
 
+    /// Process a linear resident array without constructing a VPN and
+    /// checking its upper levels at every occupied slot. Whole leaf holes
+    /// have no page table at all. Never change a sibling VMA or a hole.
+    pub fn visit_resident_slots<T>(
+        &mut self, first: VirtPageNum, slots: &[Option<T>],
+        mut apply: impl FnMut(&mut PageTableEntry),
+    ) {
+        let mut offset = 0;
+        while offset < slots.len() {
+            let vpn = VirtPageNum(first.0 + offset);
+            let lo = vpn.0 & 511;
+            let n = (512 - lo).min(slots.len() - offset);
+            let source = &slots[offset..offset + n];
+            offset += n;
+            let Some(start) = source.iter().position(Option::is_some) else { continue };
+            use crate::addr::{PhysAddrHal, PhysPageNumHal, VirtPageNumHal};
+            use crate::constant::{Constant, ConstantsHal};
+            let mut ppn = self.root_ppn;
+            for &index in &vpn.indexes()[..Constant::PG_LEVEL - 1] {
+                let parent = &ppn.start_addr().get_ref::<[PageTableEntry; 512]>()[index];
+                #[cfg(target_arch = "riscv64")]
+                assert!(parent.is_valid() && !parent.is_leaf());
+                #[cfg(target_arch = "loongarch64")]
+                assert_ne!(parent.bits, 0);
+                ppn = parent.ppn();
+            }
+            let table = ppn.start_addr().get_mut::<[PageTableEntry; 512]>();
+            for (slot, pte) in source[start..].iter().zip(&mut table[lo + start..lo + n]) {
+                if slot.is_some() { apply(pte); }
+            }
+        }
+    }
+
     /// Visit resident base pages of a locked user VMA. A sparse, ordered
     /// run needs just one upper-level walk per 2 MiB. Do not visit holes or
     /// descend through a huge leaf. No table pointer survives the call.

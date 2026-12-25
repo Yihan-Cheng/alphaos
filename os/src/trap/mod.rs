@@ -48,6 +48,8 @@ pub(crate) enum PendingTrap {
     Syscall(crate::syscall::SyscallId),
     Stream(crate::syscall::StreamIo),
     Interrupted,
+    #[cfg(not(feature = "smp"))]
+    Delivered,
     Other(TrapType),
 }
 
@@ -57,6 +59,26 @@ fn resolve_user_fault(task: &Arc<TaskControlBlock>, addr: usize, access: PageFau
         log::debug!("unhandled user fault pid={} tid={} addr={addr:#x} access={access:?} epc={:#x}",
             task.pid(), task.tid(), *task.get_trap_cx().sepc());
         task.recv_sigs(SigInfo { si_signo: SIGSEGV, si_code: SigInfo::KERNEL, si_pid: None });
+    }
+}
+
+// Keep the numbers tied to the ABI enum. Matching the integer once
+// lets the compiler generate a jump table without constructing a
+// SyscallId for the common path. Unknown numbers still go to from_repr.
+mod fast_nr {
+    macro_rules! numbers {
+        ($($name:ident),+ $(,)?) => {
+            $(pub(super) const $name: usize = crate::syscall::SyscallId::$name as usize;)+
+        };
+    }
+    numbers! {
+        SYSCALL_READ, SYSCALL_WRITE, SYSCALL_LSEEK, SYSCALL_GETPID, SYSCALL_GETPPID,
+        SYSCALL_OPENAT, SYSCALL_CLOSE, SYSCALL_UNLINKAT, SYSCALL_FSTAT, SYSCALL_FSTATAT,
+        SYSCALL_BRK, SYSCALL_MADVISE, SYSCALL_MMAP, SYSCALL_MUNMAP, SYSCALL_MPROTECT,
+        SYSCALL_CLOCK_GETTIME, SYSCALL_GETTIMEOFDAY, SYSCALL_RT_SIGACTION, SYSCALL_KILL,
+        SYSCALL_RT_SIGPROCMASK, SYSCALL_RT_SIGRETURN, SYSCALL_PPOLL, SYSCALL_PSELECT6,
+        SYSCALL_SENDTO, SYSCALL_RECVFROM, SYSCALL_READV, SYSCALL_WRITEV,
+        SYSCALL_PREAD, SYSCALL_PWRITE, SYSCALL_PREADV, SYSCALL_PWRITEV,
     }
 }
 
@@ -82,144 +104,97 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>, repeat_identity: &mu
     let cx = task.get_trap_cx();
     let syscall_id = cx.syscall_id();
     *cx.sepc() += 4;
-    // Bypass the sparse syscall-number decoder for the most common calls.
-    // Return through the normal signal, scheduling and accounting path.
-    use crate::syscall::SyscallId::*;
-    if syscall_id == SYSCALL_GETPID as usize {
-        *repeat_identity = true;
-        cx.set_ret_nth(0, task.pid());
-        return None;
-    }
-    if syscall_id == SYSCALL_GETPPID as usize {
-        let pid = crate::syscall::sys_getppid();
-        *repeat_identity = pid.is_ok();
-        cx.set_ret_nth(0, pid.unwrap_or_else(|e| -e.code()) as usize);
-        return None;
-    }
-    if syscall_id == SYSCALL_READ as usize || syscall_id == SYSCALL_WRITE as usize {
-        let _sum = SumGuard::new();
-        use core::ops::ControlFlow;
-        let [fd, ptr, len] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
-        let write = syscall_id == SYSCALL_WRITE as usize;
-        let result = match crate::syscall::start_stream(task, fd, ptr, len, write) {
-            Ok(ControlFlow::Continue(op)) => return Some(PendingTrap::Stream(op)),
-            Ok(ControlFlow::Break(n)) => n,
-            Err(e) => -e.code(),
-        };
-        cx.set_ret_nth(0, result as usize);
-        return (result == -SysError::EINTR.code()).then_some(PendingTrap::Interrupted);
-    }
-    if syscall_id == SYSCALL_LSEEK as usize {
-        let result = crate::syscall::sys_lseek(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1) as isize,
-            cx.syscall_arg_nth(2));
-        cx.set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
-        return None;
-    }
-    if syscall_id == SYSCALL_BRK as usize || syscall_id == SYSCALL_MADVISE as usize {
-        let _sum = SumGuard::new();
-        let addr = VirtAddr::from(cx.syscall_arg_nth(0));
-        let result = if syscall_id == SYSCALL_BRK as usize {
-            crate::syscall::sys_brk(addr)
-        } else {
-            crate::syscall::mm::sys_madvise(addr, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2) as i32)
-        };
-        cx.set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
-        return None;
-    }
-    // These descriptor operations never suspend. Keep the original VFS
-    // entry points, including their access checks and error translation.
-    if syscall_id == SYSCALL_UNLINKAT as usize || syscall_id == SYSCALL_OPENAT as usize
-        || syscall_id == SYSCALL_CLOSE as usize {
-        let _sum = SumGuard::new();
-        let fd = cx.syscall_arg_nth(0);
-        let result = if syscall_id == SYSCALL_CLOSE as usize {
-            crate::syscall::sys_close(fd)
-        } else {
-            let path = cx.syscall_arg_nth(1) as *const u8;
-            let flags = cx.syscall_arg_nth(2) as i32;
-            if syscall_id == SYSCALL_UNLINKAT as usize {
-                crate::syscall::fs::unlink_from(task, fd as isize, path, flags)
-            } else {
-                crate::syscall::sys_openat(fd as isize, path, flags, cx.syscall_arg_nth(3) as u32)
-            }
-        };
-        task.get_trap_cx().set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
-        return None;
-    }
-    if syscall_id == SYSCALL_MMAP as usize || syscall_id == SYSCALL_MUNMAP as usize
-        || syscall_id == SYSCALL_MPROTECT as usize {
-        let _sum = SumGuard::new();
-        let addr = VirtAddr::from(cx.syscall_arg_nth(0));
-        let len = cx.syscall_arg_nth(1);
-        let result = if syscall_id == SYSCALL_MUNMAP as usize {
-            crate::syscall::mm::sys_munmap(addr, len)
-        } else if syscall_id == SYSCALL_MPROTECT as usize {
-            crate::syscall::mm::sys_mprotect(addr, len, cx.syscall_arg_nth(2) as i32)
-        } else {
-            crate::syscall::mm::sys_mmap(addr, len, cx.syscall_arg_nth(2) as i32,
-                cx.syscall_arg_nth(3) as i32, cx.syscall_arg_nth(4), cx.syscall_arg_nth(5))
-        };
-        cx.set_ret_nth(0, result.unwrap_or_else(|e| -e.code()) as usize);
-        return None;
-    }
-    // All these calls complete synchronously. Reuse the same handlers
-    // and SUM guard without a second enum dispatch on each invocation.
-    if matches!(syscall_id, n if n == SYSCALL_CLOCK_GETTIME as usize
-        || n == SYSCALL_GETTIMEOFDAY as usize || n == SYSCALL_FSTAT as usize
-        || n == SYSCALL_KILL as usize || n == SYSCALL_RT_SIGACTION as usize
-        || n == SYSCALL_RT_SIGPROCMASK as usize)
-    {
-        let _sum = SumGuard::new();
-        let a0 = cx.syscall_arg_nth(0);
-        let a1 = cx.syscall_arg_nth(1);
-        let result = if syscall_id == SYSCALL_CLOCK_GETTIME as usize {
-            crate::syscall::sys_clock_gettime(a0, a1)
-        } else if syscall_id == SYSCALL_GETTIMEOFDAY as usize {
-            crate::syscall::sys_gettimeofday(a0)
-        } else if syscall_id == SYSCALL_FSTAT as usize {
-            crate::syscall::sys_fstat(a0, a1)
-        } else if syscall_id == SYSCALL_KILL as usize {
-            crate::syscall::sys_kill(a0 as isize, a1 as i32)
-        } else if syscall_id == SYSCALL_RT_SIGACTION as usize {
-            crate::syscall::sys_rt_sigaction(a0 as i32, a1, cx.syscall_arg_nth(2), cx.syscall_arg_nth(3))
-        } else {
-            crate::syscall::sys_rt_sigprocmask(a0 as i32, a1 as *const _, cx.syscall_arg_nth(2) as *mut _, cx.syscall_arg_nth(3))
-        };
-        task.get_trap_cx().set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
-        return None;
-    }
-    if syscall_id == SYSCALL_PSELECT6 as usize {
-        let _sum = SumGuard::new();
-        let [n, rd, wr, ex, timeout, mask] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
-        let Some(res) = crate::syscall::io::try_sync_pselect6(n as i32, rd, wr, ex, timeout, mask)
-            else { return Some(PendingTrap::Syscall(SYSCALL_PSELECT6)); };
-        cx.set_ret_nth(0, res.unwrap_or_else(|e| -e.code()) as usize);
-        return None;
-    }
-    if syscall_id == SYSCALL_RT_SIGRETURN as usize {
-        // This syscall restores the entire frame, including the return
-        // register. Use its restored value just like sync_syscall does.
-        let result = crate::syscall::sys_rt_sigreturn();
-        task.get_trap_cx().set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
-        return None;
-    }
-    #[cfg(not(feature = "smp"))]
-    if (syscall_id == SYSCALL_SENDTO as usize || syscall_id == SYSCALL_RECVFROM as usize)
-        && cx.syscall_arg_nth(4) == 0 {
-        let flags = cx.syscall_arg_nth(3);
-        let send = syscall_id == SYSCALL_SENDTO as usize;
-        if flags == 0 || (send && flags == 0x4000) {
-            let [fd, ptr, len] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
-            if let Some(result) = crate::syscall::net::local_socket_io(task, fd, ptr, len, send) {
-                match result {
-                    core::ops::ControlFlow::Continue(op) => return Some(PendingTrap::Stream(op)),
-                    core::ops::ControlFlow::Break(r) =>
-                        cx.set_ret_nth(0, r.unwrap_or_else(|e| -e.code()) as usize),
-                }
-                return None;
+    use fast_nr as nr;
+    use crate::syscall::{self as sc, SyscallId::*};
+    use core::ops::ControlFlow;
+    let _sum = SumGuard::new();
+    let result = match syscall_id {
+        nr::SYSCALL_READ | nr::SYSCALL_WRITE => {
+            let write = syscall_id == nr::SYSCALL_WRITE;
+            let value = match sc::start_stream(task, cx.syscall_arg_nth(0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), write) {
+                Ok(ControlFlow::Continue(op)) => return Some(PendingTrap::Stream(op)),
+                Ok(ControlFlow::Break(n)) => n,
+                Err(e) => -e.code(),
+            };
+            cx.set_ret_nth(0, value as usize);
+            return (value == -SysError::EINTR.code()).then_some(PendingTrap::Interrupted);
+        }
+        nr::SYSCALL_LSEEK => sc::sys_lseek(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1) as isize, cx.syscall_arg_nth(2)),
+        nr::SYSCALL_GETPID => {
+            *repeat_identity = true;
+            cx.set_ret_nth(0, task.pid());
+            return None;
+        }
+        nr::SYSCALL_GETPPID => {
+            let pid = sc::sys_getppid();
+            *repeat_identity = pid.is_ok();
+            pid
+        }
+        nr::SYSCALL_OPENAT => sc::fs::open_from(task, cx.syscall_arg_nth(0) as isize, cx.syscall_arg_nth(1) as *const u8, cx.syscall_arg_nth(2) as i32, cx.syscall_arg_nth(3) as u32),
+        nr::SYSCALL_UNLINKAT => sc::fs::unlink_from(task, cx.syscall_arg_nth(0) as isize, cx.syscall_arg_nth(1) as *const u8, cx.syscall_arg_nth(2) as i32),
+        nr::SYSCALL_CLOSE => sc::fs::close_from(task, cx.syscall_arg_nth(0)),
+        nr::SYSCALL_FSTAT => sc::fs::fstat_from(task, cx.syscall_arg_nth(0), cx.syscall_arg_nth(1)),
+        nr::SYSCALL_FSTATAT => sc::sys_fstatat(cx.syscall_arg_nth(0) as isize, cx.syscall_arg_nth(1) as *const u8, cx.syscall_arg_nth(2), cx.syscall_arg_nth(3) as i32),
+        nr::SYSCALL_BRK => sc::brk_from(task, VirtAddr::from(cx.syscall_arg_nth(0))),
+        nr::SYSCALL_MADVISE => sc::mm::sys_madvise(VirtAddr::from(cx.syscall_arg_nth(0)), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2) as i32),
+        nr::SYSCALL_MUNMAP => sc::mm::sys_munmap(VirtAddr::from(cx.syscall_arg_nth(0)), cx.syscall_arg_nth(1)),
+        nr::SYSCALL_MPROTECT => sc::mm::sys_mprotect(VirtAddr::from(cx.syscall_arg_nth(0)), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2) as i32),
+        nr::SYSCALL_MMAP => sc::mm::sys_mmap(VirtAddr::from(cx.syscall_arg_nth(0)), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2) as i32, cx.syscall_arg_nth(3) as i32,
+            cx.syscall_arg_nth(4), cx.syscall_arg_nth(5)),
+        nr::SYSCALL_CLOCK_GETTIME => sc::sys_clock_gettime(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1)),
+        nr::SYSCALL_GETTIMEOFDAY => sc::sys_gettimeofday(cx.syscall_arg_nth(0)),
+        nr::SYSCALL_KILL => sc::kill_from(task, cx.syscall_arg_nth(0) as isize, cx.syscall_arg_nth(1) as i32),
+        nr::SYSCALL_RT_SIGACTION => sc::rt_sigaction_from(task, cx.syscall_arg_nth(0) as i32, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3)),
+        nr::SYSCALL_RT_SIGPROCMASK => sc::rt_sigprocmask_from(task, cx.syscall_arg_nth(0) as i32, cx.syscall_arg_nth(1) as *const _, cx.syscall_arg_nth(2) as *mut _, cx.syscall_arg_nth(3)),
+        nr::SYSCALL_RT_SIGRETURN => sc::rt_sigreturn_from(task),
+        #[cfg(not(feature = "smp"))]
+        nr::SYSCALL_PPOLL => match sc::io::try_poll_ready(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3)) {
+            Some(res) => res,
+            None => return Some(PendingTrap::Syscall(SYSCALL_PPOLL)),
+        },
+        nr::SYSCALL_PSELECT6 => match sc::io::try_sync_pselect6(cx.syscall_arg_nth(0) as i32, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3),
+            cx.syscall_arg_nth(4), cx.syscall_arg_nth(5)) {
+            Some(res) => res,
+            None => return Some(PendingTrap::Syscall(SYSCALL_PSELECT6)),
+        },
+        nr::SYSCALL_READV..=nr::SYSCALL_PWRITEV => {
+            let (id, ret) = match syscall_id {
+                nr::SYSCALL_READV => (SYSCALL_READV, sc::try_sync_readv(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2))),
+                nr::SYSCALL_WRITEV => (SYSCALL_WRITEV, sc::try_sync_writev(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2))),
+                nr::SYSCALL_PREAD => (SYSCALL_PREAD, sc::try_sync_pread(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3))),
+                nr::SYSCALL_PWRITE => (SYSCALL_PWRITE, sc::try_sync_pwrite(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3))),
+                nr::SYSCALL_PREADV => (SYSCALL_PREADV, sc::try_sync_preadv(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3))),
+                _ => (SYSCALL_PWRITEV, sc::try_sync_pwritev(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3))),
+            };
+            let Some(ret) = ret else { return Some(PendingTrap::Syscall(id)); };
+            let value = ret.unwrap_or_else(|e| -e.code());
+            cx.set_ret_nth(0, value as usize);
+            return (value == -SysError::EINTR.code()).then_some(PendingTrap::Interrupted);
+        }
+        #[cfg(not(feature = "smp"))]
+        nr::SYSCALL_SENDTO | nr::SYSCALL_RECVFROM if cx.syscall_arg_nth(4) == 0
+            && (cx.syscall_arg_nth(3) == 0 || syscall_id == nr::SYSCALL_SENDTO && cx.syscall_arg_nth(3) == 0x4000) =>
+        {
+            let send = syscall_id == nr::SYSCALL_SENDTO;
+            match sc::net::local_socket_io(task, cx.syscall_arg_nth(0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), send) {
+                Some(ControlFlow::Continue(op)) => return Some(PendingTrap::Stream(op)),
+                Some(ControlFlow::Break(result)) => result,
+                None => return dispatch_other(task, syscall_id, repeat_identity),
             }
         }
-    }
+        _ => return dispatch_other(task, syscall_id, repeat_identity),
+    };
+    // sigreturn may have replaced the entire frame, including a0.
+    task.get_trap_cx().set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
+    None
+}
+
+#[inline(never)]
+fn dispatch_other(task: &Arc<TaskControlBlock>, syscall_id: usize, repeat_identity: &mut bool)
+    -> Option<PendingTrap>
+{
+    use crate::syscall::SyscallId::*;
+    let cx = task.get_trap_cx();
     let Some(id) = crate::syscall::SyscallId::from_repr(syscall_id) else {
         log::warn!("Syscall number not included: {syscall_id}");
         cx.set_ret_nth(0, (-SysError::ENOSYS.code()) as usize);
@@ -262,6 +237,8 @@ pub async fn user_trap_handler() -> bool {
 pub(crate) async fn handle_pending_trap(work: PendingTrap) -> bool {
     let trap_type = match work {
         PendingTrap::Interrupted => return true,
+        #[cfg(not(feature = "smp"))]
+        PendingTrap::Delivered => return false,
         PendingTrap::Stream(op) => {
             let result = op.resume().await.unwrap_or_else(|err| -err.code());
             current_task().unwrap().get_trap_cx().set_ret_nth(0, result as usize);
@@ -371,7 +348,7 @@ pub(crate) async fn handle_pending_trap(work: PendingTrap) -> bool {
 
 /// Preserve the current task and trap frame across the assembly round trip.
 #[inline(always)]
-pub fn trap_return(task: &Arc<TaskControlBlock>, repeat_identity: bool) {
+pub fn trap_return(task: &TaskControlBlock, repeat_identity: bool) {
     unsafe {
         Instruction::disable_interrupt();  
     }

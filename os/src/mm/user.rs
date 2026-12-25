@@ -367,7 +367,6 @@ impl<T> UserSliceRaw<T> {
     }
 
     // The transport must not materialize a slice while changing a PTE.
-    #[cfg(not(feature = "smp"))]
     #[inline]
     pub(crate) fn range(&self) -> (usize, usize) { (self.ptr as usize, self.len) }
 

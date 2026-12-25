@@ -258,7 +258,7 @@ impl TaskControlBlock {
 
                     // Avoid a second, empty dequeue on sigreturn. New signals
                     // set the hint while holding this same manager lock.
-                    if sig_manager.pending_sigs.is_empty() && sig_manager.pending_rt_sigs.is_empty() {
+                    if sig_manager.bitmap.is_empty() && sig_manager.pending_rt_sigs.is_empty() {
                         self.signal_work.store(false, Ordering::Release);
                     }
                     *trap_cx.sepc() = sig_action.sa.sa_handler;
@@ -289,7 +289,7 @@ impl TaskControlBlock {
             } else {
                 // Blocked signals must be reconsidered after a later mask change.
                 // The same lock serializes clearing the hint and new arrivals.
-                if sig_manager.pending_sigs.is_empty()
+                if sig_manager.bitmap.is_empty()
                     && sig_manager.pending_rt_sigs.values().all(|queue| queue.is_empty())
                 {
                     self.signal_work.store(false, Ordering::Release);
