@@ -83,8 +83,8 @@ impl SigStack {
 impl UContextHal for UContext {
     #[inline]
     fn save_current_context(&mut self, old_blocked_sigs: usize, cx: &TrapContext) {
-        // The caller clears the header and FP area including any ABI
-        // padding. Always initialize the full general register array.
+        // The caller cleared the header. Initialize every machine word,
+        // including unused extension slots, without clearing registers twice.
         self.uc_sigmask = old_blocked_sigs;
         self.uc_mcontext.user_x = cx.x;
         self.uc_mcontext.user_x[0] = cx.sepc;
@@ -97,6 +97,9 @@ impl UContextHal for UContext {
                 &*core::ptr::from_ref(&fx.fx).cast::<[usize; 32]>()
             });
             state[32] = fx.fcsr as usize;
+            state[33..].fill(0);
+        } else {
+            self.uc_mcontext.fpstate.fill(0);
         }
     }
     fn restore_old_context(&self, cx: &mut TrapContext) {

@@ -34,7 +34,7 @@ fn bulk_la64(dst: &mut [u8], src: Option<&[u8]>) -> usize {
     let caps: usize;
     unsafe { core::arch::asm!("cpucfg {}, {}", out(reg) caps, in(reg) 2usize, options(nostack, nomem)); }
     if caps & 0xc0 != 0xc0 { return 0; }
-    let len = dst.len() & !511;
+    let len = dst.len() & !31;
     // Bound the time with interrupts masked. Caller has already validated
     // both ranges, including user pages, before providing the slices.
     for i in (0..len).step_by(4096) {
@@ -175,6 +175,7 @@ pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
 #[inline]
 pub fn fast_zero(dst: &mut [u8]) {
     let len = dst.len();
+    if len == 1 { dst[0] = 0; return; }
     #[cfg(all(target_arch = "riscv64", not(feature = "smp")))]
     if len >= 256 && zero_rv64::clear(dst) { return; }
     let mut d = dst.as_mut_ptr();

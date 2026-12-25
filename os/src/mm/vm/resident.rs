@@ -1,5 +1,5 @@
 //! Resident pages of a user VMA. Small, dense mappings grow
-//! from the first touched VPN. A sparse jump, a lower address or a split
+//! from the first touched VPN. A sparse jump or an incompatible merge
 //! moves the owning references to the ordinary ordered map exactly once.
 //! Reserving a large virtual range never allocates a corresponding array.
 use super::{FrameTracker, StrongArc, VirtPageNum as Vpn};
@@ -100,13 +100,31 @@ impl Resident {
 
     #[inline]
     pub(super) fn insert(&mut self, vpn: Vpn, f: Frame) {
-        if self.prepare(vpn, 1) {
+        if self.prepare(vpn, 1) || self.prepend(vpn) {
             if let Self::Linear { base, slots, live } = self {
                 *live += usize::from(slots[vpn.0 - *base].replace(f).is_none());
                 return;
             }
         }
         self.tree().insert(vpn, f);
+    }
+
+    // Stacks grow downwards and an ELF entry point need not be the
+    // first page. Move existing owners *without cloning* only in a
+    // small window. A longer descending run switches to the tree once,
+    // so a large sparse mapping cannot trigger quadratic copying.
+    #[inline(never)]
+    fn prepend(&mut self, vpn: Vpn) -> bool {
+        let Self::Linear { base, slots, live } = self else { return false };
+        if vpn.0 >= *base || *live == 0 { return false; }
+        let n = *base - vpn.0;
+        let len = slots.len();
+        if n > 512 || len + n > 512 || len + n > (*live + 1) * 16 { return false; }
+        if slots.try_reserve(n).is_err() { return false; }
+        slots.resize_with(len + n, || None);
+        slots.rotate_right(n);
+        *base = vpn.0;
+        true
     }
 
     #[cold]
@@ -127,6 +145,20 @@ impl Resident {
     }
 
     pub(super) fn split_off(&mut self, vpn: &Vpn) -> Self {
+        if let Self::Linear { base, slots, live } = self {
+            if *live == 0 || vpn.0 >= *base + slots.len() { return Self::linear(); }
+            if vpn.0 <= *base { return core::mem::replace(self, Self::linear()); }
+            // Move owners, never clone them. Keeping holes relative to the
+            // original base preserves both sparse discards and COW identity.
+            let split = vpn.0 - *base;
+            let mut tail = Vec::new();
+            if tail.try_reserve_exact(slots.len() - split).is_ok() {
+                tail.extend(slots.drain(split..));
+                let count = tail.iter().filter(|slot| slot.is_some()).count();
+                *live -= count;
+                return Self::Linear { base: vpn.0, slots: tail, live: count };
+            }
+        }
         Self::Tree(self.tree().split_off(vpn))
     }
 
@@ -135,6 +167,22 @@ impl Resident {
         if self.is_empty() {
             core::mem::swap(self, other);
             return;
+        }
+        // Rejoining adjacent protections should move page owners once.
+        // Only append disjoint arrays. Large gaps, overlap or allocation
+        // pressure keep the tree's normal merge and replacement semantics.
+        if let (Self::Linear { base, slots, live },
+                Self::Linear { base: right, slots: tail, live: count }) = (&mut *self, &mut *other) {
+            let start = right.wrapping_sub(*base);
+            if start >= slots.len() && start <= MAX_SLOTS - tail.len()
+                && (start == slots.len() || start <= (*live + 1) * 16)
+                && slots.try_reserve_exact(start + tail.len() - slots.len()).is_ok()
+            {
+                slots.resize_with(start, || None);
+                slots.append(tail);
+                *live += core::mem::take(count);
+                return;
+            }
         }
         self.tree().append(other.tree());
     }

@@ -145,7 +145,7 @@ pub fn has_runnable_task() -> bool {
 
 #[inline]
 pub fn time_slice_elapsed(task: &TaskControlBlock) -> bool {
-    local_queue().deferred_tick.load(Ordering::Relaxed) && !task.is_fifo() && has_runnable_task()
+    local_queue().deferred_tick.load(Ordering::Relaxed) && has_runnable_task() && !task.is_fifo()
 }
 
 #[inline]

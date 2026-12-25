@@ -6,6 +6,35 @@
     ld x\n, \n*8(sp)
 .endm
     .section .text
+    # Armed for one uninterrupted single-core user slice, only after a
+    # synchronous identity syscall. An IRQ, fault or different syscall
+    # immediately takes the full vector. The saved a0/a7 pair belongs
+    # to this task and can only be written by the kernel.
+    .globl __trap_repeat_identity
+    .balign 4
+__trap_repeat_identity:
+    csrrw sp, sscratch, sp
+    sd t0, 5*8(sp)
+    sd t1, 6*8(sp)
+    csrr t0, scause
+    li t1, 8
+    bne t0, t1, .Lidentity_miss
+    ld t0, 17*8(sp)
+    bne t0, a7, .Lidentity_miss
+    ld a0, 10*8(sp)
+    csrr t0, sepc
+    addi t0, t0, 4
+    csrw sepc, t0
+    ld t0, 5*8(sp)
+    ld t1, 6*8(sp)
+    csrrw sp, sscratch, sp
+    sret
+.Lidentity_miss:
+    ld t0, 5*8(sp)
+    ld t1, 6*8(sp)
+    csrrw sp, sscratch, sp
+    j __trap_from_user
+
     .globl __trap_from_user
     .globl __restore
     .globl __trap_from_kernel

@@ -23,6 +23,14 @@ pub(crate) fn name_hash(bytes: &[u8]) -> u64 {
         [a] => 0x01000000 | u32::from(*a),
         [a, b] => u32::from_le_bytes([*a, *b, 0, 2]),
         [a, b, c] => u32::from_le_bytes([*a, *b, *c, 3]),
+        [a, b, c, d] => u32::from_le_bytes([*a, *b, *c, *d]),
+        [a, b, c, d, rest @ ..] if rest.len() <= 4 => {
+            let start = u32::from_le_bytes([*a, *b, *c, *d]);
+            let end = u32::from_le_bytes(bytes[bytes.len()-4..].try_into().unwrap());
+            let key = ((start as u64) << 32) | end as u64;
+            let product = (key ^ bytes.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            return product ^ product.rotate_right(29);
+        }
         _ => {
             use core::hash::{BuildHasher, Hasher};
             let mut h = hashbrown::hash_map::DefaultHashBuilder::default().build_hasher();
@@ -155,7 +163,12 @@ pub(crate) struct ChildMap {
 impl ChildMap {
     #[inline(always)]
     fn number(name: &str) -> Option<usize> {
-        match name.as_bytes() {
+        Self::number_bytes(name.as_bytes())
+    }
+
+    #[inline(always)]
+    fn number_bytes(name: &[u8]) -> Option<usize> {
+        match name {
             [a @ b'0'..=b'9'] => Some((a - b'0') as usize),
             [a @ b'1'..=b'9', b @ b'0'..=b'9'] =>
                 Some((a - b'0') as usize * 10 + (b - b'0') as usize),
@@ -165,12 +178,6 @@ impl ChildMap {
             }
             _ => None,
         }
-    }
-
-    #[inline(always)]
-    fn number_slot(&self, name: &str) -> Option<usize> {
-        if self.numbered.is_empty() { return None; }
-        Self::number(name).filter(|&i| i < self.numbered.len())
     }
 
     // Never extend the index across a key that might already be in names.
@@ -252,6 +259,7 @@ pub struct Children(SpinLock<Option<Box<ChildMap>>>);
 impl Children {
     fn new() -> Self { Self(SpinLock::new(None)) }
 
+    #[inline(always)]
     pub(crate) fn lock(&self) -> impl core::ops::DerefMut<Target = Option<Box<ChildMap>>> + '_ {
         self.0.lock()
     }
@@ -688,9 +696,15 @@ pub static DCACHE: SpinLock<BTreeMap<String, Arc<dyn Dentry>>> =
 // One weak hint for consecutive absolute lookups in the same directory.
 // Never hold a mount busy. Single-core directory walks do not suspend.
 #[cfg(not(feature = "smp"))]
+type HintMount = (Weak<dyn SuperBlock>, Arc<core::sync::atomic::AtomicU32>);
+
+#[cfg(not(feature = "smp"))]
 struct ParentHint {
     path: String,
     dir: Weak<dyn Dentry>,
+    // A weak identity and the same atomic word used by remount. Neither
+    // pins the mount. A moved or foreign inode must recheck its own mount.
+    mount: Option<HintMount>,
     // First 56 bytes of path with the final separator, zero-padded.
     words: [u64; 7],
     mask: u64,
@@ -709,6 +723,10 @@ impl ParentHint {
         Self {
             path: path.to_string(),
             dir: Arc::downgrade(dir),
+            mount: dir.inode().and_then(|inode| {
+                let weak = inode.inode_inner().super_block.as_ref()?;
+                Some((weak.clone(), weak.upgrade()?.inner().shared_flags()))
+            }),
             words: core::array::from_fn(|i| u64::from_le_bytes(bytes[8*i..8*i+8].try_into().unwrap())),
             mask: u64::MAX >> (56 - 8 * (n & 7)),
         }
@@ -819,14 +837,16 @@ fn walk_resident_parent(prefix: &str) -> Option<Arc<dyn Dentry>> {
 
 // A bounded slab of detached, empty tmpfs leaves. Capacity includes the
 // two buddy blocks (128 + 256 bytes) and one fat pointer per slot. The
-// heap name, both weak links and any data page are released on unlink.
+// heap name and data pages are released on unlink. The two weak links
+// can keep their allocation headers alive, never the parent or mount.
+// Both are revalidated at reuse. Cap retention at one pair per slot.
 // Prove unique ownership under the directory lock. Only detached
 // entries with no live data or accounting charge reach this pool.
 #[cfg(not(feature = "smp"))]
 static SPARE_LEAVES: SpinLock<Vec<Arc<dyn Dentry>>> = SpinLock::new(Vec::new());
 
 #[cfg(not(feature = "smp"))]
-#[inline]
+#[inline(always)]
 fn store_spare(child: Arc<dyn Dentry>) {
     let mut pool = SPARE_LEAVES.lock();
     if pool.len() == pool.capacity() && !grow_leaf_pool(&mut pool) { return; }
@@ -844,14 +864,17 @@ fn grow_leaf_pool(pool: &mut Vec<Arc<dyn Dentry>>) -> bool {
 #[cfg(not(feature = "smp"))]
 #[inline]
 pub(crate) fn reuse_leaf(key: &EntryName, parent: &Arc<dyn Dentry>, mount: &Arc<dyn SuperBlock>,
-    mode: InodeMode) -> Option<(Arc<dyn Dentry>, Arc<dyn Inode>)>
+    mode: InodeMode, uid: u32, gid: u32) -> Option<(Arc<dyn Dentry>, Arc<dyn Inode>)>
 {
-    use crate::fs::tmpfs::inode::TmpInode;
     let mut child = SPARE_LEAVES.lock().pop()?;
     let entry = Arc::get_mut(&mut child)?.spare_leaf()?;
     let inode = entry.inode.get_mut().as_mut()?;
-    Arc::get_mut(inode)?.downcast_mut::<TmpInode>()?.reset_leaf(mount, mode);
-    *entry.location.get_mut() = (key.clone(), Some(Arc::downgrade(parent)));
+    Arc::get_mut(inode)?.unique_tmp()?.reset_leaf(mount, mode, uid, gid);
+    let (old_key, old_parent) = entry.location.get_mut();
+    *old_key = key.clone();
+    if !old_parent.as_ref().is_some_and(|old| core::ptr::addr_eq(old.as_ptr(), Arc::as_ptr(parent))) {
+        *old_parent = Some(Arc::downgrade(parent));
+    }
     *entry.state.get_mut() = DentryState::USED as u8;
     let inode = inode.clone();
     Some((child, inode))
@@ -866,8 +889,16 @@ pub(crate) fn short_child(window: &crate::utils::path::PathBuffer) -> Option<(Ar
     let hint = LAST_PARENT.lock();
     let parent = hint.as_ref()?;
     if !parent.matches(window) { return None; }
-    let n = parent.path.len();
-    let leaf = &window.0[n+1..n+9];
+    let name = leaf_name(&window.0[parent.path.len()+1..][..8])?;
+    let parent = parent.dir.upgrade()?;
+    drop(hint);
+    if parent.is_negative() { return None; }
+    Some((parent, name))
+}
+
+#[cfg(not(feature = "smp"))]
+#[inline(always)]
+fn leaf_name(leaf: &[u8]) -> Option<&str> {
     let mut len = 0;
     while len < leaf.len() {
         let b = leaf[len];
@@ -879,10 +910,7 @@ pub(crate) fn short_child(window: &crate::utils::path::PathBuffer) -> Option<(Ar
     // All bytes of the bounded name were checked for ASCII above.
     let name = unsafe { core::str::from_utf8_unchecked(&leaf[..len]) };
     if name == "." || name == ".." { return None; }
-    let parent = parent.dir.upgrade()?;
-    drop(hint);
-    if parent.is_negative() { return None; }
-    Some((parent, name))
+    Some(name)
 }
 
 /// Remove a resident regular tmpfs file with a single directory hash lookup.
@@ -898,24 +926,76 @@ pub(crate) fn unlink_resident(path: &str) -> Option<Result<isize, SysError>> {
     }
     // resident_parent only caches fully resolved, dot-free directory walks.
     let parent = resident_parent(prefix)?;
-    unlink_child(&parent, name)
+    let hint = LAST_PARENT.lock();
+    unlink_child(parent.dentry_inner(), Component::Name(name), hint.as_ref().and_then(|h| h.mount.as_ref()))
+}
+
+// Match the complete parent once for both indexed and named children.
+// Bound the component to this snapshot, including its terminator.
+#[cfg(not(feature = "smp"))]
+#[inline(always)]
+pub(crate) fn unlink_short(window: &crate::utils::path::PathBuffer) -> Option<Result<isize, SysError>> {
+    let hint = LAST_PARENT.lock();
+    let hint = hint.as_ref()?;
+    if !hint.matches(window) { return None; }
+    let leaf = &window.0[hint.path.len()+1..][..8];
+    let dir = hint.dir.upgrade()?;
+    let entry = dir.dentry_inner();
+    // The hint is installed only for a children_resident directory
+    // without an active bind. Test its state under the topology lock.
+    if entry.state.load(Ordering::Acquire) == DentryState::NEGATIVE as u8 { return None; }
+    unlink_child(entry, Component::Window(leaf), hint.mount.as_ref())
+}
+
+#[cfg(not(feature = "smp"))]
+enum Component<'a> {
+    Name(&'a str),
+    Window(&'a [u8]),
+}
+
+#[cfg(not(feature = "smp"))]
+impl<'a> Component<'a> {
+    #[inline(always)]
+    fn index(&self) -> Option<usize> {
+        match self {
+            Self::Name(name) => ChildMap::number(name),
+            Self::Window(leaf) => {
+                // Check the exact terminator as well as every digit.
+                ChildMap::number_bytes(match *leaf {
+                    [_, 0, ..] => &leaf[..1],
+                    [_, _, 0, ..] => &leaf[..2],
+                    [_, _, _, 0, ..] => &leaf[..3],
+                    _ => return None,
+                })
+            }
+        }
+    }
+    #[inline(always)]
+    fn name(self) -> Option<&'a str> {
+        match self {
+            Self::Name(name) => Some(name),
+            Self::Window(bytes) => leaf_name(bytes),
+        }
+    }
 }
 
 #[cfg(not(feature = "smp"))]
 #[inline(always)]
-pub(crate) fn unlink_child(parent: &Arc<dyn Dentry>, name: &str) -> Option<Result<isize, SysError>> {
-    let mut slot = parent.dentry_inner().children.lock();
+fn unlink_child(dir: &DentryInner, name: Component<'_>, mount: Option<&HintMount>)
+    -> Option<Result<isize, SysError>>
+{
+    let mut slot = dir.children.lock();
     let children = slot.as_mut()?;
-    let (removed, spare) = if let Some(i) = children.number_slot(name) {
-        let slot = &mut children.numbered[i];
-        let spare = match detach_regular(slot.as_mut()?)? {
+    let index = if children.numbered.is_empty() { None } else { name.index() };
+    let (removed, spare) = if let Some(place) = index.and_then(|i| children.numbered.get_mut(i)) {
+        let spare = match detach_regular(place.as_mut()?, mount)? {
             Ok(spare) => spare,
             Err(e) => return Some(Err(e)),
         };
         children.used -= 1;
-        (slot.take()?, spare)
+        (place.take()?, spare)
     } else {
-        match detach_named(&mut children.names, name)? {
+        match detach_named(&mut children.names, name.name()?, mount)? {
             Ok(result) => result,
             Err(e) => return Some(Err(e)),
         }
@@ -928,12 +1008,12 @@ pub(crate) fn unlink_child(parent: &Arc<dyn Dentry>, name: &str) -> Option<Resul
 
 #[cfg(not(feature = "smp"))]
 #[inline(never)]
-fn detach_named(names: &mut NameMap, name: &str) -> Option<Result<(Arc<dyn Dentry>, bool), SysError>> {
+fn detach_named(names: &mut NameMap, name: &str, mount: Option<&HintMount>) -> Option<Result<(Arc<dyn Dentry>, bool), SysError>> {
     use hashbrown::hash_map::RawEntryMut;
     let hash = name_hash(name.as_bytes());
     let RawEntryMut::Occupied(mut entry) = names.raw_entry_mut()
         .from_hash(hash, |key| key.matches_name(name)) else { return None; };
-    Some(detach_regular(entry.get_mut())?.map(|spare| (entry.remove(), spare)))
+    Some(detach_regular(entry.get_mut(), mount)?.map(|spare| (entry.remove(), spare)))
 }
 
 #[cfg(not(feature = "smp"))]
@@ -945,25 +1025,41 @@ fn may_detach(entry: &DentryInner) -> bool {
         && !super::bind::has_bindings()
 }
 
+#[cfg(not(feature = "smp"))]
+#[inline(always)]
+fn check_leaf_mount(tmp: &crate::fs::tmpfs::inode::TmpInode, hint: Option<&HintMount>) -> Result<(), SysError> {
+    if let Some(own) = tmp.inode_inner().super_block.as_ref() {
+        if let Some((mount, flags)) = hint {
+            if Weak::ptr_eq(own, mount) {
+                return if flags.load(Ordering::Acquire) & super::fstype::MountFlags::MS_RDONLY.bits() == 0 {
+                    Ok(())
+                } else { Err(SysError::EROFS) };
+            }
+        }
+    }
+    tmp.check_write_mount()
+}
+
 // A sole owner can unlink and release an ordinary file in one visit.
 // Both get_mut calls reject weak observers. When either fails, preserve
 // the complete original inode for existing links, opens and mappings.
 #[cfg(not(feature = "smp"))]
 #[inline(always)]
-fn detach_regular(child: &mut Arc<dyn Dentry>) -> Option<Result<bool, SysError>> {
-    use crate::fs::tmpfs::inode::TmpInode;
+fn detach_regular(child: &mut Arc<dyn Dentry>, mount: Option<&HintMount>) -> Option<Result<bool, SysError>> {
     if let Some(entry) = Arc::get_mut(child).and_then(|d| d.spare_leaf()) {
-        if !may_detach(entry) { return None; }
+        // Only this Arc can reach the entry, including weak observers.
+        if *entry.state.get_mut() == DentryState::NEGATIVE as u8
+            || *entry.has_mount.get_mut() || *entry.is_mount_root_flag.get_mut()
+            || super::bind::has_bindings() { return None; }
         if let Some(inode) = Arc::get_mut(entry.inode.get_mut().as_mut()?) {
-            let tmp = inode.downcast_mut::<TmpInode>()?;
+            let tmp = inode.unique_tmp()?;
             if tmp.inode_type() != InodeMode::FILE { return None; }
-            if let Err(e) = tmp.check_write_mount().and_then(|()| tmp.is_unlinkable()) {
+            if let Err(e) = check_leaf_mount(tmp, mount).and_then(|()| tmp.is_unlinkable()) {
                 return Some(Err(e));
             }
             *entry.state.get_mut() = DentryState::NEGATIVE as u8;
             if tmp.detach_link() && entry.children.0.get_mut().is_none() && tmp.retire_leaf() {
-                let (key, parent) = entry.location.get_mut();
-                parent.take();
+                let key = &mut entry.location.get_mut().0;
                 if matches!(key.0, NameStorage::Shared(_)) { *key = EntryName::from(""); }
                 return Some(Ok(true));
             }

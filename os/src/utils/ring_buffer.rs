@@ -41,6 +41,14 @@ impl RingBuffer {
         self.used
     }
 
+    /// Reserve a complete atomic write before exposing any bytes.
+    #[inline]
+    pub(crate) fn ensure_room(&mut self, len: usize) -> bool {
+        if len > self.limit - self.used { return false; }
+        if self.used + len > self.arr.len() { self.grow(self.used + len); }
+        self.used + len <= self.arr.len()
+    }
+
     fn grow(&mut self, need: usize) {
         let size = need.next_power_of_two().min(self.limit);
         // On pressure, apply backpressure at the existing capacity. A full

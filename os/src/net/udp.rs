@@ -11,7 +11,10 @@ use crate::{net::{LISTEN_TABLE, PORT_END, PORT_START, SOCK_RAND_SEED}, sync::mut
 
 use super::{addr::{LOCAL_IPV4, is_unspecified, to_endpoint, SockAddr, UNSPECIFIED_LISTEN_ENDPOINT}, socket::{PollState, SockResult}, udp_loopback::{self, Inbox, PeerCache, Reuse}, SocketSetWrapper, SOCKET_SET};
 
-const LOOPBACK_SEND_BURST: u8 = 32;
+// Keep a bounded yield point for streams of small packets. The receive
+// queue retains at most 512 packets, and the byte limit below also bounds
+// bursts of larger packets. The regular task time slice still applies.
+const LOOPBACK_SEND_BURST: u8 = 64;
 
 pub struct UdpSocket {
     /// socket handle
@@ -155,7 +158,7 @@ impl UdpSocket {
 
     #[inline]
     fn yield_after_queue(&self, queued: usize) -> bool {
-        queued >= 256 * 1024 ||
+        queued >= 384 * 1024 ||
             self.loopback_datagrams.fetch_add(1, Ordering::Relaxed) % LOOPBACK_SEND_BURST
                 == LOOPBACK_SEND_BURST - 1
     }
@@ -350,6 +353,13 @@ impl UdpSocket {
     }
     pub async fn poll(&self) -> PollState {
         self.poll_now(&get_waker().await)
+    }
+
+    #[inline]
+    pub(super) fn local_tx_ready(&self) -> bool {
+        self.peer_endpoint.read().is_some_and(|peer| peer.addr == LOCAL_IPV4)
+            && !super::raw::observes_udp()
+            && SOCKET_SET.with_socket_mut::<udp::Socket, _, _>(self.handle, |s| s.can_send())
     }
 
     pub(super) fn poll_now(&self, waker: &core::task::Waker) -> PollState {

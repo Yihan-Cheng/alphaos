@@ -76,6 +76,16 @@ impl UserVmSpace {
         self.verified_write = [0..0, 0..0];
     }
 
+    // A stack guard or a heap hole must not evict an unrelated I/O
+    // buffer. Invalidate a whole cached interval on any overlap, before
+    // mutating the first PTE (also covers partially failed operations).
+    #[inline]
+    fn invalidate_verified_range(&mut self, start: VirtPageNum, end: VirtPageNum) {
+        for span in self.verified_read.iter_mut().chain(self.verified_write.iter_mut()) {
+            if start.0 < span.end && span.start < end.0 { *span = 0..0; }
+        }
+    }
+
     /// Share only fully resident, privately owned pages with local
     /// streams. The caller holds the VM lock, has a single VM user, and
     /// reserves the queue before entry. No access fault or sleep here.
@@ -100,42 +110,71 @@ impl UserVmSpace {
         // A private mapping can still point to the file cache. Only
         // accept writable exclusive frames, or read-only frames marked
         // by this transport. Fork alone never sets that marker.
-        // Check all PTEs before publishing references or changing a PTE.
-        let mut frames = area.frames.range(start..end);
-        let mut next = start;
+        // The stream lock hides the reserved tail until return. Pin send
+        // frames as they are checked, rolling back just this tail on a miss.
+        // No PTE changes until every page has passed validation.
+        let old_len = queue.len();
         let mut protect = false;
         let mut same = !send;
-        while next < end {
-            let entries = self.page_table.small_entries_from(next)?;
-            for pte in entries.iter().take(end.0 - next.0) {
-                let (vpn, frame) = frames.next()?;
-                if vpn != next || !pte.is_valid() || !pte.is_user() || !pte.is_readable()
-                    || pte.ppn() != frame.range_ppn.start
-                {
-                    return None;
-                }
-                if pte.is_writable() {
-                    if frame.get_owners() != 1 { return None; }
-                    protect = true;
-                    same = false;
-                } else if !pte.is_cow() {
-                    return None;
-                }
-                if same && queue.get(vpn.0 - start.0)?.range_ppn.start != frame.range_ppn.start {
-                    same = false;
-                }
-                next += 1;
+        let mut check = |page: VirtPageNum, frame: &StrongArc<FrameTracker>,
+                         pte: &PageTableEntry| -> Option<()> {
+            if !pte.is_valid() || !pte.is_user() || !pte.is_readable()
+                || pte.ppn() != frame.range_ppn.start
+            {
+                return None;
             }
+            if pte.is_writable() {
+                if frame.get_owners() != 1 { return None; }
+                protect = true;
+                same = false;
+            } else if !pte.is_cow() {
+                return None;
+            }
+            if send {
+                queue.push_back(frame.clone());
+            } else if same && queue.get(page.0 - start.0)?.range_ppn.start != frame.range_ppn.start {
+                same = false;
+            }
+            Some(())
+        };
+        let valid = (|| {
+            let mut next = start;
+            match &area.frames {
+                Resident::Linear { base, slots, .. } => {
+                    let offset = start.0.checked_sub(*base)?;
+                    let slots = slots.get(offset..)?.get(..count)?;
+                    while next < end {
+                        let entries = self.page_table.small_entries_from(next)?;
+                        for pte in entries.iter().take(end.0 - next.0) {
+                            check(next, slots[next.0 - start.0].as_ref()?, pte)?;
+                            next += 1;
+                        }
+                    }
+                }
+                Resident::Tree(tree) => {
+                    let mut frames = tree.range(start..end);
+                    while next < end {
+                        let entries = self.page_table.small_entries_from(next)?;
+                        for pte in entries.iter().take(end.0 - next.0) {
+                            let (&vpn, frame) = frames.next()?;
+                            if next != vpn { return None; }
+                            check(vpn, frame, pte)?;
+                            next += 1;
+                        }
+                    }
+                }
+            }
+            Some(())
+        })();
+        if valid.is_none() {
+            if send { queue.truncate(old_len); }
+            return None;
         }
-        drop(frames);
         // A repeated receive of exactly the mapped, still protected
         // frames only consumes the queued references. No stale TLB entry.
         if same { return Some(()); }
         let mut changed = false;
         if send {
-            for (_, frame) in area.frames.range(start..end) {
-                queue.push_back(frame.clone());
-            }
             if !protect { return Some(()); }
             self.page_table.visit_small_pages(start..end, |pte| {
                 if pte.is_writable() {
@@ -158,7 +197,7 @@ impl UserVmSpace {
             });
         }
         if changed {
-            self.invalidate_verified_cache();
+            self.invalidate_verified_range(start, end);
             unsafe {
                 if self.asid != 0 { Instruction::tlb_flush_asid(self.asid); }
                 else { Instruction::tlb_flush_all(); }
@@ -454,10 +493,21 @@ impl UserVmSpace {
             // the parent. Build the child's PTEs without loading its Arc
             // count for every page. MAP_SHARED keeps its original access.
             let private = !new_area.map_flags.contains(MapFlags::SHARED);
-            ret.page_table.map_small_pages(
-                new_area.frames.iter().map(|(vpn, frame)| (vpn, frame.range_ppn.start, private)),
-                new_area.map_perm,
-            );
+            if let Resident::Linear { base, slots, live } = &new_area.frames {
+                // A clone can have holes, including wholly empty leaf
+                // ranges. Never allocate child page tables for holes.
+                if *live != 0 {
+                    ret.page_table.map_fork_slots(
+                        VirtPageNum(*base), slots, new_area.map_perm, private,
+                        |frame| frame.range_ppn.start,
+                    );
+                }
+            } else {
+                ret.page_table.map_small_pages(
+                    new_area.frames.iter().map(|(vpn, frame)| (vpn, frame.range_ppn.start, private)),
+                    new_area.map_perm,
+                );
+            }
             if ret.areas.insert_disjoint(new_area.range_vpn(), new_area).is_err() {
                 panic!("overlapping VMA during fork");
             }
@@ -634,7 +684,7 @@ impl UserVmSpace {
     /// intact so the ordinary fault path can restore the mapping later.
     pub fn advise_range(&mut self, range: Range<VirtPageNum>, discard: bool) -> Result<(), SysError> {
         if discard {
-            self.invalidate_verified_cache();
+            self.invalidate_verified_range(range.start, range.end);
         }
         let mut start = range.start;
         while start < range.end {
@@ -657,6 +707,36 @@ impl UserVmSpace {
                 if let Resident::Linear { base, slots, live } = &mut area.frames {
                     let lo = start.0.saturating_sub(*base).min(slots.len());
                     let hi = end.0.saturating_sub(*base).min(slots.len());
+                    // Same invariant as whole-area unmap: only resident
+                    // slots have a PTE. Reuse the upper-level walk and
+                    // keep every frame pinned until the ASID flush.
+                    #[cfg(not(feature = "smp"))]
+                    if hi - lo >= 8 && *live >= 8 {
+                        let first = *base + lo;
+                        let mut retired = 0;
+                        let entries = &mut slots[lo..hi];
+                        let vpns = entries.iter().enumerate()
+                            .filter_map(|(i, f)| f.as_ref().map(|_| VirtPageNum(first + i)));
+                        self.page_table.visit_small_pages(vpns, |pte| {
+                            pte.bits = 0;
+                            retired += 1;
+                        });
+                        if retired != 0 {
+                            unsafe {
+                                if self.asid != 0 {
+                                    Instruction::tlb_flush_asid(self.asid);
+                                } else {
+                                    Instruction::tlb_flush_all();
+                                }
+                            }
+                            for slot in entries {
+                                slot.take();
+                            }
+                            *live -= retired;
+                        }
+                        start = end;
+                        continue;
+                    }
                     for (i, slot) in slots[lo..hi].iter_mut().enumerate() {
                         if slot.is_none() { continue; }
                         let vpn = VirtPageNum(*base + lo + i);
@@ -719,8 +799,8 @@ impl UserVmSpace {
         }
     }
 
-    fn note_unmap(&mut self, vpn: VirtPageNum) {
-        self.invalidate_verified_cache();
+    fn note_unmap(&mut self, vpn: VirtPageNum, end: VirtPageNum) {
+        self.invalidate_verified_range(vpn, end);
         let addr = vpn.start_addr().0;
         if (Constant::USER_SHARE_BEG..Constant::USER_SHARE_END).contains(&addr) {
             self.anon_hint = self.anon_hint.min(vpn);
@@ -732,7 +812,7 @@ impl UserVmSpace {
     /// munmap already walks VMAs. Avoid merging trees only to drop them.
     pub fn unmap_next(&mut self, vpn: VirtPageNum, end: VirtPageNum) -> Result<VirtPageNum, SysError> {
         if let Some((next, area)) = self.areas.remove_whole(vpn, end) {
-            self.note_unmap(vpn);
+            self.note_unmap(vpn, next);
             area.unmap(&mut self.page_table, self.asid);
             return Ok(next);
         }
@@ -746,7 +826,7 @@ impl UserVmSpace {
     pub fn unmap(&mut self, va: VirtAddr, len: usize) -> Result<UserVmArea, SysError> {
         let vpn = va.floor();
         let pg_len = (va + len).ceil().0 - vpn.0;
-        self.note_unmap(vpn);
+        self.note_unmap(vpn, vpn + pg_len);
         // Whole mappings need neither VMA splitting nor frame-tree migration.
         let range = vpn..vpn + pg_len;
         if self.areas.get(vpn).is_some_and(|area| area.range_vpn() == range) {
@@ -817,7 +897,6 @@ impl UserVmSpace {
 
     /// Dynamically change protection flags of the memory range [va, va + len)
     pub fn protect(&mut self, va: VirtAddr, len: usize, perm: MapPerm) -> Result<(), SysError> {
-        self.invalidate_verified_cache();
         if va.page_offset() != 0 {
             return Err(SysError::EINVAL);
         }
@@ -832,6 +911,7 @@ impl UserVmSpace {
         let start_vpn = va.floor();
         let end_vpn = VirtAddr::from(end_va).ceil();
 
+        self.invalidate_verified_range(start_vpn, end_vpn);
         // A newly reserved private stack often has a guard at one
         // edge. No physical page, PTE, file mapping or permission check
         // on a shared object can be skipped for an existing mapping.
@@ -1411,7 +1491,8 @@ impl UserVmArea {
         if access_type == PageFaultAccessType::WRITE && self.file.is_none()
             && !self.map_flags.contains(MapFlags::SHARED)
             && matches!(self.vma_type, UserVmAreaType::Heap | UserVmAreaType::Mmap)
-            && (self.frames.len() < 3 || vpn + 1 == self.range_va.end.ceil())
+            && (self.frames.len() < 3 || vpn + 1 == self.range_va.end.ceil()
+                || isolated_touch(&self.frames, vpn))
             && try_private_write(self, page_table, vpn)
         {
             return Ok(());
@@ -1834,6 +1915,15 @@ impl UserLazyFaultHandler for UserStackHandler {
 fn invalidate_installed_pairs(start: VirtPageNum, count: usize) {
     if count == 0 { return; }
     unsafe { Instruction::invalidate_pairs(start.0, start.0 + count); }
+}
+
+// Holes in a linear mapping cannot start the fault-around path below.
+// A dense run keeps the original multi-page fill, as does the tree.
+#[inline]
+fn isolated_touch(frames: &Resident, vpn: VirtPageNum) -> bool {
+    let Resident::Linear { base, slots, .. } = frames else { return false };
+    let end = vpn.0.wrapping_sub(*base);
+    end < 3 || end > slots.len() || slots[end-3..end].iter().any(Option::is_none)
 }
 
 // Do not publish a writable translation until a fully zeroed frame

@@ -1,4 +1,4 @@
-use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
+use alloc::{boxed::Box, collections::VecDeque, sync::{Arc, Weak}, vec::Vec};
 use fatfs::{info, warn};
 use core::{
     ops::{Deref, DerefMut},
@@ -75,6 +75,14 @@ impl Drop for ListenEntry {
     }
 }
 
+// Only local connections that missed after yielding use this table.
+// No socket or task is kept alive by an abandoned wait. A full table
+// falls back to the same bounded timer and final lookup.
+const START_WAITERS: usize = 32;
+type ListenerWaiter = Option<(u16, Weak<Waker>)>;
+static STARTING: SpinNoIrqLock<[ListenerWaiter; START_WAITERS]> =
+    SpinNoIrqLock::new([const { None }; START_WAITERS]);
+
 /// A table for managing TCP listen ports.
 /// Each index corresponds to a specific port number.
 pub struct ListenTable {
@@ -97,12 +105,54 @@ impl ListenTable {
     pub fn can_listen(&self, port: u16) -> bool {
         self.inner[port as usize].lock().is_none()
     }
+    pub(super) async fn wait_for_listener(&'static self, port: u16, delay: core::time::Duration) {
+        use core::{future::poll_fn, task::Poll};
+        use crate::timer::timed_task::TimedTaskFuture;
+        let mut token: Option<Arc<Waker>> = None;
+        let ready = poll_fn(move |cx| {
+            // Check and register under the same lock used to publish the
+            // listener. No lock survives the poll, including cancellation.
+            let entry = self.inner[port as usize].lock();
+            if entry.is_some() { return Poll::Ready(()); }
+            if !token.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+                token = None;
+                let mut waiting = STARTING.lock();
+                if let Some(slot) = waiting.iter_mut().find(|slot|
+                    slot.as_ref().is_none_or(|(_, weak)| weak.strong_count() == 0))
+                {
+                    let w = Arc::new(cx.waker().clone());
+                    *slot = Some((port, Arc::downgrade(&w)));
+                    token = Some(w);
+                }
+            }
+            Poll::Pending
+        });
+        let _ = TimedTaskFuture::new(delay, ready).await;
+    }
+
     /// set a port listen
     pub fn listen(&self, listen_endpoint: IpListenEndpoint, waker: &Waker)-> SockResult<()> {
         let port = listen_endpoint.port;
         let mut entry = self.inner[port as usize].lock();
         if entry.is_none() {
             *entry = Some(Box::new(ListenEntry::new(listen_endpoint, waker)));
+            drop(entry);
+            let mut wake = [const { None }; START_WAITERS];
+            let mut n = 0;
+            {
+                let mut waiting = STARTING.lock();
+                for slot in waiting.iter_mut() {
+                    if slot.as_ref().is_some_and(|(p, _)| *p == port) {
+                        if let Some((_, token)) = slot.take() {
+                            wake[n] = Some(token);
+                            n += 1;
+                        }
+                    }
+                }
+            }
+            for token in wake[..n].iter().flatten() {
+                if let Some(w) = token.upgrade() { w.wake_by_ref(); }
+            }
             Ok(())
         }
         else {

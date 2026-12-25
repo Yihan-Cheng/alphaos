@@ -17,7 +17,7 @@ impl TaskControlBlock {
     /// all its follower should change
     pub fn set_sigaction(&self, signo: usize, sigaction: KSigAction) {
         self.with_mut_thread_group(|tg| {
-            if tg.len() == 1 && tg.iter_tid().next() == Some(&self.tid()) {
+            if tg.only_member(self.tid()) {
                 self.sig_manager.lock().set_sigaction(signo, sigaction);
                 return;
             }
@@ -71,7 +71,7 @@ impl TaskControlBlock {
         self.with_mut_thread_group(|tg| {
             // With only this task in the group it is also the fallback
             // recipient of a blocked signal. Keep the normal pending queue.
-            if tg.len() == 1 && tg.iter_tid().next() == Some(&self.tid()) {
+            if tg.only_member(self.tid()) {
                 self.recv_sigs(sig_info);
                 return;
             }
@@ -174,6 +174,7 @@ impl TaskControlBlock {
                     }
                     sig_manager.blocked_sigs |= sig_action.sa.sa_mask[0];
                     sig_manager.blocked_sigs.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
+                    sig_manager.wake_sigs = !sig_manager.blocked_sigs;
 
                     // save fx state
                     trap_cx.fx_encounter_signal();
@@ -215,15 +216,11 @@ impl TaskControlBlock {
                             core::ptr::from_mut(frame).cast::<u8>(), size_of::<UContext>(),
                         )
                     };
-                    // Both architectures write all 32 GPR slots. Clear
-                    // the ABI header, padding and FP area, leaving only
-                    // this completely overwritten span out of the clear.
-                    #[cfg(target_arch = "riscv64")]
-                    const GP: usize = core::mem::offset_of!(UContext, uc_mcontext.user_x);
-                    #[cfg(target_arch = "loongarch64")]
-                    const GP: usize = core::mem::offset_of!(UContext, uc_mcontext.user_r);
-                    crate::utils::fast_zero(&mut bytes[..GP]);
-                    crate::utils::fast_zero(&mut bytes[GP + size_of::<[usize; 32]>()..]);
+                    // Clear the ABI header, including its padding. The HAL
+                    // initializes every field of the machine context and
+                    // zeroes just the unused part of the register image.
+                    const HEADER: usize = core::mem::offset_of!(UContext, uc_mcontext);
+                    bytes[..HEADER].fill(0);
                     frame.save_current_context(old_blocked_sigs.bits(), trap_cx);
                     frame.uc_link = sig_manager.top_ucontext();
                     let stack = alt_stack.unwrap_or_else(SigStack::new);

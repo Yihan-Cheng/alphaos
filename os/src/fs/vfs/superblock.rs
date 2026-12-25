@@ -19,7 +19,7 @@ pub struct SuperBlockInner {
     pub fs_type: Weak<dyn FSType>,
     /// the root dentry to the mount point
     pub root: Once<Arc<dyn Dentry>>,
-    mount_flags: AtomicU32,
+    mount_flags: Arc<AtomicU32>,
     id: u32,
     pub page_quota: Option<Arc<PageQuota>>,
 }
@@ -33,7 +33,7 @@ impl SuperBlockInner {
             device,
             fs_type: Arc::downgrade(&fs_type),
             root: Once::new(),
-            mount_flags: AtomicU32::new(0),
+            mount_flags: Arc::new(AtomicU32::new(0)),
             page_quota: None,
         }
     }
@@ -41,6 +41,9 @@ impl SuperBlockInner {
     pub fn filesystem_id(&self) -> [i32; 2] {
         [self.id as i32, 0]
     }
+
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn shared_flags(&self) -> Arc<AtomicU32> { self.mount_flags.clone() }
 
     pub fn mount_flags(&self) -> MountFlags {
         MountFlags::from_bits_truncate(self.mount_flags.load(Ordering::Acquire))

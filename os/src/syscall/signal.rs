@@ -244,7 +244,7 @@ pub fn sys_rt_sigaction(
         drop(vm);
         #[cfg(not(feature = "smp"))]
         if unchanged && task.with_mut_thread_group(|tg|
-            tg.len() == 1 && tg.iter_tid().next() == Some(&task.tid()))
+            tg.only_member(task.tid()))
         {
             return Ok(0);
         }

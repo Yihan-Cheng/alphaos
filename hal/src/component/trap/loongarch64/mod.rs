@@ -13,9 +13,11 @@ core::arch::global_asm!(include_str!("trap.S"));
 pub(crate) static mut FP_ACTIVE: [bool; MAX_PROCESSORS] = [false; MAX_PROCESSORS];
 
 impl TrapTypeHal for TrapType {
-    #[inline]
+    #[inline(always)]
     fn get() -> Self {
-        get_trap_type()
+        // The user vector still has interrupts masked. Only exceptional
+        // exits need the complete cause decoder and fault address.
+        if register::estat::read().ecode() == 0xb { Self::Syscall } else { get_trap_type() }
     }
     
     fn get_debug() -> (Self, usize) {
@@ -404,6 +406,15 @@ pub fn set_user_trap_entry() {
     register::eentry::set_eentry(__trap_from_user as usize);
 }
 
+/// # Safety
+/// Only for an uninterrupted uniprocessor return following a completed
+/// identity lookup. The saved syscall number and result must still be live.
+#[inline(always)]
+pub unsafe fn set_repeat_identity_entry() {
+    unsafe extern "C" { fn __trap_repeat_identity(); }
+    register::eentry::set_eentry(__trap_repeat_identity as usize);
+}
+
 fn set_user_rw_trap_entry() {
     unsafe extern "C" {
         fn __user_rw_trap_vector();
@@ -551,6 +562,7 @@ fn handle_page_modify_fault(badv: usize) -> TrapType {
     TrapType::Processed
 }
 
+#[inline(never)]
 fn get_trap_type() -> TrapType {
     let estat = register::estat::read();
     if estat.ecode() == 0xb {

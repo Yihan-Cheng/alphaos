@@ -76,6 +76,28 @@ impl<F: Future<Output = ()> + Send + 'static> Future for KernelTaskFuture<F> {
     }
 }
 
+/// Keep the common synchronous round trip out of the large async frame.
+/// Only carry the original a0 across an actual wait or signal delivery.
+/// Every reschedule or pending operation discards the identity hint.
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+fn user_slice(task: &Arc<TaskControlBlock>) -> (usize, Option<crate::trap::PendingTrap>) {
+    use core::sync::atomic::Ordering;
+    let mut repeat_identity = false;
+    loop {
+        trap_return(task, repeat_identity);
+        let old_a0 = task.get_trap_cx().ret_nth(0);
+        repeat_identity = false;
+        let pending = crate::trap::enter_user_trap(task, &mut repeat_identity);
+        if pending.is_some() || task.signal_work.load(Ordering::Acquire)
+            || matches!(task.get_status(), TaskStatus::Zombie | TaskStatus::Stopped)
+            || executor::higher_priority_ready(task) || executor::time_slice_elapsed(task)
+        {
+            return (old_a0, pending);
+        }
+    }
+}
+
 ///The main part of process execution and scheduling
 ///Loop `fetch_task` to get the process that needs to run, and switch the process 
 pub async fn run_tasks(task: Arc<TaskControlBlock>) {  
@@ -86,7 +108,6 @@ pub async fn run_tasks(task: Arc<TaskControlBlock>) {
         current_task().unwrap().inner_exclusive_access().get_trap_cx().sepc,
         current_task().unwrap().inner_exclusive_access().get_trap_cx() as *const TrapContext as usize,
     );*/
-    let mut is_interrupted = false;
     loop {
         // check current task status before return
         match task.get_status() {
@@ -119,21 +140,32 @@ pub async fn run_tasks(task: Arc<TaskControlBlock>) {
             crate::utils::yield_now().await;
             continue;
         }
-        // return to user space and return back from user space
-        trap_return(&task, is_interrupted);
-
+        #[cfg(not(feature = "smp"))]
+        let (old_a0, pending) = user_slice(&task);
         #[cfg(feature = "smp")]
-        match task.get_status() {
-            TaskStatus::Zombie => break,
-            TaskStatus::Stopped => suspend_now().await,
-            _ => {}
-        }
+        let (old_a0, pending) = {
+            trap_return(&task, false);
+            match task.get_status() {
+                TaskStatus::Zombie => break,
+                TaskStatus::Stopped => suspend_now().await,
+                _ => {}
+            }
+            (task.get_trap_cx().ret_nth(0), crate::trap::enter_user_trap(&task, &mut false))
+        };
 
-        let cx = task.get_trap_cx();
-        let old_a0 = cx.ret_nth(0);
-        // back from user space
-        is_interrupted = match crate::trap::enter_user_trap(&task) {
+        let is_interrupted = match pending {
             None => false,
+            // A suspended stream can complete without entering the
+            // general dispatcher. Normal signal restart still uses old_a0.
+            #[cfg(not(feature = "smp"))]
+            Some(crate::trap::PendingTrap::Stream(op @ (
+                crate::syscall::StreamIo::Read(_, _, true) |
+                crate::syscall::StreamIo::Write(_, _, true)
+            ))) => {
+                let value = op.finish_registered().await.unwrap_or_else(|e| -e.code());
+                task.get_trap_cx().set_ret_nth(0, value as usize);
+                value == -SysError::EINTR.code()
+            }
             Some(work) => crate::trap::handle_pending_trap(work).await,
         };
 

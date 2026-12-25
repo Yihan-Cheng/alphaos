@@ -34,13 +34,56 @@ pub struct InodeInner {
     pub ctime: SpinLock<TimeSpec>,
 }
 
+// Reuse only the conversion of exactly the same coarse tick. A clock
+// adjustment invalidates the hit even if there has been no timer interrupt.
+#[inline]
+fn filesystem_time() -> TimeSpec {
+    let offset = unsafe { CLOCK_DEVIATION[CLOCK_REALTIME] };
+    #[cfg(not(feature = "smp"))]
+    {
+        use crate::timer::get_coarse_time_ticks;
+        use core::time::Duration;
+        static LAST: SpinLock<Option<(usize, Duration, TimeSpec)>> = SpinLock::new(None);
+        let tick = get_coarse_time_ticks();
+        let mut last = LAST.lock();
+        if let Some((old, delta, stamp)) = *last {
+            if old == tick && delta == offset { return stamp; }
+        }
+        let stamp = (offset + get_coarse_time_duration()).into();
+        if get_coarse_time_ticks() == tick { *last = Some((tick, offset, stamp)); }
+        stamp
+    }
+    #[cfg(feature = "smp")]
+    { (offset + get_coarse_time_duration()).into() }
+}
+
 impl InodeInner {
+    // All references to the old inode have gone. Keep the allocation and
+    // its weak mount only on an exact identity match. Reinitialize even
+    // fields normally unchanged for a new file owned by the same process.
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(crate) fn reset_regular(&mut self, mount: &Arc<dyn SuperBlock>, mode: InodeMode,
+        uid: u32, gid: u32)
+    {
+        if !self.super_block.as_ref().is_some_and(|old| core::ptr::addr_eq(old.as_ptr(), Arc::as_ptr(mount))) {
+            self.super_block = Some(Arc::downgrade(mount));
+        }
+        self.ino = inode_alloc();
+        *self.size.get_mut() = 0;
+        *self.nlink.get_mut() = 1;
+        *self.uid.get_mut() = uid;
+        *self.gid.get_mut() = gid;
+        *self.mode.get_mut() = mode.bits();
+        let stamp = filesystem_time();
+        *self.atime.get_mut() = stamp;
+        *self.mtime.get_mut() = stamp;
+        *self.ctime.get_mut() = stamp;
+    }
+
     /// create a inner using super block
     pub fn new(super_block: Option<Weak<dyn SuperBlock>>, mode: InodeMode, size: usize) -> Self {
-        let current = get_coarse_time_duration();
-        let ts: TimeSpec = unsafe {
-            (CLOCK_DEVIATION[CLOCK_REALTIME] + current).into()
-        };
+        let ts = filesystem_time();
         Self {
             ino: inode_alloc(),
             super_block: super_block,
@@ -66,18 +109,12 @@ impl InodeInner {
     }
     /// update access time
     pub fn update_atime(&self) {
-        let current = get_coarse_time_duration();
-        let ts: TimeSpec = unsafe {
-            (CLOCK_DEVIATION[CLOCK_REALTIME] + current).into()
-        };
+        let ts = filesystem_time();
         self.set_atime(ts);
     }
     /// update modified time
     pub fn update_mtime(&self) {
-        let current = get_coarse_time_duration();
-        let ts: TimeSpec = unsafe {
-            (CLOCK_DEVIATION[CLOCK_REALTIME] + current).into()
-        };
+        let ts = filesystem_time();
         self.set_mtime(ts);
     }
     generate_atomic_accessors!(
@@ -95,6 +132,13 @@ impl InodeInner {
 
 /// Inode trait for all file system to implement
 pub trait Inode: DowncastSync {
+    /// Borrow the cached tmpfs implementation for synchronous I/O.
+    fn as_tmp(&self) -> Option<&crate::fs::tmpfs::inode::TmpInode> { None }
+
+    /// Only a uniquely borrowed tmpfs regular inode can be recycled.
+    #[cfg(not(feature = "smp"))]
+    fn unique_tmp(&mut self) -> Option<&mut crate::fs::tmpfs::inode::TmpInode> { None }
+
     /// return inner
     fn inode_inner(&self) -> &InodeInner {
         todo!()

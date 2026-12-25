@@ -41,6 +41,9 @@ pub struct Ext4Inode {
     file: SpinLock<Ext4File>,
     cache: Arc<PageCache>,
     persistent_id: Option<u64>,
+    // Share the remount word without keeping the superblock alive.
+    #[cfg(not(feature = "smp"))]
+    mount_flags: Option<Arc<core::sync::atomic::AtomicU32>>,
     backend_empty: AtomicBool,
     unlinked: AtomicBool,
 }
@@ -190,6 +193,8 @@ impl Ext4Inode {
             file: SpinLock::new(file),
             cache,
             persistent_id,
+            #[cfg(not(feature = "smp"))]
+            mount_flags: super_block.upgrade().map(|sb| sb.inner().shared_flags()),
             backend_empty: AtomicBool::new(newly_created_file && !cfg!(feature = "smp")),
             unlinked: AtomicBool::new(false),
         }
@@ -209,7 +214,15 @@ impl Ext4Inode {
 
     #[inline]
     pub fn fast_write_at(&self, offset: usize, buf: &[u8]) -> Option<Result<usize, i32>> {
-        if let Err(error) = self.check_write_mount() {
+        #[cfg(not(feature = "smp"))]
+        let flags = self.mount_flags.as_deref();
+        #[cfg(feature = "smp")]
+        let flags: Option<&core::sync::atomic::AtomicU32> = None;
+        if let Some(flags) = flags {
+            if flags.load(Ordering::Acquire) & crate::fs::vfs::fstype::MountFlags::MS_RDONLY.bits() != 0 {
+                return Some(Err(SysError::EROFS as i32));
+            }
+        } else if let Err(error) = self.check_write_mount() {
             return Some(Err(error as i32));
         }
         if buf.is_empty() {

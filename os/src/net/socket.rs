@@ -454,7 +454,12 @@ impl File for Socket {
                 {
                     return Some(PollEvents::IN);
                 }
-                // A wildcard listener may also have packets on the NIC.
+                // A connected local writer needs no NIC receive scan. If
+                // smoltcp's TX queue is full, keep normal polling so it can
+                // drain. A read request may also need external packets.
+                if events == PollEvents::OUT && udp.local_tx_ready() {
+                    return Some(PollEvents::OUT);
+                }
                 poll_interfaces();
                 udp.poll_now(waker)
             }

@@ -89,8 +89,9 @@ pub struct TaskControlBlock {
     pub tid: TidHandle,
     /// leader of the thread group
     pub leader: Option<Weak<TaskControlBlock>>,
-    /// whether this task is the leader of the thread group
-    pub is_leader: bool,
+    /// Immutable for the lifetime of the thread group. Reaping retains
+    /// the leader's TID until the final member has exited.
+    tgid: Pid,
     // ! mutable only in self context , only accessed by current task
     pub trap_context: UPSafeCell<TrapContext>,
     pub vfork_waker: UPSafeCell<Option<Waker>>,
@@ -168,9 +169,85 @@ pub struct TaskControlBlock {
     pub sgid: AtomicI32
 }
 
+// A lone process or a leader with one worker needs no tree allocation.
+// Keep both inline slots in TID order: the allocator can recycle a TID
+// lower than the leader. Larger groups promote once to the ordered map.
+type Member = (Tid, Weak<TaskControlBlock>);
+
+enum Members {
+    Inline([Option<Member>; 2]),
+    Tree(BTreeMap<Tid, Weak<TaskControlBlock>>),
+}
+
+impl Members {
+    #[inline]
+    fn insert(&mut self, id: Tid, task: Weak<TaskControlBlock>) -> bool {
+        let slots = match self {
+            Self::Inline(slots) => slots,
+            Self::Tree(tree) => return tree.insert(id, task).is_none(),
+        };
+        if slots[0].is_none() {
+            slots[0] = Some((id, task));
+            return true;
+        }
+        let first = slots[0].as_ref().unwrap().0;
+        if first == id {
+            slots[0] = Some((id, task));
+            return false;
+        }
+        if slots[1].is_none() {
+            if id < first {
+                slots[1] = slots[0].take();
+                slots[0] = Some((id, task));
+            } else {
+                slots[1] = Some((id, task));
+            }
+            return true;
+        }
+        if slots[1].as_ref().unwrap().0 == id {
+            slots[1] = Some((id, task));
+            return false;
+        }
+        let mut tree = BTreeMap::new();
+        for (key, old) in slots.iter_mut().filter_map(Option::take) {
+            tree.insert(key, old);
+        }
+        tree.insert(id, task);
+        *self = Self::Tree(tree);
+        true
+    }
+
+    #[inline]
+    fn remove(&mut self, id: Tid) -> bool {
+        match self {
+            Self::Inline(slots) => {
+                if slots[0].as_ref().is_some_and(|(key, _)| *key == id) {
+                    slots[0] = slots[1].take();
+                } else if slots[1].as_ref().is_some_and(|(key, _)| *key == id) {
+                    slots[1] = None;
+                } else {
+                    return false;
+                }
+                true
+            }
+            Self::Tree(tree) => tree.remove(&id).is_some(),
+        }
+    }
+
+    #[inline]
+    fn iter(&self) -> impl Iterator<Item = (&Tid, &Weak<TaskControlBlock>)> {
+        let (pair, tree) = match self {
+            Self::Inline(slots) => (slots.as_slice(), None),
+            Self::Tree(tree) => (&[][..], Some(tree)),
+        };
+        pair.iter().flatten().map(|(id, task)| (id, task))
+            .chain(tree.into_iter().flatten())
+    }
+}
+
 /// Hold a group of threads which belongs to the same process.
 pub struct ThreadGroup {
-    members: BTreeMap<Tid, Weak<TaskControlBlock>>,
+    members: Members,
     alive: usize,
     pub group_exiting: bool,
     pub group_exit_code: usize,
@@ -180,32 +257,44 @@ impl ThreadGroup {
     /// Create a new thread group.
     pub fn new() -> Self {
         Self {
-            members: BTreeMap::new(),
+            members: Members::Inline([None, None]),
             alive: 0,
             group_exiting: false,
             group_exit_code: 0
         }
     }
+    /// Match a sole signal recipient without constructing a tree iterator
+    /// for the common inline representation. Count zombies just like len().
+    #[inline]
+    pub(crate) fn only_member(&self, tid: Tid) -> bool {
+        match &self.members {
+            Members::Inline([Some((id, _)), None]) => *id == tid,
+            Members::Inline(_) => false,
+            Members::Tree(tree) => tree.len() == 1 && tree.contains_key(&tid),
+        }
+    }
+
     /// Get the number of threads in the group.
     pub fn len(&self) -> usize {
-        self.members.len()
+        match &self.members {
+            Members::Inline(slots) => usize::from(slots[0].is_some()) + usize::from(slots[1].is_some()),
+            Members::Tree(tree) => tree.len(),
+        }
     }
-    /// Add a task to the group.
-    pub fn push(&mut self, task: Arc<TaskControlBlock>) {
-        if !task.is_zombie() {
+    /// Only retain the weak reference, the manager keeps the task alive.
+    pub fn push(&mut self, task: &Arc<TaskControlBlock>) {
+        if self.members.insert(task.tid(), Arc::downgrade(task)) && !task.is_zombie() {
             self.alive += 1;
         }
-        self.members.insert(task.tid(), Arc::downgrade(&task));
     }
-    /// Remove a task from the group.
+    /// Zombies already left the live count in do_exit.
     pub fn remove(&mut self, task: &TaskControlBlock) {
-        if !task.is_zombie() {
+        if self.members.remove(task.tid()) && !task.is_zombie() {
             self.alive -= 1;
         }
-        self.members.remove(&task.tid());
     }
     pub fn add_alive(&mut self, val: usize) {
-        if self.alive + val > self.members.len() {
+        if self.alive + val > self.len() {
             panic!("[ThreadGroup::add_alive] alive > len")
         }
         self.alive += val;
@@ -221,17 +310,16 @@ impl ThreadGroup {
     }
     /// Get an iterator over the tasks in the group.
     pub fn iter(&self) -> impl Iterator<Item = Arc<TaskControlBlock>> + '_ {
-        self.members.values().filter_map(|t| t.upgrade())
+        self.members.iter().filter_map(|(_, t)| t.upgrade())
     }
-
-    /// Get an iterator over the tasks in the group.
+    /// Get an iterator over the TIDs in the group.
     pub fn iter_tid(&self) -> impl Iterator<Item = &Tid> + '_ {
-        self.members.keys()
+        self.members.iter().map(|(id, _)| id)
     }
 
     pub fn clear(&mut self) {
         self.alive = 0;
-        self.members.clear();
+        self.members = Members::Inline([None, None]);
     }
 }
 
@@ -285,13 +373,9 @@ impl TaskControlBlock {
         UnInterruptable
     );
     /// get the process id for a process or leader id for a thread
+    #[inline]
     pub fn pid(self: &Arc<Self>) -> Pid {
-        if self.is_leader(){
-            self.tid.0
-        }
-        else {
-            self.get_leader().tid.0
-        }
+        self.tgid
     }
     /// get task id
     pub fn gettid(&self) -> usize {
@@ -361,7 +445,7 @@ impl TaskControlBlock {
     }
     /// check whether the task is the leader of the thread group   
     pub fn is_leader(&self) -> bool {
-        self.is_leader
+        self.leader.is_none()
     }
     /// get the clone of ref of the leader of the thread group
     pub fn get_leader(self: &Arc<Self>) -> Arc<Self> {
@@ -465,7 +549,7 @@ impl TaskControlBlock {
         let task_control_block = Arc::new(Self {
             tid: tid_handle,
             leader: None,
-            is_leader: true,
+            tgid: pgid,
             trap_context: UPSafeCell::new(
                 TrapContext::app_init_context(
                     entry_point,
@@ -519,7 +603,7 @@ impl TaskControlBlock {
         });
         // info!("in new");
         // task_control_block.get_trap_cx().set_arg_nth(0, user_sp); // set a0 to user_sp
-        task_control_block.with_mut_thread_group(|thread_group|thread_group.push(Arc::clone(&task_control_block)));
+        task_control_block.with_mut_thread_group(|thread_group|thread_group.push(&task_control_block));
         Ok(task_control_block)
     }
 
@@ -540,7 +624,13 @@ impl TaskControlBlock {
     /// 
     pub fn exec<T: Reader + ?Sized>(self: &Arc<Self>, elf: &xmas_elf::ElfFile<'_, T>, elf_file: Option<Arc<dyn File>>, argv: Vec<String>, envp: Vec<String>) ->
         Result<(), SysError> {
-        self.mm_release();
+        // This kernel cannot transfer a running sibling's futex and
+        // scheduling state, or replace a zombie leader with its caller.
+        // Reject before touching clear_child_tid, robust lists or vfork.
+        // A live sibling cannot appear once this leader is alone.
+        if !self.is_leader() || self.thread_group.lock().get_alive() != 1 {
+            return Err(SysError::EAGAIN);
+        }
         // memory_set with elf program headers/trampoline/trap context/user stack
         let (
             mut vm_space, 
@@ -549,19 +639,10 @@ impl TaskControlBlock {
             auxv
         ) = UserVmSpace::from_elf(&elf, elf_file.clone())?;
 
-        // update the executing elf file
+        // Only commit after the new ELF and interpreter were accepted.
+        self.mm_release();
         *self.elf.lock() = elf_file;
-        // NOTE: should do termination before switching page table, so that other
-        // threads will trap in by page fault and be handled by handle_zombie
-        // info!("terminating all threads except main");
-        self.with_thread_group(|thread_group|{
-            for thread in thread_group.iter() {
-                if thread.tid() != self.tid() {
-                    thread.do_exit(0);
-                }
-            }
-        });
-        
+
         // change hart page table
         vm_space.enable();
 
@@ -595,14 +676,15 @@ impl TaskControlBlock {
         *self.get_trap_cx() = trap_cx;
         Ok(())
     }
-    /// 
-    pub fn fork(self: &Arc<TaskControlBlock>, flag: CloneFlags) -> Arc<TaskControlBlock> {
+    /// Construct a detached child. A failed copyout drops its last Arc,
+    /// including its TID, without leaving a waiter or a thread-group entry.
+    pub(crate) fn prepare_fork(self: &Arc<TaskControlBlock>, flag: CloneFlags) -> Arc<TaskControlBlock> {
         // alloc a pid and a kernel stack in kernel space
         let tid_handle = tid_alloc();
         // ---- hold parent PCB lock
         let status = AtomicUsize::new(self.get_status() as usize);
         let leader;
-        let is_leader;
+        let tgid;
         let parent;
         let children;
         let thread_group;
@@ -617,17 +699,21 @@ impl TaskControlBlock {
         };
 
         if flag.contains(CloneFlags::THREAD){
-            is_leader = false;
-            let group_leader = self.get_leader();
-            leader = Some(Arc::downgrade(&group_leader));
-            parent = group_leader.parent.clone();
+            tgid = self.tgid;
+            // Every thread shares its leader's parent cell, including
+            // reparenting. A worker can copy the existing weak identity.
+            leader = Some(match &self.leader {
+                Some(leader) => leader.clone(),
+                None => Arc::downgrade(self),
+            });
+            parent = self.parent.clone();
             children = self.children.clone();
             thread_group = self.thread_group.clone();
             pgid = self.pgid.clone();
             itimers = self.itimers.clone();
             elf = self.elf.clone();
         } else {
-            is_leader = true;
+            tgid = tid_handle.0;
             leader = None;
             parent =  new_shared(Some(Arc::downgrade(self)));
             children = new_shared(BTreeMap::new());
@@ -671,7 +757,7 @@ impl TaskControlBlock {
         let task_control_block = Arc::new(TaskControlBlock {
             tid: tid_handle,
             leader,
-            is_leader,
+            tgid,
             trap_context: UPSafeCell::new(self.get_trap_cx().fork_context()),
             waker: UPSafeCell::new(None),
             vfork_waker,
@@ -719,20 +805,19 @@ impl TaskControlBlock {
             rgid: AtomicI32::new(self.rgid()),
             egid: AtomicI32::new(self.egid()),
         });
-        // add child except when creating a thread
-        if !flag.contains(CloneFlags::THREAD) {
-            //info!("fork should in this ");
-            self.add_child(task_control_block.clone());
-            // println!("[fork] new process pid: {} tid: {}", task_control_block.pid(), task_control_block.tid());
-        } else {
-            // println!("[fork] new thread pid: {} tid: {}", task_control_block.pid(), task_control_block.tid());
-        }
-        task_control_block.thread_group.lock().push(task_control_block.clone());
-        if task_control_block.is_leader() {
-            PROCESS_GROUP_MANAGER.add_task_to_group(task_control_block.pgid(), &task_control_block);
-        }
-        TASK_MANAGER.add_task(&task_control_block);
         task_control_block
+    }
+
+    /// Called exactly once after all fallible clone setup and before spawn.
+    pub(crate) fn publish_fork(&self, child: &Arc<TaskControlBlock>) {
+        if child.is_leader() {
+            self.add_child(child.clone());
+        }
+        child.thread_group.lock().push(child);
+        if child.is_leader() {
+            PROCESS_GROUP_MANAGER.add_task_to_group(child.pgid(), child);
+        }
+        TASK_MANAGER.add_task(child);
     }
 
     fn futex_wake(&self, addr: usize, shared: bool, vm: &mut UserVmSpace) {

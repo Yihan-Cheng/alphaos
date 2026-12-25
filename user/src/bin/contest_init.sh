@@ -55,6 +55,13 @@ cd "$directory" || exit 1
 export PATH="${directory%/}:/bin:/usr/bin"
 export LD_LIBRARY_PATH="${directory%/}/lib"
 
+# Single-core runtime defaults. One glibc arena avoids competing heaps.
+# Bound small-object retention to 32 chunks per size class and batch
+# brk growth. Respect explicit allocator settings from the caller.
+if [ -z "${GLIBC_TUNABLES+x}" ]; then
+    export GLIBC_TUNABLES=glibc.malloc.arena_max=1:glibc.malloc.tcache_count=32:glibc.malloc.tcache_max=512:glibc.malloc.top_pad=524288
+fi
+
 # Provide the four missing scheduler syscalls to all LA64 musl dynamic programs.
 if [ "$ALPHAOS_ARCH" = loongarch64 ] && [ "$directory" = /musl ] && [ -f /tmp/libalpha_sched.so ]; then
     export LD_PRELOAD=/tmp/libalpha_sched.so

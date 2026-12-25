@@ -60,6 +60,11 @@ impl PageStream {
     }
 
     #[inline]
+    pub(crate) fn ensure_room(&mut self, len: usize) -> bool {
+        len <= self.limit - self.len() && self.bytes.ensure_room(len)
+    }
+
+    #[inline]
     pub(crate) fn write(&mut self, data: &[u8]) -> usize {
         let available = self.limit - self.len();
         self.bytes.write(&data[..data.len().min(available)])

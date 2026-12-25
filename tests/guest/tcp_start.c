@@ -18,7 +18,8 @@ int main(void) {
         int s = socket(AF_INET, SOCK_STREAM, 0);
         CHECK(s >= 0 && !bind(s, (void *)&addr, sizeof(addr)));
         CHECK(write(sync[1], "x", 1) == 1);
-        usleep(250);
+        // Deliberately exceed the previous fixed two-millisecond retry.
+        usleep(8000);
         CHECK(!listen(s, 4));
         int peer = accept(s, NULL, NULL);
         CHECK(peer >= 0 && write(peer, "y", 1) == 1);
