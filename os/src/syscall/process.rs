@@ -487,7 +487,7 @@ pub fn sys_set_tid_address(tid_ptr: usize) -> SysResult {
 /// fork a new process
 pub fn sys_fork() -> isize {
     let current_task = current_task().unwrap();
-    let new_task = current_task.fork(CloneFlags { bits: 0 });
+    let new_task = current_task.prepare_fork(CloneFlags { bits: 0 });
     //info!("complete sys_fork, new_task = {:}",new_task.pid() );
     let new_pid = new_task.pid();
     // modify trap context of new_task, because it returns immediately after switching
@@ -496,48 +496,74 @@ pub fn sys_fork() -> isize {
     // for child process, fork returns 0
     trap_cx.set_arg_nth(0, 0);
     //info!("sys_fork: new_pid = {},user_sp = {:#x}", new_pid,trap_cx.x[2]);
-    // add new task to scheduler
+    current_task.publish_fork(&new_task);
     spawn_user_task(new_task);
     //info!("sys_fork: complete, new_pid = {}", new_pid);
     new_pid as isize
 }
 
-/// Synchronous clone body for non-CLONE_VFORK calls (fork, pthread_create).
+// Both ABIs have the same copyout contract, but pass TLS and child_tid
+// in different registers. Do not publish a task before checking both
+// destinations in their respective address spaces.
 #[cfg(target_arch="riscv64")]
 pub fn sys_clone_sync(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, tls: VirtAddr, child_tid: VirtAddr) -> SysResult {
+    clone_task(flags, stack, parent_tid, child_tid, tls)
+}
+
+#[inline]
+fn clone_task(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, child_tid: VirtAddr, tls: VirtAddr) -> SysResult {
     let flags = CloneFlags::from_bits_truncate(flags & !0xff);
     let task = current_task().unwrap();
-    let new_task = task.fork(flags);
-    new_task.get_trap_cx().set_ret_nth(0, 0);
-    let new_tid = new_task.tid();
-    task.get_trap_cx().set_ret_nth(0, new_tid);
-    // set new stack
+    let child = task.prepare_fork(flags);
+    let tid = child.tid();
+    child.get_trap_cx().set_ret_nth(0, 0);
     if stack.0 != 0 {
-        *new_task.get_trap_cx().sp() = stack.0;
+        *child.get_trap_cx().sp() = stack.0;
     }
-
-    // set parent tid and child tid
-    if flags.contains(CloneFlags::PARENT_SETTID) {
-        let user_ptr = UserPtrRaw::new(parent_tid.0 as *mut u32)
-            .ensure_write(&mut task.get_vm_space().lock())
-            .ok_or(SysError::EFAULT)?;
-        user_ptr.write(new_tid as u32);
-    }
-    if flags.contains(CloneFlags::CHILD_SETTID) {
-        new_task.tid_address().set_child_tid = Some(child_tid.0);
-        let user_ptr = UserPtrRaw::new(child_tid.0 as *mut u32)
-            .ensure_write(&mut task.get_vm_space().lock())
-            .ok_or(SysError::EFAULT)?;
-        user_ptr.write(new_tid as u32);
+    if flags.intersects(CloneFlags::PARENT_SETTID | CloneFlags::CHILD_SETTID) {
+        // Fork may have just revoked write access. Resolve COW after
+        // cloning, while holding the VM lock until the final store.
+        let mut vm = task.get_vm_space().lock();
+        let parent_out = if flags.contains(CloneFlags::PARENT_SETTID) {
+            if parent_tid.0 == 0 || parent_tid.0 & 3 != 0 {
+                return Err(SysError::EFAULT);
+            }
+            Some(UserPtrRaw::new(parent_tid.0 as *mut u32)
+                .ensure_write(&mut vm).ok_or(SysError::EFAULT)?)
+        } else {
+            None
+        };
+        if flags.contains(CloneFlags::CHILD_SETTID) {
+            if child_tid.0 == 0 || child_tid.0 & 3 != 0 {
+                return Err(SysError::EFAULT);
+            }
+            if flags.contains(CloneFlags::VM) {
+                UserPtrRaw::new(child_tid.0 as *mut u32)
+                    .ensure_write(&mut vm).ok_or(SysError::EFAULT)?.write(tid as u32);
+            } else {
+                // The current page table is still the parent's. Use the
+                // detached child's own resolved page through the direct
+                // mapping. An aligned u32 cannot cross the page boundary.
+                let mut child_vm = child.get_vm_space().lock();
+                child_vm.ensure_access(child_tid, size_of::<u32>(), crate::mm::vm::PageFaultAccessType::WRITE)
+                    .map_err(|_| SysError::EFAULT)?;
+                let addr = child_vm.translate_va(child_tid).ok_or(SysError::EFAULT)?;
+                unsafe { addr.get_ptr::<u32>().write(tid as u32); }
+            }
+        }
+        if let Some(out) = parent_out {
+            out.write(tid as u32);
+        }
     }
     if flags.contains(CloneFlags::CHILD_CLEARTID) {
-        new_task.tid_address().clear_child_tid = Some(child_tid.0);
+        child.tid_address().clear_child_tid = Some(child_tid.0);
     }
     if flags.contains(CloneFlags::SETTLS) {
-        *new_task.get_trap_cx().tp() = tls.0;
+        *child.get_trap_cx().tp() = tls.0;
     }
-    spawn_user_task(new_task);
-    Ok(new_tid as isize)
+    task.publish_fork(&child);
+    spawn_user_task(child);
+    Ok(tid as isize)
 }
 
 /// clone a new process/thread/ using clone flags
@@ -550,42 +576,9 @@ pub async fn sys_clone(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, tls: V
     Ok(res)
 }
 
-/// Synchronous clone body for non-CLONE_VFORK calls (fork, pthread_create).
 #[cfg(target_arch="loongarch64")]
 pub fn sys_clone_sync(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, child_tid: VirtAddr, tls: VirtAddr) -> SysResult {
-    let flags = CloneFlags::from_bits_truncate(flags & !0xff);
-    let task = current_task().unwrap();
-    let new_task = task.fork(flags);
-    new_task.get_trap_cx().set_ret_nth(0, 0);
-    let new_tid = new_task.tid();
-    task.get_trap_cx().set_ret_nth(0, new_tid);
-    // set new stack
-    if stack.0 != 0 {
-        *new_task.get_trap_cx().sp() = stack.0;
-    }
-
-    // set parent tid and child tid
-    if flags.contains(CloneFlags::PARENT_SETTID) {
-        let user_ptr = UserPtrRaw::new(parent_tid.0 as *mut u32)
-            .ensure_write(&mut task.get_vm_space().lock())
-            .ok_or(SysError::EFAULT)?;
-        user_ptr.write(new_tid as u32);
-    }
-    if flags.contains(CloneFlags::CHILD_SETTID) {
-        new_task.tid_address().set_child_tid = Some(child_tid.0);
-        let user_ptr = UserPtrRaw::new(child_tid.0 as *mut u32)
-            .ensure_write(&mut task.get_vm_space().lock())
-            .ok_or(SysError::EFAULT)?;
-        user_ptr.write(new_tid as u32);
-    }
-    if flags.contains(CloneFlags::CHILD_CLEARTID) {
-        new_task.tid_address().clear_child_tid = Some(child_tid.0);
-    }
-    if flags.contains(CloneFlags::SETTLS) {
-        *new_task.get_trap_cx().tp() = tls.0;
-    }
-    spawn_user_task(new_task);
-    Ok(new_tid as isize)
+    clone_task(flags, stack, parent_tid, child_tid, tls)
 }
 
 /// clone a new process/thread/ using clone flags
@@ -818,11 +811,11 @@ pub async fn sys_clone3(cl_args_ptr: usize, size: usize) -> SysResult {
     // log::info!("[sys_clone3]: flags: {:x}", flags);
     let stack = VirtAddr::from(cl_args.stack);
     // log::info!("[sys_clone3]: stack: {:x}", stack.0);
-    let parent_tid = VirtAddr::from(cl_args.parent_tid);
+    let parent_tid = VirtAddr(cl_args.parent_tid);
     // log::info!("[sys_clone3]: parent_tid: {:x}", parent_tid.0);
     let tls = VirtAddr::from(cl_args.tls);
     // log::info!("[sys_clone3]: tls: {:x}", tls.0);
-    let child_tid = VirtAddr::from(cl_args.child_tid);
+    let child_tid = VirtAddr(cl_args.child_tid);
     // log::info!("[sys_clone3]: child_tid: {:x}", child_tid.0);
     // log::info!("[sys_clone3]: stack_size: {}, set_tid_size: {}, cgroup: {}" , cl_args.stack_size, cl_args.set_tid_size, cl_args.cgroup);
     #[cfg(target_arch="riscv64")]

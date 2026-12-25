@@ -97,6 +97,16 @@ pub trait PollIo: Sync {
 /// File trait
 pub trait File: Send + Sync + DowncastSync {
     fn poll_io(&self) -> Option<&dyn PollIo> { None }
+    /// Called only with exclusive ownership of a closed description.
+    #[cfg(not(feature = "smp"))]
+    fn reusable_tmp(&mut self) -> Option<&mut crate::fs::tmpfs::file::TmpFile> { None }
+    /// Resolve the access check and the initial poll target in one dispatch.
+    /// A missing target still requires the normal asynchronous operation.
+    #[inline]
+    fn checked_stream(&self, write: bool) -> Result<Option<&dyn PollIo>, SysError> {
+        if !self.allows_stream(write) { return Err(SysError::EBADF); }
+        Ok(self.poll_io())
+    }
     /// Optional synchronous pread/pwrite fast-path avoiding `async_trait` heap allocation.
     fn sync_read_at(&self, _offset: usize, _buf: &mut [u8]) -> Option<Result<usize, SysError>> { None }
     fn sync_write_at(&self, _offset: usize, _buf: &[u8]) -> Option<Result<usize, SysError>> { None }
@@ -133,6 +143,10 @@ pub trait File: Send + Sync + DowncastSync {
     /// notice that maybe unsafe!
     fn inode(&self) -> Result<Arc<dyn Inode>, SysError> {
         Ok(self.dentry().ok_or(SysError::EINVAL)?.inode().ok_or(SysError::EINVAL)?)
+    }
+    /// Read attributes using the open description's own inode when available.
+    fn stat(&self) -> Result<crate::fs::Kstat, SysError> {
+        Ok(self.inode()?.getattr())
     }
     /// call by ioctl syscall
     fn ioctl(&self, _cmd: usize, _arg: usize) -> SysResult {

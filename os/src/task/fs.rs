@@ -13,8 +13,11 @@ use super::task::TaskControlBlock;
 pub struct FdTable {
     /// the inner table
     pub fd_table: Vec<Option<FdInfo>>,
+    // All slots below this bound are occupied. alloc_fd does not
+    // reserve a slot: advance only once put_file publishes it.
+    first_free: usize,
     // Positive hints only. A zero falls back to checking the actual file.
-    default_poll: [u8; MAX_FDS / 8],
+    default_poll: [u64; MAX_FDS / 64],
     /// resource limit: max fds
     pub rlimit: RLimit,
 }
@@ -42,26 +45,27 @@ impl FdTable {
         table.push(Some(FdInfo { file: stderr, flags: FdFlags::empty() }));
         
         Self { 
+            first_free: table.len(),
             fd_table: table,
-            default_poll: [0; MAX_FDS / 8],
+            default_poll: [0; MAX_FDS / 64],
             rlimit: RLimit { rlim_cur: MAX_FDS, rlim_max: MAX_FDS }
         }
     }
     /// allocate a new fd for the task
     /// will not expend the fd table
     pub fn alloc_fd(&mut self) -> Result<usize, SysError> {
-        if let Some (fd) = (0..self.fd_table.len()).find(|fd| self.fd_table[*fd].is_none()) {
-            Ok(fd)
-        } else if self.fd_table.len() < self.rlimit.rlim_max {
-            self.fd_table.push(None);
-            Ok(self.fd_table.len() - 1)
-        } else {
-            Err(SysError::EMFILE)
+        while self.first_free < self.fd_table.len() {
+            if self.fd_table[self.first_free].is_none() { return Ok(self.first_free); }
+            self.first_free += 1;
         }
+        if self.first_free >= self.rlimit.rlim_max { return Err(SysError::EMFILE); }
+        self.fd_table.push(None);
+        Ok(self.first_free)
     }
     /// allocate a new fd greater or equal to given bound
     /// expend the table if the max fd is not enough
     pub fn alloc_fd_from(&mut self, bound: usize) -> Result<usize, SysError> {
+        if bound <= self.first_free { return self.alloc_fd(); }
         if bound > self.rlimit.rlim_max {
             return Err(SysError::EMFILE)
         }
@@ -155,25 +159,26 @@ impl FdTable {
     }
 
     pub fn default_poll_word(&self, index: usize) -> u64 {
-        let start = index * 8;
-        u64::from_le_bytes(self.default_poll[start..start + 8].try_into().unwrap())
+        self.default_poll[index]
     }
 
     #[inline]
     pub fn default_poll_byte(&self, byte: usize) -> u8 {
-        self.default_poll[byte]
+        (self.default_poll[byte / 8] >> (8 * (byte % 8))) as u8
     }
 
     pub fn take_file(&mut self, fd: usize) -> Option<FdInfo> {
         let info = self.fd_table.get_mut(fd)?.take()?;
+        self.first_free = self.first_free.min(fd);
         if fd < MAX_FDS {
-            self.default_poll[fd / 8] &= !(1 << (fd % 8));
+            self.default_poll[fd / 64] &= !(1 << (fd % 64));
         }
         Some(info)
     }
 
     pub fn clear(&mut self) {
         self.default_poll.fill(0);
+        self.first_free = 0;
         self.fd_table.clear();
     }
 
@@ -184,8 +189,8 @@ impl FdTable {
             return Err(SysError::EBADF);
         }
         if fd < MAX_FDS {
-            let bit = 1 << (fd % 8);
-            let byte = &mut self.default_poll[fd / 8];
+            let bit = 1 << (fd % 64);
+            let byte = &mut self.default_poll[fd / 64];
             if fd_info.file.uses_default_poll() {
                 *byte |= bit;
             } else {
@@ -193,6 +198,7 @@ impl FdTable {
             }
         }
         self.fd_table[fd] = Some(fd_info);
+        if self.first_free == fd { self.first_free += 1; }
         Ok(())
     }
     /// clear the slot using given fd
@@ -264,7 +270,10 @@ impl FdTable {
         if rlimit.rlim_max <= self.fd_table.len() {
             warn!("[Fd table]: set limit smaller than table size, truncate");
             self.fd_table.truncate(rlimit.rlim_max);
-            self.default_poll[rlimit.rlim_max.min(MAX_FDS) / 8..].fill(0);
+            self.first_free = self.first_free.min(self.fd_table.len());
+            let n = rlimit.rlim_max.min(MAX_FDS);
+            self.default_poll[n.div_ceil(64)..].fill(0);
+            if n % 64 != 0 { self.default_poll[n / 64] &= (1 << (n % 64)) - 1; }
         }
     }
     /// handle close-on-exec flag
@@ -276,8 +285,9 @@ impl FdTable {
                     //     panic!("Failed to downcast to socket::Socket")});
                     // log::info!("[do_close_on_exec]: file {:?} close on exec", socket_file.sk_type);
                     if index < MAX_FDS {
-                        self.default_poll[index / 8] &= !(1 << (index % 8));
+                        self.default_poll[index / 64] &= !(1 << (index % 64));
                     }
+                    self.first_free = self.first_free.min(index);
                     *fd_info = None;
                 }
             }

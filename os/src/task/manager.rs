@@ -1,51 +1,118 @@
-use alloc::{collections::btree_map::BTreeMap,sync::{Arc,Weak}, task, vec::Vec};
-use async_task::Task;
+use alloc::{collections::btree_map::BTreeMap, sync::{Arc, Weak}, vec::Vec};
 use log::info;
 use spin::Lazy;
 
-use crate::{processor::processor::current_processor, sync::mutex::SpinNoIrqLock, syscall::process};
+use crate::sync::mutex::SpinNoIrqLock;
 
-use super::{task::TaskControlBlock, tid::{PGid,Pid,Tid}, INITPROC, INITPROC_PID};
-/// Task manager to manage all tasks in the system.
-pub struct TaskManager (SpinNoIrqLock<BTreeMap<Tid, Arc<TaskControlBlock>>>);
-impl TaskManager {
-    /// Create a new `TaskManager`
-    pub fn new() -> Self {
-        TaskManager(SpinNoIrqLock::new(BTreeMap::new()))
+use super::{task::TaskControlBlock, tid::{PGid, Tid}, INITPROC_PID};
+
+// TIDs start at 1, grow monotonically and are recycled on final TCB
+// destruction. Keep at most one page of direct slots on the two 64-bit
+// targets. The tree owns every ID at or above the current vector length.
+const DIRECT_TIDS: usize = 512;
+
+#[derive(Default)]
+struct TaskTable {
+    slots: Vec<Option<Arc<TaskControlBlock>>>,
+    used: usize,
+    overflow: BTreeMap<Tid, Arc<TaskControlBlock>>,
+}
+
+impl TaskTable {
+    #[inline]
+    fn len(&self) -> usize {
+        self.used + self.overflow.len()
     }
-    /// add a task to the task manager
-    pub fn add_task(&self, task: &Arc<TaskControlBlock>) {
-        self.0.lock().insert(task.tid(), task.clone());
+
+    #[inline]
+    fn insert(&mut self, task: Arc<TaskControlBlock>) -> Option<Arc<TaskControlBlock>> {
+        let tid = task.tid();
+        if tid >= self.slots.len() && !self.extend(tid) {
+            return self.overflow.insert(tid, task);
+        }
+        let previous = self.slots[tid].replace(task);
+        self.used += usize::from(previous.is_none());
+        previous
     }
-    /// 
-    pub fn has_task_except_initproc(&self) -> bool {
-        let tasks = self.0.lock();
-        return tasks.len() > 1
+
+    // A failed reservation routes the new task to the ordinary map.
+    // Do not move the boundary past an earlier fallback entry, even
+    // when a lower recycled ID arrives after an allocation failure.
+    #[cold]
+    fn extend(&mut self, tid: Tid) -> bool {
+        if tid >= DIRECT_TIDS || !self.overflow.is_empty() {
+            return false;
+        }
+        let len = (tid + 1).next_power_of_two().max(16);
+        if self.slots.try_reserve_exact(len - self.slots.len()).is_err() {
+            return false;
+        }
+        self.slots.resize_with(len, || None);
+        true
     }
-    /// remove a task from the task manager
-    pub fn remove_task(&self, tid: Tid) {
-        assert!(tid != INITPROC_PID);
-        self.0.lock().remove(&tid);
-    }
-    /// get the task by tid
-    pub fn get_task(&self, tid: Tid) -> Option<Arc<TaskControlBlock>> {
-        match self.0.lock().get(&tid) {
-            Some(task)  => Some(task.clone()),
-            None => None,
+
+    #[inline]
+    fn remove(&mut self, tid: Tid) -> Option<Arc<TaskControlBlock>> {
+        if let Some(slot) = self.slots.get_mut(tid) {
+            let task = slot.take()?;
+            self.used -= 1;
+            Some(task)
+        } else {
+            self.overflow.remove(&tid)
         }
     }
-    /// get the init task
+
+    #[inline]
+    fn get(&self, tid: Tid) -> Option<&Arc<TaskControlBlock>> {
+        match self.slots.get(tid) {
+            Some(slot) => slot.as_ref(),
+            None => self.overflow.get(&tid),
+        }
+    }
+
+    fn snapshot(&self) -> Vec<Arc<TaskControlBlock>> {
+        let mut out = Vec::with_capacity(self.len());
+        out.extend(self.slots.iter().flatten().cloned());
+        out.extend(self.overflow.values().cloned());
+        out
+    }
+}
+
+/// Task manager to manage all tasks in the system.
+pub struct TaskManager(SpinNoIrqLock<TaskTable>);
+impl TaskManager {
+    /// Create a new task manager.
+    pub fn new() -> Self {
+        Self(SpinNoIrqLock::new(TaskTable::default()))
+    }
+    /// Publish a strong reference until the normal exit or reap path.
+    pub fn add_task(&self, task: &Arc<TaskControlBlock>) {
+        let previous = self.0.lock().insert(task.clone());
+        drop(previous);
+    }
+    /// The init task cannot be removed.
+    pub fn has_task_except_initproc(&self) -> bool {
+        self.0.lock().len() > 1
+    }
+    /// Release the manager's reference outside its IRQ-disabled lock.
+    pub fn remove_task(&self, tid: Tid) {
+        assert!(tid != INITPROC_PID);
+        let removed = self.0.lock().remove(tid);
+        drop(removed);
+    }
+    /// Get the task by tid.
+    pub fn get_task(&self, tid: Tid) -> Option<Arc<TaskControlBlock>> {
+        self.0.lock().get(tid).cloned()
+    }
+    /// Get the init task.
     pub fn get_init_proc(&self) -> Arc<TaskControlBlock> {
         self.get_task(INITPROC_PID).unwrap()
     }
-    /// turn BtreeMap into a vector of tasks
+    /// Take an ordered snapshot, allowing callbacks to reenter the manager.
     pub fn tasks_group(&self) -> Vec<Arc<TaskControlBlock>> {
-        self.0.lock()
-        .values()
-        .map(|task| task.clone())
-        .collect()
+        self.0.lock().snapshot()
     }
-    /// do something for each task
+    /// Do something for each task.
     pub fn for_each_task<F: FnMut(&Arc<TaskControlBlock>)>(&self, mut f: F) {
         for task in self.tasks_group() {
             f(&task)
@@ -86,7 +153,11 @@ impl ProcessGroupManager {
     pub fn remove(&self, task: &Arc<TaskControlBlock>) {
         //info!("remove task {} from group {}", task.tid(), task.pgid());
         if let Some(group) = self.0.lock().get_mut(&task.pgid()) {
-            group.retain(|t| t.upgrade().map_or(false, |inner| !Arc::ptr_eq(task, &inner)));
+            // A Weak keeps the allocation address stable. Checking the
+            // count alone suffices for pruning, without upgrading every
+            // surviving member just to compare identities.
+            let ptr = Arc::as_ptr(task);
+            group.retain(|t| t.as_ptr() != ptr && t.strong_count() != 0);
         }
     }
 }

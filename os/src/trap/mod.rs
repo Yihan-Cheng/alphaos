@@ -63,7 +63,7 @@ fn resolve_user_fault(task: &Arc<TaskControlBlock>, addr: usize, access: PageFau
 /// Synchronous traps return to the scheduler without constructing or
 /// polling the asynchronous I/O dispatcher. Decode and advance the PC once.
 #[inline(always)]
-pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTrap> {
+pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>, repeat_identity: &mut bool) -> Option<PendingTrap> {
     set_kernel_trap_entry();
     let trap_type = TrapType::get();
     unsafe { Instruction::enable_interrupt() };
@@ -86,11 +86,13 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTra
     // Return through the normal signal, scheduling and accounting path.
     use crate::syscall::SyscallId::*;
     if syscall_id == SYSCALL_GETPID as usize {
+        *repeat_identity = true;
         cx.set_ret_nth(0, task.pid());
         return None;
     }
     if syscall_id == SYSCALL_GETPPID as usize {
         let pid = crate::syscall::sys_getppid();
+        *repeat_identity = pid.is_ok();
         cx.set_ret_nth(0, pid.unwrap_or_else(|e| -e.code()) as usize);
         return None;
     }
@@ -106,6 +108,12 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTra
         };
         cx.set_ret_nth(0, result as usize);
         return (result == -SysError::EINTR.code()).then_some(PendingTrap::Interrupted);
+    }
+    if syscall_id == SYSCALL_LSEEK as usize {
+        let result = crate::syscall::sys_lseek(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1) as isize,
+            cx.syscall_arg_nth(2));
+        cx.set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
+        return None;
     }
     if syscall_id == SYSCALL_BRK as usize || syscall_id == SYSCALL_MADVISE as usize {
         let _sum = SumGuard::new();
@@ -138,12 +146,15 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTra
         task.get_trap_cx().set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
         return None;
     }
-    if syscall_id == SYSCALL_MMAP as usize || syscall_id == SYSCALL_MUNMAP as usize {
+    if syscall_id == SYSCALL_MMAP as usize || syscall_id == SYSCALL_MUNMAP as usize
+        || syscall_id == SYSCALL_MPROTECT as usize {
         let _sum = SumGuard::new();
         let addr = VirtAddr::from(cx.syscall_arg_nth(0));
         let len = cx.syscall_arg_nth(1);
         let result = if syscall_id == SYSCALL_MUNMAP as usize {
             crate::syscall::mm::sys_munmap(addr, len)
+        } else if syscall_id == SYSCALL_MPROTECT as usize {
+            crate::syscall::mm::sys_mprotect(addr, len, cx.syscall_arg_nth(2) as i32)
         } else {
             crate::syscall::mm::sys_mmap(addr, len, cx.syscall_arg_nth(2) as i32,
                 cx.syscall_arg_nth(3) as i32, cx.syscall_arg_nth(4), cx.syscall_arg_nth(5))
@@ -177,6 +188,14 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTra
         task.get_trap_cx().set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
         return None;
     }
+    if syscall_id == SYSCALL_PSELECT6 as usize {
+        let _sum = SumGuard::new();
+        let [n, rd, wr, ex, timeout, mask] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
+        let Some(res) = crate::syscall::io::try_sync_pselect6(n as i32, rd, wr, ex, timeout, mask)
+            else { return Some(PendingTrap::Syscall(SYSCALL_PSELECT6)); };
+        cx.set_ret_nth(0, res.unwrap_or_else(|e| -e.code()) as usize);
+        return None;
+    }
     if syscall_id == SYSCALL_RT_SIGRETURN as usize {
         // This syscall restores the entire frame, including the return
         // register. Use its restored value just like sync_syscall does.
@@ -192,7 +211,11 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTra
         if flags == 0 || (send && flags == 0x4000) {
             let [fd, ptr, len] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
             if let Some(result) = crate::syscall::net::local_socket_io(task, fd, ptr, len, send) {
-                cx.set_ret_nth(0, result.unwrap_or_else(|e| -e.code()) as usize);
+                match result {
+                    core::ops::ControlFlow::Continue(op) => return Some(PendingTrap::Stream(op)),
+                    core::ops::ControlFlow::Break(r) =>
+                        cx.set_ret_nth(0, r.unwrap_or_else(|e| -e.code()) as usize),
+                }
                 return None;
             }
         }
@@ -203,6 +226,7 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTra
         return None;
     };
     if let Some(result) = crate::syscall::identity_call(id) {
+        *repeat_identity = result.is_ok();
         cx.set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
         return None;
     }
@@ -229,7 +253,7 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTra
 }
 
 pub async fn user_trap_handler() -> bool {
-    match enter_user_trap(current_task().unwrap()) {
+    match enter_user_trap(current_task().unwrap(), &mut false) {
         None => false,
         Some(work) => handle_pending_trap(work).await,
     }
@@ -347,12 +371,22 @@ pub(crate) async fn handle_pending_trap(work: PendingTrap) -> bool {
 
 /// Preserve the current task and trap frame across the assembly round trip.
 #[inline(always)]
-pub fn trap_return(task: &Arc<TaskControlBlock>, _is_intr: bool) {
+pub fn trap_return(task: &Arc<TaskControlBlock>, repeat_identity: bool) {
     unsafe {
         Instruction::disable_interrupt();  
     }
-    set_user_trap_entry();
-    
+    // No task switch can change the parent or credentials in this
+    // uniprocessor slice. Check deferred work again with IRQs masked.
+    // Interrupts and faults always use the complete saved context.
+    if !cfg!(feature = "smp") && repeat_identity
+        && !task.signal_work.load(Ordering::Acquire)
+        && !executor::higher_priority_ready(task) && !executor::time_slice_elapsed(task)
+    {
+        unsafe { hal::trap::set_repeat_identity_entry(); }
+    } else {
+        set_user_trap_entry();
+    }
+
     task.time_recorder().record_trap_return();
 
     let trap_cx = task.get_trap_cx();

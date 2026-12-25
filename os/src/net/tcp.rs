@@ -162,13 +162,13 @@ impl TcpSocket {
     ) -> core::task::Poll<Result<usize, SysError>> {
         let shutdown = self.get_shutdown();
         if shutdown & SEND_SHUTDOWN != 0 {
-            return core::task::Poll::Ready(Ok(0));
+            return core::task::Poll::Ready(Err(SysError::EPIPE));
         }
         if self.state() != SocketState::Connected && shutdown == 0 {
             return core::task::Poll::Ready(Err(SysError::ENOTCONN));
         }
         let lb = self.loopback_ref().unwrap();
-        match lb.try_send(buf, Some(cx.waker())) {
+        match lb.try_send(buf, Some(cx.waker()), !self.nonblock()) {
             Ok(n) => core::task::Poll::Ready(Ok(n)),
             Err(SysError::EAGAIN) if self.nonblock() => core::task::Poll::Ready(Err(SysError::EAGAIN)),
             Err(SysError::EAGAIN) => core::task::Poll::Pending,
@@ -334,10 +334,12 @@ impl TcpSocket {
                     // bounded retry only for an absent loopback listener.
                     // Never wait on a full queue or allocate an ephemeral
                     // port while the destination is absent.
-                    let limit = time::Duration::from_millis(2);
+                    // Wake immediately on listen. Also bound closed-port
+                    // latency when the prospective server never appears.
+                    let limit = time::Duration::from_millis(16);
                     let delay = self.get_timeout().filter(|t| !t.is_zero())
                         .map_or(limit, |t| limit.min(t.into()));
-                    ksleep(delay).await;
+                    LISTEN_TABLE.wait_for_listener(addr.port, delay).await;
                     waited = true;
                 }
                 Ok(Err(SysError::EAGAIN)) => break,
@@ -463,7 +465,7 @@ impl TcpSocket {
     pub async fn send(&self, data: &[u8], _remote_addr: Option<IpEndpoint>) -> SockResult<usize> {
         let shutdown = self.get_shutdown();
         if shutdown & SEND_SHUTDOWN != 0 {
-            log::debug!("[TcpSocket::send] shutdown&SEND_SHUTDOWN != 0, return 0");
+            if self.is_loopback() { return Err(SysError::EPIPE); }
             return Ok(0);
         }
         if self.state() == SocketState::Connecting {
@@ -471,7 +473,7 @@ impl TcpSocket {
         }else if self.state() != SocketState::Connected && shutdown == 0 {
             return Err(SysError::ENOTCONN);
         }else if let Some(lb) = self.loopback_ref() {
-            match lb.try_send(data, None) {
+            match lb.try_send(data, None, !self.nonblock()) {
                 Ok(n) => return Ok(n),
                 Err(SysError::EAGAIN) if self.nonblock() => return Err(SysError::EAGAIN),
                 Err(SysError::EAGAIN) => {}
@@ -479,7 +481,7 @@ impl TcpSocket {
             }
             let waker = get_waker().await;
             loop {
-                match lb.try_send(data, Some(&waker)) {
+                match lb.try_send(data, Some(&waker), true) {
                     Ok(n) => return Ok(n),
                     Err(SysError::EAGAIN) => {
                         suspend_now().await;
@@ -524,7 +526,7 @@ impl TcpSocket {
     }
     
     #[inline]
-    pub fn try_loopback_send(&self, data: &[u8]) -> Option<SockResult<usize>> {
+    pub fn try_loopback_send(&self, data: &[u8], dontwait: bool) -> Option<SockResult<usize>> {
         let lb = self.loopback_ref()?;
         let shutdown = self.get_shutdown();
         if shutdown & SEND_SHUTDOWN != 0 {
@@ -537,7 +539,7 @@ impl TcpSocket {
         if state != SocketState::Connected && shutdown == 0 {
             return Some(Err(SysError::ENOTCONN));
         }
-        Some(lb.try_send(data, None))
+        Some(lb.try_send(data, None, !dontwait && !self.nonblock()))
     }
 
     #[inline]
@@ -550,12 +552,29 @@ impl TcpSocket {
         Some(lb.try_recv(data, None).map(|n| (n, peer_addr)))
     }
 
+    // One state check for recv() without a peer-address result. A
+    // blocking reader may register under the same lock as the length
+    // check. A timeout still uses the regular timed receive future.
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(crate) fn local_read_length(&self, waker: Option<&core::task::Waker>) -> SockResult<usize> {
+        if self.get_shutdown() & RCV_SHUTDOWN != 0 { return Ok(0); }
+        if self.state() != SocketState::Connected { return Err(SysError::ENOTCONN); }
+        self.loopback_ref().ok_or(SysError::ENOTCONN)?.check_readable(waker)
+    }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(crate) fn local_read_bytes(&self, dst: &mut [u8]) -> SockResult<usize> {
+        self.loopback_ref().ok_or(SysError::ENOTCONN)?.try_recv(dst, None)
+    }
+
     #[inline]
     pub fn poll_loopback_readable(&self) -> Option<SockResult<(usize, IpEndpoint)>> {
         let lb = self.loopback_ref()?;
         let shutdown = self.get_shutdown();
         if shutdown & RCV_SHUTDOWN != 0 {
-            return Some(self.peer_addr().map(|peer| (0, peer)));
+            return Some(self.remote_endpoint().ok_or(SysError::ENOTCONN).map(|peer| (0, peer)));
         }
         let state = self.state();
         if state == SocketState::Connecting {
@@ -582,7 +601,7 @@ impl TcpSocket {
         let lb = self.loopback_ref()?;
         let shutdown = self.get_shutdown();
         if shutdown & RCV_SHUTDOWN != 0 {
-            return Some(self.peer_addr().map(|peer| (0, peer)));
+            return Some(self.remote_endpoint().ok_or(SysError::ENOTCONN).map(|peer| (0, peer)));
         }
         let state = self.state();
         if state == SocketState::Connecting {

@@ -192,6 +192,38 @@ impl<A: FrameAllocatorHal + Clone> PageTable<A> {
         }
     }
 
+    /// Populate disjoint slots of a freshly cloned user VMA. Both
+    /// architectures can reuse the same permission template in a VMA,
+    /// including their own initial access and dirty semantics. Keep a
+    /// parent's private pages write-protected in the child, even when
+    /// the stored VMA permissions allow a later copy-on-write fault.
+    pub fn map_fork_slots<T>(
+        &mut self, first: VirtPageNum, slots: &[Option<T>], perm: MapPerm,
+        private: bool, frame_number: impl Fn(&T) -> PhysPageNum,
+    ) {
+        let mut template = PageTableEntry::mapped(PhysPageNum(0), perm);
+        if private {
+            template.set_writable(false).set_dirty(false);
+        }
+        let mut offset = 0;
+        while offset < slots.len() {
+            let vpn = VirtPageNum(first.0 + offset);
+            let lo = vpn.0 & 511;
+            let n = (512 - lo).min(slots.len() - offset);
+            let source = &slots[offset..offset + n];
+            offset += n;
+            let Some(start) = source.iter().position(Option::is_some) else { continue };
+            let table = self.table_create(vpn, PageLevel::Small);
+            for (frame, dest) in source[start..].iter().zip(&mut table[lo + start..lo + n]) {
+                if let Some(frame) = frame {
+                    let mut pte = template;
+                    pte.set_ppn(frame_number(frame));
+                    *dest = pte;
+                }
+            }
+        }
+    }
+
     /// Install one private page in an existing base-page table. A
     /// missing parent, huge mapping, present PTE or failed reservation
     /// leaves the original translation untouched. No speculative tables.

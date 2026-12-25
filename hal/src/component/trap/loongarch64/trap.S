@@ -15,6 +15,34 @@
     ld.d $r\n, $sp, \n*8
 .endm
     .section .text
+    # Same one-slice contract as RV64. Preserve all scratch registers
+    # on both exits. Only ecode 0xb can advance ERA on the short path.
+    .globl __trap_repeat_identity
+    .align 12
+__trap_repeat_identity:
+    csrwr $sp, KSAVE_CTX
+    st.d $t0, $sp, 12*8
+    st.d $t1, $sp, 13*8
+    csrrd $t0, ESTAT
+    bstrpick.d $t0, $t0, 21, 16
+    ori $t1, $zero, 11
+    bne $t0, $t1, .Lidentity_miss
+    ld.d $t0, $sp, 11*8
+    bne $t0, $a7, .Lidentity_miss
+    ld.d $a0, $sp, 4*8
+    csrrd $t0, ERA
+    addi.d $t0, $t0, 4
+    csrwr $t0, ERA
+    ld.d $t0, $sp, 12*8
+    ld.d $t1, $sp, 13*8
+    csrwr $sp, KSAVE_CTX
+    ertn
+.Lidentity_miss:
+    ld.d $t0, $sp, 12*8
+    ld.d $t1, $sp, 13*8
+    csrwr $sp, KSAVE_CTX
+    b __trap_from_user
+
     .globl __trap_from_user
     .globl __restore
     .globl __trap_from_kernel

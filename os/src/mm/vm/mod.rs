@@ -227,7 +227,9 @@ impl UserVmArea {
             range_va,
             vma_type,
             map_perm,
-            frames: if vma_type == UserVmAreaType::Heap { Resident::linear() } else { Resident::default() },
+            // ELF, heap and stack all start with zero allocated slots.
+            // Small clusters can be cloned and retired without B-tree nodes.
+            frames: Resident::linear(),
             file: UserVmFile::None,
             memfd_mapping: None,
             map_flags: MapFlags::empty(),

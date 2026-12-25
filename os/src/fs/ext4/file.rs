@@ -53,6 +53,13 @@ unsafe impl Send for Ext4File {}
 unsafe impl Sync for Ext4File {}
 
 impl Ext4File {
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(crate) fn regular_io(&self, write: bool) -> bool {
+        self.allows_stream(write) && self.ext4_inode.as_ref()
+            .is_some_and(|inode| inode.inode_type() == InodeMode::FILE)
+    }
+
     /// Construct an Ext4File from a dentry
     pub fn new(readable: bool, writable: bool, dentry: Arc<dyn Dentry>) -> Self {
         let inode = dentry.inode();
@@ -153,6 +160,9 @@ impl File for Ext4File {
 
     fn file_inner(&self) -> &FileInner {
         self.inner.exclusive_access()
+    }
+    fn stat(&self) -> Result<crate::fs::Kstat, SysError> {
+        Ok(self.inode.as_deref().ok_or(SysError::ENOENT)?.getattr())
     }
     fn inode(&self) -> Result<Arc<dyn Inode>, SysError> {
         self.inode.clone().ok_or(SysError::ENOENT)

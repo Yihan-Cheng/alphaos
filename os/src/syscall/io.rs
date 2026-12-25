@@ -141,9 +141,46 @@ pub async fn sys_ppoll(fds: usize, nfds: usize, timeout_ts: usize, sigmask: usiz
     Ok(count as isize)
 }
 
-/// Synchronous zero-alloc fast-path for `pselect6` when no signal mask is installed and all
-/// monitored descriptors use default immediate readiness (e.g. regular files in
-/// `lmbench Select on 100 fd's`) or when timeout is zero with only default descriptors.
+// Common one-set select. Use an aligned snapshot, so a COW write fault
+// cannot change the fd list that was just checked. No output on a miss.
+#[inline(never)]
+fn select_regular(
+    nfds: usize, ptr: usize, timeout: usize, mask: usize,
+) -> Option<SysResult> {
+    let task = current_task().unwrap();
+    let mut vm = task.get_vm_space().lock();
+    if mask != 0 {
+        let desc = UserPtrRaw::new(mask as *const [usize; 2]).ensure_read(&mut vm)?;
+        if desc.to_ref()[0] != 0 { return None; }
+    }
+    let n = nfds.div_ceil(64);
+    let src = UserSliceRaw::new(ptr as *const u64, n).ensure_read(&mut vm)?;
+    let mut words = [0u64; 4];
+    words[..n].copy_from_slice(src.to_ref());
+    words[n - 1] &= u64::MAX >> ((n * 64) - nfds);
+    let immediate = if timeout != 0 {
+        let spec = *UserPtrRaw::new(timeout as *const TimeSpec).ensure_read(&mut vm)?.to_ref();
+        if !spec.is_valid() { return Some(Err(SysError::EINVAL)); }
+        spec.tv_sec == 0 && spec.tv_nsec == 0
+    } else { false };
+    drop(vm);
+    let ready = task.with_fd_table(|table| {
+        let mut ready = 0;
+        for (index, &bits) in words[..n].iter().enumerate() {
+            if bits & !table.default_poll_word(index) != 0 { return None; }
+            ready += bits.count_ones() as isize;
+        }
+        Some(ready)
+    })?;
+    if ready == 0 && !immediate { return None; }
+    let mut vm = task.get_vm_space().lock();
+    let Some(out) = UserSliceRaw::new(ptr as *mut u64, n).ensure_write(&mut vm)
+        else { return Some(Err(SysError::EFAULT)); };
+    out.to_mut().copy_from_slice(&words[..n]);
+    Some(Ok(ready))
+}
+
+/// Return immediately if every bit can be resolved synchronously.
 pub fn try_sync_pselect6(
     nfds: i32,
     readfds_ptr: usize,
@@ -163,6 +200,14 @@ pub fn try_sync_pselect6(
     let task = current_task().unwrap();
     let nfds = nfds as usize;
     let bytes = nfds.div_ceil(usize::BITS as usize) * size_of::<usize>();
+    #[cfg(not(feature = "smp"))]
+    if nfds <= 256 && exceptfds_ptr == 0 && ((readfds_ptr == 0) != (writefds_ptr == 0))
+        && (readfds_ptr | writefds_ptr | timeout_ptr | sigmask_ptr) & 7 == 0
+    {
+        if let Some(res) = select_regular(nfds, readfds_ptr | writefds_ptr, timeout_ptr, sigmask_ptr) {
+            return Some(res);
+        }
+    }
     let pointers = [readfds_ptr, writefds_ptr, exceptfds_ptr];
     let mut sets = [[0u8; SET_CAP]; 3];
     let timeout;

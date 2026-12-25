@@ -16,7 +16,9 @@ use crate::{
 use super::{socket::PollState, RCV_SHUTDOWN, SEND_SHUTDOWN, SHUTDOWN_MASK};
 
 pub(super) const LOOPBACK_TCP_BUF_LEN: usize = 1024 * 1024;
-const LOOPBACK_TCP_INIT_LEN: usize = 16 * 1024;
+// Short request/response pairs need only a small initial allocation.
+// Stream growth is geometric and keeps the same 1 MiB limit per direction.
+const LOOPBACK_TCP_INIT_LEN: usize = 512;
 
 use crate::utils::page_stream::PageStream as Stream;
 #[cfg(not(feature = "smp"))]
@@ -81,7 +83,7 @@ impl LoopbackEnd {
     }
 
     #[inline]
-    pub fn try_send(&self, data: &[u8], waker: Option<&Waker>) -> Result<usize, SysError> {
+    pub fn try_send(&self, data: &[u8], waker: Option<&Waker>, blocking: bool) -> Result<usize, SysError> {
         let (res, wake_peer) = {
             let mut guard = self.pair.lock();
             let p = &mut *guard;
@@ -107,6 +109,14 @@ impl LoopbackEnd {
                 (Err(SysError::EPIPE), None)
             } else if data.is_empty() {
                 (Ok(0), None)
+            } else if blocking && data.len() <= crate::config::PAGE_SIZE
+                && data.len() > LOOPBACK_TCP_BUF_LEN - tx.len()
+            {
+                // A small blocking write can wait for the reader to free
+                // enough space. No prefix is visible on Pending or EINTR.
+                // Larger and nonblocking writes still make partial progress.
+                if let Some(w) = waker { *self_w_waker = Some(w.clone()); }
+                (Err(SysError::EAGAIN), None)
             } else if let Some(n) = core::num::NonZeroUsize::new(tx.write(data)) {
                 (Ok(n.get()), peer_r_waker.take())
             } else {
@@ -127,6 +137,8 @@ impl LoopbackEnd {
         let (res, wake_peer) = {
             let mut guard = self.pair.lock();
             let p = &mut *guard;
+            let local_closed = if self.is_client { p.c_rd_closed } else { p.s_rd_closed };
+            if local_closed { return Ok(0); }
             let (rx, peer_wr_closed, self_r_waker, peer_w_waker) = if self.is_client {
                 (
                     &mut p.s2c,
@@ -166,6 +178,8 @@ impl LoopbackEnd {
     pub fn check_readable(&self, waker: Option<&Waker>) -> Result<usize, SysError> {
         let mut guard = self.pair.lock();
         let p = &mut *guard;
+        let local_closed = if self.is_client { p.c_rd_closed } else { p.s_rd_closed };
+        if local_closed { return Ok(0); }
         let (rx, peer_wr_closed, self_r_waker) = if self.is_client {
             (&p.s2c, p.s_wr_closed, &mut p.c_read_waker)
         } else {
@@ -187,6 +201,11 @@ impl LoopbackEnd {
     pub fn poll_state(&self, waker: &Waker) -> PollState {
         let mut guard = self.pair.lock();
         let p = &mut *guard;
+        let (local_rd, local_wr) = if self.is_client {
+            (p.c_rd_closed, p.c_wr_closed)
+        } else {
+            (p.s_rd_closed, p.s_wr_closed)
+        };
         let (rx, tx, peer_wr_closed, peer_rd_closed, self_r_waker, self_w_waker) = if self.is_client {
             (
                 &p.s2c,
@@ -207,8 +226,8 @@ impl LoopbackEnd {
             )
         };
 
-        let readable = !rx.is_empty() || peer_wr_closed;
-        let writable = !tx.is_full() || peer_rd_closed;
+        let readable = local_rd || !rx.is_empty() || peer_wr_closed;
+        let writable = local_wr || !tx.is_full() || peer_rd_closed;
         let hangup = peer_wr_closed && peer_rd_closed;
         if !readable {
             *self_r_waker = Some(waker.clone());
@@ -220,32 +239,36 @@ impl LoopbackEnd {
     }
 
     pub fn shutdown(&self, mask: u8) {
-        let (wake_r, wake_w) = {
+        // A dup or fork can shut down this very endpoint while another
+        // task is sleeping on it. Wake both ends of each closed direction,
+        // leaving the opposite direction's registrations intact.
+        let mut wake = [None, None, None, None];
+        {
             let mut p = self.pair.lock();
-            if self.is_client {
-                if mask & RCV_SHUTDOWN != 0 {
+            if mask & RCV_SHUTDOWN != 0 {
+                if self.is_client {
                     p.c_rd_closed = true;
-                }
-                if mask & SEND_SHUTDOWN != 0 {
-                    p.c_wr_closed = true;
-                }
-                (p.s_read_waker.take(), p.s_write_waker.take())
-            } else {
-                if mask & RCV_SHUTDOWN != 0 {
+                    wake[0] = p.c_read_waker.take();
+                    wake[1] = p.s_write_waker.take();
+                } else {
                     p.s_rd_closed = true;
+                    wake[0] = p.s_read_waker.take();
+                    wake[1] = p.c_write_waker.take();
                 }
-                if mask & SEND_SHUTDOWN != 0 {
-                    p.s_wr_closed = true;
-                }
-                (p.c_read_waker.take(), p.c_write_waker.take())
             }
-        };
-        if let Some(w) = wake_r {
-            w.wake();
+            if mask & SEND_SHUTDOWN != 0 {
+                if self.is_client {
+                    p.c_wr_closed = true;
+                    wake[2] = p.c_write_waker.take();
+                    wake[3] = p.s_read_waker.take();
+                } else {
+                    p.s_wr_closed = true;
+                    wake[2] = p.s_write_waker.take();
+                    wake[3] = p.c_read_waker.take();
+                }
+            }
         }
-        if let Some(w) = wake_w {
-            w.wake();
-        }
+        for w in wake.into_iter().flatten() { w.wake(); }
     }
 }
 

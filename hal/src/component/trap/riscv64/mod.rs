@@ -11,9 +11,11 @@ core::arch::global_asm!(include_str!("trap.S"));
 
 
 impl TrapTypeHal for TrapType {
-    #[inline]
+    #[inline(always)]
     fn get() -> Self {
-        get_trap_type()
+        // The user vector still has interrupts masked. Only exceptional
+        // exits need the complete cause decoder and fault address.
+        if scause::read().bits() == 8 { Self::Syscall } else { get_trap_type() }
     }
 
     fn get_debug() -> (Self, usize) {
@@ -363,6 +365,15 @@ pub fn set_user_trap_entry() {
     }
 }
 
+/// # Safety
+/// Only for an uninterrupted uniprocessor return following a completed
+/// identity lookup. The saved syscall number and result must still be live.
+#[inline(always)]
+pub unsafe fn set_repeat_identity_entry() {
+    unsafe extern "C" { fn __trap_repeat_identity(); }
+    unsafe { stvec::write(__trap_repeat_identity as usize, TrapMode::Direct); }
+}
+
 fn set_user_rw_trap_entry() {
     unsafe extern "C" {
         fn __user_rw_trap_vector();
@@ -456,6 +467,7 @@ pub unsafe fn try_write_user(uaddr: *const u8) -> Result<(), TrapType> {
 } 
 
 
+#[inline(never)]
 fn get_trap_type() -> TrapType {
     let scause = scause::read();
 

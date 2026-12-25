@@ -1,4 +1,4 @@
-# a0 = dst, a1 = src (zero for memset), a2 = positive multiple of 512.
+# a0 = dst, a1 = src (zero for memset), a2 = positive multiple of 32.
 # Kernel code is built without LASX. Encode only these vector instructions
 # locally, after CPUCFG checks. No call, stack unwind or scheduling here.
 .text
@@ -19,7 +19,7 @@ alpha_bulk_la64:
     .word 0x2cc000e0 # xvst xr0, a3, 0 (also saves f0)
     beqz $a1, .Lclear
     # Handle each 2 KiB group with a single loop branch. Offsets remain
-    # in the signed 12-bit immediate range. Keep the original 512 B tail.
+    # in the signed 12-bit immediate range. Handle full 512 B blocks next.
     srli.d $t2, $a2, 11
     beqz $t2, .Lcopy
     andi $a2, $a2, 2047
@@ -37,6 +37,10 @@ alpha_bulk_la64:
     bnez $t2, .Llarge_copy
     beqz $a2, .Ldone
 .Lcopy:
+    srli.d $t2, $a2, 9
+    beqz $t2, .Lcopy_tail
+    andi $a2, $a2, 511
+.Lcopy_block:
     .set copy_off, 0
     .rept 16
     .word 0x2c8000a0 + (copy_off << 10) # xvld xr0, a1, copy_off
@@ -45,8 +49,17 @@ alpha_bulk_la64:
     .endr
     addi.d $a1, $a1, 512
     addi.d $a0, $a0, 512
-    addi.d $a2, $a2, -512
-    bnez $a2, .Lcopy
+    addi.d $t2, $t2, -1
+    bnez $t2, .Lcopy_block
+    beqz $a2, .Ldone
+.Lcopy_tail:
+    # Copy only complete vectors. The caller handles the last 0..31 bytes.
+    .word 0x2c8000a0 # xvld xr0, a1, 0
+    .word 0x2cc00080 # xvst xr0, a0, 0
+    addi.d $a1, $a1, 32
+    addi.d $a0, $a0, 32
+    addi.d $a2, $a2, -32
+    bnez $a2, .Lcopy_tail
     b .Ldone
 .Lclear:
     .word 0x75270000 # xvxor.v xr0, xr0, xr0
@@ -65,14 +78,24 @@ alpha_bulk_la64:
     bnez $t2, .Llarge_zero
     beqz $a2, .Ldone
 .Lzero:
+    srli.d $t2, $a2, 9
+    beqz $t2, .Lzero_tail
+    andi $a2, $a2, 511
+.Lzero_block:
     .set zero_off, 0
     .rept 16
     .word 0x2cc00080 + (zero_off << 10) # xvst xr0, a0, zero_off
     .set zero_off, zero_off + 32
     .endr
     addi.d $a0, $a0, 512
-    addi.d $a2, $a2, -512
-    bnez $a2, .Lzero
+    addi.d $t2, $t2, -1
+    bnez $t2, .Lzero_block
+    beqz $a2, .Ldone
+.Lzero_tail:
+    .word 0x2cc00080 # xvst xr0, a0, 0
+    addi.d $a0, $a0, 32
+    addi.d $a2, $a2, -32
+    bnez $a2, .Lzero_tail
 .Ldone:
     .word 0x2c8000e0 # xvld xr0, a3, 0
     addi.d $sp, $sp, 64

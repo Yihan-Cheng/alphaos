@@ -90,16 +90,18 @@ const FPU_HEADER: usize = (288usize << 32) | 0x46505501;
 impl UContextHal for UContext {
     #[inline]
     fn save_current_context(&mut self, old_blocked_sigs: usize, cx: &TrapContext) {
-        // The caller clears the header and FP area including any ABI
-        // padding. Always initialize the full general register array.
+        // The caller cleared the header. Initialize every machine word,
+        // including unused extension slots, without clearing registers twice.
         self.uc_sigmask = old_blocked_sigs;
         self.uc_mcontext.sc_pc = cx.era;
         self.uc_mcontext.user_r = cx.r;
+        self.uc_mcontext._pad = 0;
         let fx = &cx.user_fx;
         if fx.signal_dirty != 0 {
             self.uc_mcontext.sc_flags = 1;
             let state = &mut self.uc_mcontext.fpstate;
             state[0] = FPU_HEADER;
+            state[1] = 0;
             // Register images are 64-bit words on both targets. Preserve
             // every bit, including NaN payloads, without a temporary array.
             state[2..34].copy_from_slice(unsafe {
@@ -107,6 +109,10 @@ impl UContextHal for UContext {
             });
             state[34] = fx.fcc as usize;
             state[35] = fx.fcsr as usize;
+            state[36..].fill(0);
+        } else {
+            self.uc_mcontext.sc_flags = 0;
+            self.uc_mcontext.fpstate.fill(0);
         }
     }
     fn restore_old_context(&self, cx: &mut TrapContext) {

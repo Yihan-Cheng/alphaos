@@ -212,6 +212,9 @@ impl PollIo for PipeFile {
             if meta.is_write_closed {
                 return Poll::Ready(Ok(0));
             }
+            if self.flags().contains(OpenFlags::O_NONBLOCK) {
+                return Poll::Ready(Err(SysError::EAGAIN));
+            }
             meta.read_waker.register(cx.waker());
             return Poll::Pending;
         }
@@ -243,8 +246,17 @@ impl PollIo for PipeFile {
         if meta.is_read_closed {
             return Poll::Ready(Err(SysError::EPIPE));
         }
-        let n = meta.ring_buffer.write(buf);
+        // Writes through PIPE_BUF are indivisible, even when the FIFO
+        // contains both shared pages and an ordinary byte tail.
+        let n = if buf.len() <= crate::config::PAGE_SIZE && !meta.ring_buffer.ensure_room(buf.len()) {
+            0
+        } else {
+            meta.ring_buffer.write(buf)
+        };
         if n == 0 {
+            if self.flags().contains(OpenFlags::O_NONBLOCK) {
+                return Poll::Ready(Err(SysError::EAGAIN));
+            }
             meta.write_waker.register(cx.waker());
             return Poll::Pending;
         }

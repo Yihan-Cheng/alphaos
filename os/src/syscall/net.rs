@@ -403,8 +403,9 @@ pub fn try_sync_sendto(
     else {
         return Some(Err(SysError::EFAULT));
     };
-    let res = tcp.try_loopback_send(buf_slice.to_ref())?;
-    if !matches!(res, Err(SysError::EAGAIN)) || tcp.nonblock() {
+    let dontwait = _flags & MsgFlags::MSG_DONTWAIT.bits() as usize != 0;
+    let res = tcp.try_loopback_send(buf_slice.to_ref(), dontwait)?;
+    if !matches!(res, Err(SysError::EAGAIN)) || dontwait || tcp.nonblock() {
         Some(res.map(|bytes| bytes as isize))
     } else {
         None
@@ -437,9 +438,12 @@ pub fn try_sync_recvfrom(
     };
     match &socket_file.sk {
         Sock::TCP(tcp) if tcp.is_loopback() => {
-            let (avail, remote_endpoint) = match tcp.poll_loopback_readable()? {
-                Ok(v) => v,
-                Err(e) => return Some(Err(e)),
+            let dontwait = _flags & MsgFlags::MSG_DONTWAIT.bits() as usize != 0;
+            let (avail, remote_endpoint) = match tcp.poll_loopback_readable() {
+                Some(Ok(v)) => v,
+                Some(Err(e)) => return Some(Err(e)),
+                None if dontwait => return Some(Err(SysError::EAGAIN)),
+                None => return None,
             };
             if addr != 0 {
                 if let Err(e) = sockaddr_writer(&task, addr, addrlen, SockAddr::from_endpoint(remote_endpoint)) {
@@ -457,7 +461,7 @@ pub fn try_sync_recvfrom(
             };
             match tcp.try_loopback_recv(out.to_mut())? {
                 Ok((bytes, _)) => Some(Ok(bytes as isize)),
-                Err(SysError::EAGAIN) if !tcp.nonblock() => None,
+                Err(SysError::EAGAIN) if !dontwait && !tcp.nonblock() => None,
                 Err(e) => Some(Err(e)),
             }
         }
@@ -495,23 +499,24 @@ pub async fn sys_sendto(
     }
     log::debug!("addr is {}, addr_len is {}", addr, addr_len);
     let task = current_task().unwrap().clone();
-    // let buf_slice = unsafe {
-    //     core::slice::from_raw_parts_mut(buf as *mut u8, len)
-    // };
     let buf_slice = UserSliceRaw::new(buf as *mut u8, len)
         .ensure_read(&mut task.get_vm_space().lock())
         .ok_or(SysError::EFAULT)?;
-    let buf_slice = buf_slice.to_ref();
     let socket_file = task.with_fd_table(|table| {
         table.get_file(fd)})?
         .downcast_arc::<socket::Socket>()
         .map_err(|_| SysError::ENOTSOCK)?;
     if socket_file.sk_type == SocketType::STREAM && addr == 0 {
         if let Sock::TCP(tcp) = &socket_file.sk {
-            if let Some(res) = tcp.try_loopback_send(buf_slice) {
-                if !matches!(res, Err(SysError::EAGAIN)) || tcp.nonblock() {
+            let dontwait = _flags & MsgFlags::MSG_DONTWAIT.bits() as usize != 0;
+            if let Some(res) = tcp.try_loopback_send(buf_slice.to_ref(), dontwait) {
+                if !matches!(res, Err(SysError::EAGAIN)) || dontwait || tcp.nonblock() {
                     return res.map(|bytes| bytes as isize);
                 }
+                // Flags outside the direct trap path also use the same
+                // interruptible backpressure wait on a local stream.
+                #[cfg(not(feature = "smp"))]
+                return super::StreamIo::SocketWrite(socket_file, buf, len).resume().await;
             }
         }
     }
@@ -525,69 +530,135 @@ pub async fn sys_sendto(
         _ => return Err(SysError::EAFNOSUPPORT),
     };
     task.set_interruptable();
-    let result = socket_file.sk.send(buf_slice, remote).await;
+    let result = socket_file.sk.send(buf_slice.to_ref(), remote).await;
     task.set_running();
     result.map(|bytes| bytes as isize)
 }
 
 /// Single-core, no peer address requested. A None result must not have
-/// consumed or enqueued anything. Never substitute a second fd lookup
-/// after a successful partial transfer. Waits keep the async path.
+/// consumed or enqueued anything. Keep the original open socket if the
+/// caller has to sleep. Do not retain a userspace borrow across a wait.
 #[cfg(not(feature = "smp"))]
 pub(crate) fn local_socket_io(task: &TaskControlBlock, fd: usize, ptr: usize, len: usize,
-    send: bool) -> Option<SysResult>
+    send: bool) -> Option<core::ops::ControlFlow<SysResult, super::StreamIo>>
 {
-    use hal::constant::ConstantsHal;
+    use core::ops::ControlFlow::{Break, Continue};
     if ptr == 0 || len == 0 { return None; }
     task.with_fd_table(|table| {
-        let f = table.get_file_ref(fd).ok()?.downcast_ref::<socket::Socket>()?;
+        let file = table.get_file_ref(fd).ok()?;
+        let f = file.downcast_ref::<socket::Socket>()?;
         if f.domain != SaFamily::AfInet { return None; }
         if let Sock::UDP(udp) = &f.sk {
-            if send || f.sk_type != SocketType::DGRAM { return None; }
+            if f.sk_type != SocketType::DGRAM { return None; }
             let cap = len.min(256 * 1024);
             if cap >= 5 * PAGE_SIZE {
-                if let Some((n, _)) = udp.transfer_datagram(task, ptr, cap, false) {
-                    return Some(Ok(n as isize));
+                if let Some((n, yield_now)) = udp.transfer_datagram(task, ptr, cap, send) {
+                    return Some(if yield_now {
+                        Continue(super::StreamIo::Sent(n))
+                    } else { Break(Ok(n as isize)) });
                 }
+            }
+            if send {
+                if len > 65507 { return None; }
+                let src = UserSliceRaw::new(ptr as *const u8, len)
+                    .ensure_read(&mut task.get_vm_space().lock())?;
+                return Some(if udp.try_connected_write(src.to_ref())? {
+                    Continue(super::StreamIo::Sent(len))
+                } else { Break(Ok(len as isize)) });
             }
             let size = udp.loopback_datagram_len()?.min(cap);
             if size == 0 { return None; }
             let Some(dst) = UserSliceRaw::new(ptr as *mut u8, size)
                 .ensure_write(&mut task.get_vm_space().lock()) else {
-                return Some(Err(SysError::EFAULT));
+                return Some(Break(Err(SysError::EFAULT)));
             };
             let (bytes, _) = udp.try_loopback_recv(dst.to_mut(), cap)?;
-            return Some(Ok(bytes as isize));
+            return Some(Break(Ok(bytes as isize)));
         }
         let Sock::TCP(tcp) = &f.sk else { return None; };
         if f.sk_type != SocketType::STREAM || !tcp.is_loopback() { return None; }
-        let size = if send { len } else {
-            let (avail, _) = tcp.poll_loopback_readable()?.ok()?;
-            if avail == 0 { return Some(Ok(0)); }
-            avail.min(len).min(256 * 1024)
-        };
-        if size >= 4 * PAGE_SIZE && (ptr | size) & (PAGE_SIZE - 1) == 0
-            && ptr < hal::constant::Constant::USER_ADDR_SPACE.end
-            && size <= hal::constant::Constant::USER_ADDR_SPACE.end - ptr
-            && Arc::strong_count(task.get_vm_space()) == 1
-        {
-            if let Some(n) = tcp.try_stream_pages(&mut task.get_vm_space().lock(), ptr, size, send) {
-                return Some(Ok(n as isize));
-            }
+        if !send {
+            let cap = len.min(256 * 1024);
+            let avail = match tcp.local_read_length(None) {
+                Ok(n) => n,
+                Err(SysError::EAGAIN) if !tcp.nonblock() => {
+                    if tcp.get_timeout().is_some() { return None; }
+                    return Some(Continue(super::StreamIo::SocketRead(file.clone(), ptr, cap)));
+                }
+                Err(e) => return Some(Break(Err(e))),
+            };
+            return Some(Break(read_local_stream(task, tcp, ptr, cap.min(avail))));
         }
-        let raw = UserSliceRaw::new(ptr as *mut u8, size);
-        let result = if send {
-            let src = raw.ensure_read(&mut task.get_vm_space().lock())?;
-            tcp.try_loopback_send(src.to_ref())?
-        } else {
-            let dst = raw.ensure_write(&mut task.get_vm_space().lock())?;
-            tcp.try_loopback_recv(dst.to_mut())?.map(|(n, _)| n)
-        };
-        match result {
-            Err(SysError::EAGAIN) if !tcp.nonblock() => None,
-            r => Some(r.map(|n| n as isize)),
+        if let Some(n) = local_stream_pages(task, tcp, ptr, len, true) {
+            return Some(Break(Ok(n as isize)));
+        }
+        let src = UserSliceRaw::new(ptr as *const u8, len)
+            .ensure_read(&mut task.get_vm_space().lock())?;
+        match tcp.try_loopback_send(src.to_ref(), false)? {
+            Err(SysError::EAGAIN) if !tcp.nonblock() =>
+                Some(Continue(super::StreamIo::SocketWrite(file.clone(), ptr, len))),
+            r => Some(Break(r.map(|n| n as isize))),
         }
     })
+}
+
+#[cfg(not(feature = "smp"))]
+#[inline]
+fn local_stream_pages(task: &TaskControlBlock, tcp: &TcpSocket, ptr: usize, size: usize,
+    send: bool) -> Option<usize> {
+    use hal::constant::{Constant, ConstantsHal};
+    if size < 4 * PAGE_SIZE || (ptr | size) & (PAGE_SIZE - 1) != 0
+        || ptr >= Constant::USER_ADDR_SPACE.end || size > Constant::USER_ADDR_SPACE.end - ptr
+        || Arc::strong_count(task.get_vm_space()) != 1
+    {
+        return None;
+    }
+    tcp.try_stream_pages(&mut task.get_vm_space().lock(), ptr, size, send)
+}
+
+#[cfg(not(feature = "smp"))]
+#[inline]
+fn read_local_stream(task: &TaskControlBlock, tcp: &TcpSocket, ptr: usize, size: usize) -> SysResult {
+    if size == 0 { return Ok(0); }
+    if let Some(n) = local_stream_pages(task, tcp, ptr, size, false) {
+        return Ok(n as isize);
+    }
+    // Only the bytes returned by recv() must be writable. Validate
+    // against the current mapping even if this thread slept previously.
+    let dst = UserSliceRaw::new(ptr as *mut u8, size)
+        .ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+    tcp.local_read_bytes(dst.to_mut()).map(|n| n as isize)
+}
+
+// Pending means no bytes reached the peer. Revalidate the entire range
+// on every attempt, including the first one that registers the waker.
+// A sibling may have unmapped it or replaced the fd since the last poll.
+#[cfg(not(feature = "smp"))]
+pub(super) fn poll_local_send(file: &dyn File, ptr: usize, len: usize,
+    cx: &mut core::task::Context<'_>) -> core::task::Poll<SysResult> {
+    use core::task::Poll;
+    let Some(socket::Socket { sk: Sock::TCP(tcp), .. }) = file.downcast_ref::<socket::Socket>()
+        else { return Poll::Ready(Err(SysError::ENOTSOCK)); };
+    let task = current_task().unwrap();
+    if let Some(n) = local_stream_pages(task, tcp, ptr, len, true) {
+        return Poll::Ready(Ok(n as isize));
+    }
+    let src = UserSliceRaw::new(ptr as *const u8, len)
+        .ensure_read(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+    tcp.poll_loopback_write(cx, src.to_ref()).map(|r| r.map(|n| n as isize))
+}
+
+#[cfg(not(feature = "smp"))]
+pub(super) fn poll_local_recv(file: &dyn File, ptr: usize, cap: usize,
+    waker: &core::task::Waker) -> core::task::Poll<SysResult> {
+    use core::task::Poll;
+    let Some(socket::Socket { sk: Sock::TCP(tcp), .. }) = file.downcast_ref::<socket::Socket>()
+        else { return Poll::Ready(Err(SysError::ENOTSOCK)); };
+    match tcp.local_read_length(Some(waker)) {
+        Ok(n) => Poll::Ready(read_local_stream(current_task().unwrap(), tcp, ptr, n.min(cap))),
+        Err(SysError::EAGAIN) if !tcp.nonblock() => Poll::Pending,
+        Err(e) => Poll::Ready(Err(e)),
+    }
 }
 
 /// The recvfrom() function shall receive a message from a connection-
@@ -614,11 +685,18 @@ pub async fn sys_recvfrom(
     let cap = len.min(256 * 1024);
     // Fast-path 1: zero-copy recv for loopback TCP (eliminates 128-256 KiB Vec alloc/zero/double-copy).
     if let Sock::TCP(tcp) = &socket_file.sk {
-        if tcp.is_loopback() && cap > 0 {
+        if tcp.is_loopback() {
+            if cap == 0 { return Ok(0); }
+            let dontwait = _flags & MsgFlags::MSG_DONTWAIT.bits() as usize != 0;
             loop {
-                task.set_interruptable();
-                let ready = tcp.wait_loopback_readable().await.unwrap();
-                task.set_running();
+                let ready = if dontwait {
+                    tcp.poll_loopback_readable().ok_or(SysError::EAGAIN)?
+                } else {
+                    task.set_interruptable();
+                    let result = tcp.wait_loopback_readable().await.unwrap();
+                    task.set_running();
+                    result
+                };
                 let (avail, remote_endpoint) = ready?;
                 if avail == 0 {
                     if addr != 0 {
@@ -635,7 +713,7 @@ pub async fn sys_recvfrom(
                     .ok_or(SysError::EFAULT)?;
                 match tcp.try_loopback_recv(out.to_mut()).unwrap() {
                     Ok((bytes, _)) => return Ok(bytes as isize),
-                    Err(SysError::EAGAIN) if !tcp.nonblock() => continue,
+                    Err(SysError::EAGAIN) if !dontwait && !tcp.nonblock() => continue,
                     Err(e) => return Err(e),
                 }
             }

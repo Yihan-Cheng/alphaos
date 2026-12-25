@@ -42,12 +42,12 @@ struct Binding {
 }
 
 const INLINE_DGRAM_CAP: usize = 64;
-// Separate small and bulk datagrams. Retain at most 64 + 256 KiB per
+// Separate small and bulk datagrams. Retain at most 128 + 256 KiB per
 // inbox and only after the payload was consumed by its reader.
 const BULK_SIZE: usize = 65536;
 const BULK_COUNT: usize = 4;
 const RECYCLE_SIZE: usize = 2048;
-const RECYCLE_COUNT: usize = 32;
+const RECYCLE_COUNT: usize = 64;
 
 // Keep payloads naturally aligned even after moving into VecDeque.
 #[repr(align(8))]
@@ -177,9 +177,10 @@ struct InboxState {
     spare: Vec<Vec<u8>>,
     bulk: Vec<Vec<u8>>,
     // Never retain a reference to a sender frame after consumption.
-    // At most four empty packets and four pairs of edge pages per inbox.
+    // Up to one burst of empty packet shells, bounded independently
+    // of retained full-datagram buffers. No live frames in the pool.
     #[cfg(not(feature = "smp"))]
-    free_packets: [Option<Box<PagePacket>>; BULK_COUNT],
+    free_packets: [Option<Box<PagePacket>>; 8],
     bytes: usize,
     reader: Option<Waker>,
 }

@@ -27,7 +27,7 @@ impl Inode for ZeroInode {
     }
 
     fn read_at(&self, _offset: usize, buf: &mut [u8]) -> Result<usize, i32> {
-        buf.fill(0);
+        crate::utils::fast_zero(buf);
         Ok(buf.len())
     }
 

@@ -137,26 +137,25 @@ impl TmpInode {
     #[inline(always)]
     pub(crate) fn retire_leaf(&mut self) -> bool {
         if self.quota.is_some() || self.cache.get().is_some() || self.memfd.is_some()
-            || self.extras.get().is_some() || *self.inner.nlink.get_mut() != 0 {
+            || self.extras.get().is_some() {
             return false;
         }
         self.first.get_mut().take();
-        self.inner.super_block = None;
         true
     }
 
     #[cfg(not(feature = "smp"))]
     #[inline]
-    pub(crate) fn reset_leaf(&mut self, mount: &Arc<dyn SuperBlock>, mode: InodeMode) {
+    pub(crate) fn reset_leaf(&mut self, mount: &Arc<dyn SuperBlock>, mode: InodeMode, uid: u32, gid: u32) {
         // All optional storage is empty by retire_leaf's contract. Replace
         // the complete identity, timestamps, owner, length and permissions.
-        self.inner = InodeInner::new(Some(Arc::downgrade(mount)), mode, 0);
+        self.inner.reset_regular(mount, mode, uid, gid);
     }
 
     /// Check the live mount flags and transfer the same mount reference
     /// into the new open file. No second downgrade/upgrade on this path.
     #[cfg(not(feature = "smp"))]
-    pub(crate) fn create_open(&self, mode: InodeMode, key: crate::fs::vfs::dentry::EntryName,
+    pub(crate) fn create_open(&self, mode: InodeMode, uid: u32, gid: u32, key: crate::fs::vfs::dentry::EntryName,
         parent: &Arc<dyn crate::fs::vfs::Dentry>)
         -> Result<(Arc<dyn crate::fs::vfs::Dentry>, Arc<dyn Inode>, Arc<dyn SuperBlock>), SysError>
     {
@@ -166,12 +165,14 @@ impl TmpInode {
             return Err(SysError::EROFS);
         }
         if self.quota.is_none() {
-            if let Some((child, inode)) = crate::fs::vfs::dentry::reuse_leaf(&key, parent, &mount, mode) {
+            if let Some((child, inode)) = crate::fs::vfs::dentry::reuse_leaf(&key, parent, &mount, mode, uid, gid) {
                 return Ok((child, inode, mount));
             }
         }
         let inode = Arc::try_new(Self::with_seals(weak.clone(), mode, None, self.quota.clone()))
             .map_err(|_| SysError::ENOMEM)?;
+        inode.inner.set_uid(uid);
+        inode.inner.set_gid(gid);
         let child = super::dentry::TmpDentry::new_child(key, parent, inode.clone())?;
         Ok((child, inode, mount))
     }
@@ -564,6 +565,10 @@ impl Drop for TmpInode {
 }
 
 impl Inode for TmpInode {
+    fn as_tmp(&self) -> Option<&TmpInode> { Some(self) }
+    #[cfg(not(feature = "smp"))]
+    fn unique_tmp(&mut self) -> Option<&mut TmpInode> { Some(self) }
+
     fn inode_inner(&self) -> &InodeInner {
         &self.inner
     }
