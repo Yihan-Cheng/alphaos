@@ -82,6 +82,21 @@ impl Page {
         self.frame.clone()
     }
     /// write the page at a specific offset
+    // The caller has verified a whole, page-aligned file region. Preserve
+    // bytewise semantics for unaligned user buffers with fast_copy.
+    #[inline(always)]
+    pub(super) fn read_full(&self, dst: &mut [u8; PAGE_SIZE]) {
+        let data = self.frame.range_ppn.get_slice::<u8>();
+        crate::utils::fast_copy(dst, &data[..PAGE_SIZE]);
+    }
+
+    #[inline(always)]
+    pub(super) fn write_full(&self, src: &[u8; PAGE_SIZE]) {
+        let data = self.frame.range_ppn.get_slice_mut::<u8>();
+        crate::utils::fast_copy(&mut data[..PAGE_SIZE], src);
+        self.set_dirty();
+    }
+
     /// this only will only be call when user try to write cached page
     /// so page should be set dirty and wait for Inode to flush itself
     /// as the page dont hold any info about the inode

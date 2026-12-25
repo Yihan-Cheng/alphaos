@@ -46,6 +46,25 @@ int main(void) {
         CHECK(lseek(alias, 0, SEEK_CUR) == wanted && lseek(fd,0,SEEK_SET)==0);
         CHECK(writev(alias,v,n) == wanted);
     }
+    // First destination overwrites both descriptors before the second copy.
+    struct iovec overlap[2]={{overlap,sizeof overlap},{dst,5}};
+    CHECK(lseek(fd,0,SEEK_SET)==0);
+    CHECK(readv(fd,overlap,2)==sizeof overlap+5);
+    CHECK(!memcmp(overlap,src,sizeof overlap) && !memcmp(dst,src+sizeof overlap,5));
+    unsigned char unaligned[sizeof(struct iovec)*2+1] __attribute__((aligned(8)));
+    struct iovec pair[2]={{p+4096,0},{dst,5}};
+    memcpy(unaligned+1,pair,sizeof pair);
+    CHECK(lseek(fd,0,SEEK_SET)==0);
+    CHECK(syscall(SYS_readv,fd,unaligned+1,2)==5 && !memcmp(dst,src,5));
+    CHECK(lseek(fd,0,SEEK_SET)==0 && syscall(SYS_writev,fd,unaligned+1,2)==5);
+    pair[0]=(struct iovec){dst,3};
+    pair[1]=(struct iovec){p+4095,2};
+    CHECK(readv(fd,pair,2)==-1 && errno==EFAULT && lseek(fd,0,SEEK_CUR)==5);
+    CHECK(writev(fd,pair,2)==-1 && errno==EFAULT && lseek(fd,0,SEEK_CUR)==5);
+    CHECK(lseek(fd,sizeof src-2,SEEK_SET)==sizeof src-2);
+    CHECK(readv(fd,v,2)==2 && !memcmp(dst,src+sizeof src-2,2));
+    CHECK(munmap(p,8192)==0);
+    puts("VECTOR PASS snapshot, unaligned, empty piece, second fault, offset and short read");
     CHECK(close(alias) == 0 && close(fd) == 0);
     fd=open(path,O_RDONLY);
     CHECK(fd>=0 && pwrite(fd,"!",1,0)==-1 && errno==EBADF);

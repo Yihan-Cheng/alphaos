@@ -13,7 +13,7 @@ use crate::{
     syscall::SysError,
 };
 
-use super::{socket::PollState, RCV_SHUTDOWN, SEND_SHUTDOWN, SHUTDOWN_MASK};
+use super::{socket::{PollState, SocketWaiters}, RCV_SHUTDOWN, SEND_SHUTDOWN, SHUTDOWN_MASK};
 
 pub(super) const LOOPBACK_TCP_BUF_LEN: usize = 1024 * 1024;
 // Short request/response pairs need only a small initial allocation.
@@ -33,10 +33,11 @@ struct LoopbackPair {
     s_wr_closed: bool,
     c_rd_closed: bool,
     s_rd_closed: bool,
-    c_read_waker: Option<Waker>,
-    c_write_waker: Option<Waker>,
-    s_read_waker: Option<Waker>,
-    s_write_waker: Option<Waker>,
+    c_read_waker: SocketWaiters,
+    c_write_waker: SocketWaiters,
+    s_read_waker: SocketWaiters,
+    s_write_waker: SocketWaiters,
+    hangup: SocketWaiters,
 }
 
 pub struct LoopbackEnd {
@@ -53,10 +54,11 @@ impl LoopbackEnd {
             s_wr_closed: false,
             c_rd_closed: false,
             s_rd_closed: false,
-            c_read_waker: None,
-            c_write_waker: None,
-            s_read_waker: None,
-            s_write_waker: None,
+            c_read_waker: SocketWaiters::Empty,
+            c_write_waker: SocketWaiters::Empty,
+            s_read_waker: SocketWaiters::Empty,
+            s_write_waker: SocketWaiters::Empty,
+            hangup: SocketWaiters::Empty,
         }));
         (
             Self { pair: pair.clone(), is_client: true },
@@ -115,13 +117,13 @@ impl LoopbackEnd {
                 // A small blocking write can wait for the reader to free
                 // enough space. No prefix is visible on Pending or EINTR.
                 // Larger and nonblocking writes still make partial progress.
-                if let Some(w) = waker { *self_w_waker = Some(w.clone()); }
+                if let Some(w) = waker { self_w_waker.register(w); }
                 (Err(SysError::EAGAIN), None)
             } else if let Some(n) = core::num::NonZeroUsize::new(tx.write(data)) {
                 (Ok(n.get()), peer_r_waker.take())
             } else {
                 if let Some(w) = waker {
-                    *self_w_waker = Some(w.clone());
+                    self_w_waker.register(w);
                 }
                 (Err(SysError::EAGAIN), None)
             }
@@ -162,7 +164,7 @@ impl LoopbackEnd {
                 (Ok(0), None)
             } else {
                 if let Some(w) = waker {
-                    *self_r_waker = Some(w.clone());
+                    self_r_waker.register(w);
                 }
                 (Err(SysError::EAGAIN), None)
             }
@@ -192,13 +194,13 @@ impl LoopbackEnd {
             Ok(0)
         } else {
             if let Some(w) = waker {
-                *self_r_waker = Some(w.clone());
+                self_r_waker.register(w);
             }
             Err(SysError::EAGAIN)
         }
     }
 
-    pub fn poll_state(&self, waker: &Waker) -> PollState {
+    pub fn poll_state(&self, waker: &Waker, read: bool, write: bool) -> PollState {
         let mut guard = self.pair.lock();
         let p = &mut *guard;
         let (local_rd, local_wr) = if self.is_client {
@@ -226,15 +228,14 @@ impl LoopbackEnd {
             )
         };
 
-        let readable = local_rd || !rx.is_empty() || peer_wr_closed;
-        let writable = local_wr || !tx.is_full() || peer_rd_closed;
-        let hangup = peer_wr_closed && peer_rd_closed;
-        if !readable {
-            *self_r_waker = Some(waker.clone());
-        }
-        if !writable {
-            *self_w_waker = Some(waker.clone());
-        }
+        let readable = read && (local_rd || !rx.is_empty() || peer_wr_closed);
+        let writable = write && (local_wr || !tx.is_full() || peer_rd_closed);
+        let hangup = (peer_wr_closed && peer_rd_closed) || (local_rd && local_wr);
+        if read && !readable { self_r_waker.register(waker); }
+        if write && !writable { self_w_waker.register(waker); }
+        // A close-only poll is independent of ordinary data and space. A
+        // full shutdown on either endpoint is visible to both sides.
+        if !read && !write && !hangup { p.hangup.register(waker); }
         PollState { readable, writable, hangup }
     }
 
@@ -242,7 +243,7 @@ impl LoopbackEnd {
         // A dup or fork can shut down this very endpoint while another
         // task is sleeping on it. Wake both ends of each closed direction,
         // leaving the opposite direction's registrations intact.
-        let mut wake = [None, None, None, None];
+        let mut wake = [None, None, None, None, None];
         {
             let mut p = self.pair.lock();
             if mask & RCV_SHUTDOWN != 0 {
@@ -266,6 +267,9 @@ impl LoopbackEnd {
                     wake[2] = p.s_write_waker.take();
                     wake[3] = p.c_read_waker.take();
                 }
+            }
+            if (p.c_rd_closed && p.c_wr_closed) || (p.s_rd_closed && p.s_wr_closed) {
+                wake[4] = p.hangup.take();
             }
         }
         for w in wake.into_iter().flatten() { w.wake(); }

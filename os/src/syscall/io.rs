@@ -106,6 +106,62 @@ where
     ready
 }
 
+// A small, ready poll needs no heap-backed wait set. Resolve the full
+// snapshot before copyout. Unsupported drivers, real mask changes and
+// waits use sys_ppoll, which owns all references across suspension.
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+pub(crate) fn try_poll_ready(fds: usize, n: usize, timeout: usize, mask: usize)
+    -> Option<SysResult>
+{
+    const LIMIT: usize = 8;
+    if mask != 0 || n == 0 || n > LIMIT || fds % align_of::<PollFd>() != 0 {
+        return None;
+    }
+    let task = current_task()?;
+    let now = match poll_timeout(timeout) {
+        Ok(t) => t.is_some_and(|s| s.is_zero()),
+        Err(e) => return Some(Err(e)),
+    };
+    // Check before forming a reference. The table may abut a guard page.
+    let mut local = [PollFd { fd: -1, events: PollEvents::empty(), revents: PollEvents::empty() }; LIMIT];
+    let slots = &mut local[..n];
+    {
+        let mut vm = task.get_vm_space().lock();
+        let ptr = UserSliceRaw::new(fds as *const PollFd, n);
+        let Some(src) = ptr.ensure_read(&mut vm) else { return Some(Err(SysError::EFAULT)); };
+        slots.copy_from_slice(src.to_ref());
+    }
+    let w = task.waker_ref().as_ref()?;
+    let ready = task.with_fd_table(|table| {
+        let mut count = 0;
+        for slot in slots.iter_mut() {
+            slot.revents = if slot.fd < 0 {
+                PollEvents::empty()
+            } else if let Ok(file) = table.get_file_ref(slot.fd as usize) {
+                let events = slot.events | PollEvents::HUP | PollEvents::ERR;
+                if file.uses_default_poll() {
+                    events & (PollEvents::IN | PollEvents::OUT)
+                } else {
+                    file.poll_now(w, events)? & events
+                }
+            } else {
+                PollEvents::INVAL
+            };
+            count += (!slot.revents.is_empty()) as isize;
+        }
+        Some(count)
+    })?;
+    if ready == 0 && !now { return None; }
+    let mut vm = task.get_vm_space().lock();
+    let Some(dst) = UserSliceRaw::new(fds as *mut PollFd, n).ensure_write(&mut vm)
+        else { return Some(Err(SysError::EFAULT)); };
+    for (out, slot) in dst.to_mut().iter_mut().zip(slots) {
+        out.revents = slot.revents;
+    }
+    Some(Ok(ready))
+}
+
 /// Wait for the requested poll events and copy results back to their original slots.
 pub async fn sys_ppoll(fds: usize, nfds: usize, timeout_ts: usize, sigmask: usize, sigset_size: usize) -> SysResult {
     if nfds > crate::task::fs::MAX_FDS { return Err(SysError::EINVAL); }
@@ -180,6 +236,74 @@ fn select_regular(
     Some(Ok(ready))
 }
 
+// Snapshot both fd sets before any result is written. One-word select
+// covers small socket and pipe sets without allocating or clearing full
+// fd_set arrays. A non-null signal mask or a non-ready blocking set
+// still needs the interruptible wait in sys_pselect6.
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+fn select_word(nfds: usize, rd: usize, wr: usize, timeout: usize, mask: usize)
+    -> Option<SysResult>
+{
+    let task = current_task().unwrap();
+    let mut vm = task.get_vm_space().lock();
+    if mask != 0 {
+        let desc = UserPtrRaw::new(mask as *const [usize; 2]).ensure_read(&mut vm)?;
+        if desc.to_ref()[0] != 0 { return None; }
+    }
+    let valid = u64::MAX >> (64 - nfds);
+    let mut input = |ptr: usize| -> Option<u64> {
+        if ptr == 0 { return Some(0); }
+        let bits = UserPtrRaw::new(ptr as *const u64).ensure_read(&mut vm)?;
+        Some(*bits.to_ref() & valid)
+    };
+    let (read, write) = (input(rd)?, input(wr)?);
+    let immediate = if timeout == 0 { false } else {
+        let spec = UserPtrRaw::new(timeout as *const TimeSpec).ensure_read(&mut vm)?;
+        let spec = spec.to_ref();
+        if !spec.is_valid() { return Some(Err(SysError::EINVAL)); }
+        spec.tv_sec == 0 && spec.tv_nsec == 0
+    };
+    drop(vm);
+    let waker = task.waker_ref().as_ref()?;
+    let (r, w) = match task.with_fd_table(|table| {
+        let defaults = table.default_poll_word(0);
+        let (mut r, mut w) = (defaults & read, defaults & write);
+        let mut scan = (read | write) & !defaults;
+        while scan != 0 {
+            let fd = scan.trailing_zeros() as usize;
+            scan &= scan - 1;
+            let bit = 1u64 << fd;
+            let Ok(file) = table.get_file_ref(fd) else { return Some(Err(SysError::EBADF)); };
+            if file.uses_default_poll() {
+                r |= read & bit;
+                w |= write & bit;
+                continue;
+            }
+            let mut events = PollEvents::empty();
+            if bit & read != 0 { events.insert(PollEvents::IN); }
+            if bit & write != 0 { events.insert(PollEvents::OUT); }
+            let ready = file.poll_now(waker, events)?;
+            if ready.intersects(PollEvents::IN | PollEvents::HUP | PollEvents::ERR) { r |= read & bit; }
+            if ready.intersects(PollEvents::OUT | PollEvents::ERR) { w |= write & bit; }
+        }
+        Some(Ok((r, w)))
+    })? {
+        Ok(sets) => sets,
+        Err(e) => return Some(Err(e)),
+    };
+    if r | w == 0 && !immediate { return None; }
+    let mut vm = task.get_vm_space().lock();
+    for (ptr, bits) in [(rd, r), (wr, w)] {
+        if ptr != 0 {
+            let Some(out) = UserPtrRaw::new(ptr as *mut u64).ensure_write(&mut vm)
+                else { return Some(Err(SysError::EFAULT)); };
+            out.write(bits);
+        }
+    }
+    Some(Ok((r.count_ones() + w.count_ones()) as isize))
+}
+
 /// Return immediately if every bit can be resolved synchronously.
 pub fn try_sync_pselect6(
     nfds: i32,
@@ -200,6 +324,12 @@ pub fn try_sync_pselect6(
     let task = current_task().unwrap();
     let nfds = nfds as usize;
     let bytes = nfds.div_ceil(usize::BITS as usize) * size_of::<usize>();
+    #[cfg(not(feature = "smp"))]
+    if nfds <= 64 && exceptfds_ptr == 0
+        && (readfds_ptr | writefds_ptr | timeout_ptr | sigmask_ptr) & 7 == 0
+    {
+        return select_word(nfds, readfds_ptr, writefds_ptr, timeout_ptr, sigmask_ptr);
+    }
     #[cfg(not(feature = "smp"))]
     if nfds <= 256 && exceptfds_ptr == 0 && ((readfds_ptr == 0) != (writefds_ptr == 0))
         && (readfds_ptr | writefds_ptr | timeout_ptr | sigmask_ptr) & 7 == 0

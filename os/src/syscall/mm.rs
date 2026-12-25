@@ -188,7 +188,7 @@ pub fn sys_mmap(
         MmapFlags::MAP_PRIVATE => {
             if flags.contains(MmapFlags::MAP_ANONYMOUS) {
                 let start_va =
-                    task.with_mut_vm_space(|m| m.alloc_anon_area(addr, length, perm, flags, None))?;
+                    task.with_mut_vm_space(|m| m.mmap_private_anon(addr, length, perm, flags))?;
                 // log::info!("[sys_mmap] private anonymous: {:?}", start_va);
                 Ok(start_va.0 as _)
             } else {

@@ -12,6 +12,19 @@ pub struct RingBuffer {
     limit: usize,
 }
 
+// Keep short synchronous transfers out of the general bulk-copy frame.
+// Both slices have length n. Use byte copies even on unaligned user VAs.
+#[inline(always)]
+fn copy_segment(dst: &mut [u8], src: &[u8]) {
+    match src.len() {
+        1 => dst[0] = src[0],
+        2 => dst[..2].copy_from_slice(&src[..2]),
+        4 => dst[..4].copy_from_slice(&src[..4]),
+        8 => dst[..8].copy_from_slice(&src[..8]),
+        _ => fast_copy(dst, src),
+    }
+}
+
 impl RingBuffer {
     pub fn new(len: usize) -> Self {
         Self::stream(len, len)
@@ -41,14 +54,7 @@ impl RingBuffer {
         self.used
     }
 
-    /// Reserve a complete atomic write before exposing any bytes.
-    #[inline]
-    pub(crate) fn ensure_room(&mut self, len: usize) -> bool {
-        if len > self.limit - self.used { return false; }
-        if self.used + len > self.arr.len() { self.grow(self.used + len); }
-        self.used + len <= self.arr.len()
-    }
-
+    #[cold]
     fn grow(&mut self, need: usize) {
         let size = need.next_power_of_two().min(self.limit);
         // On pressure, apply backpressure at the existing capacity. A full
@@ -68,21 +74,22 @@ impl RingBuffer {
         self.head = 0;
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn read(&mut self, buf: &mut [u8]) -> usize {
         let n = self.used.min(buf.len());
         if n == 0 {
             return 0;
         }
         if self.head == 0 && n == self.used {
-            if n <= 8 {
-                unsafe { core::ptr::copy_nonoverlapping(self.arr.as_ptr(), buf.as_mut_ptr(), n); }
-            } else {
-                fast_copy(&mut buf[..n], &self.arr[..n]);
-            }
+            copy_segment(&mut buf[..n], &self.arr[..n]);
             self.used = 0;
             return n;
         }
+        self.read_partial(buf, n)
+    }
+
+    #[inline(never)]
+    fn read_partial(&mut self, buf: &mut [u8], n: usize) -> usize {
         let first = n.min(self.arr.len() - self.head);
         fast_copy(&mut buf[..first], &self.arr[self.head..self.head + first]);
         if first < n {
@@ -100,24 +107,39 @@ impl RingBuffer {
 
     #[inline]
     pub fn write(&mut self, buf: &[u8]) -> usize {
-        let mut n = buf.len().min(self.limit - self.used);
+        self.write_inner(buf, false)
+    }
+
+    /// Do not expose a partial prefix on a full pipe or a failed grow.
+    #[inline]
+    pub(crate) fn write_atomic(&mut self, buf: &[u8]) -> usize {
+        self.write_inner(buf, true)
+    }
+
+    #[inline(always)]
+    fn write_inner(&mut self, buf: &[u8], atomic: bool) -> usize {
+        // Draining the FIFO resets head to zero and allocated capacity
+        // never exceeds the logical limit. A single check suffices here.
+        if self.used == 0 && buf.len() <= self.arr.len() {
+            copy_segment(&mut self.arr[..buf.len()], buf);
+            self.used = buf.len();
+            return self.used;
+        }
+        self.write_tail(buf, atomic)
+    }
+
+    #[inline(never)]
+    fn write_tail(&mut self, buf: &[u8], atomic: bool) -> usize {
+        let room = self.limit - self.used;
+        if atomic && buf.len() > room { return 0; }
+        let mut n = buf.len().min(room);
         if self.used + n > self.arr.len() {
             self.grow(self.used + n);
-            n = n.min(self.arr.len() - self.used);
+            let allocated = self.arr.len() - self.used;
+            if atomic && n > allocated { return 0; }
+            n = n.min(allocated);
         }
-        if n == 0 {
-            return 0;
-        }
-        if self.used == 0 {
-            if n <= 8 {
-                unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), self.arr.as_mut_ptr(), n); }
-            } else {
-                fast_copy(&mut self.arr[..n], &buf[..n]);
-            }
-            self.head = 0;
-            self.used = n;
-            return n;
-        }
+        if n == 0 { return 0; }
         let mut tail = self.head + self.used;
         if tail >= self.arr.len() {
             tail -= self.arr.len();

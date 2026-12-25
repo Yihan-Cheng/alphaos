@@ -84,5 +84,29 @@ int main(void) {
         CHECK(syscall(SYS_brk,base)==base);
     }
     puts("HEAP PASS 128 growth steps, shrink and zero on reuse");
+    const unsigned steps[]={1,1,5,9,13,17,32,33};
+    for(int pass=0; pass<2; ++pass) {
+        unsigned long end=start;
+        for(size_t i=0;i<sizeof steps/sizeof steps[0];++i) {
+            unsigned long next=end+steps[i]*4096UL;
+            CHECK(syscall(SYS_brk,next)==next);
+            volatile unsigned char *tail=(void *)(next-16);
+            CHECK(!tail[0] && !tail[15]);
+            tail[0]=0x52; tail[15]=0x78;
+            end=next;
+        }
+        unsigned long cursor=start;
+        for(size_t i=0;i<sizeof steps/sizeof steps[0];++i) {
+            for(unsigned j=0;j<steps[i];++j,cursor+=4096) {
+                volatile unsigned char *page=(void *)cursor;
+                CHECK(!page[0] && !page[4079]);
+                CHECK(page[4080]==(j+1==steps[i]?0x52:0));
+                CHECK(page[4095]==(j+1==steps[i]?0x78:0));
+                page[0]=0xaf;
+            }
+        }
+        CHECK(syscall(SYS_brk,base)==base);
+    }
+    puts("HEAP TAIL PASS 1-33 page steps, zero holes, shrink and regrow");
     return 0;
 }

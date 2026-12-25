@@ -175,8 +175,11 @@ impl TrapContextHal for TrapContext {
     
     #[inline]
     fn mark_fx_save(&mut self) {
-        self.user_fx.need_save |= (self.sstatus.fs() == FS::Dirty) as u8;
-        self.user_fx.signal_dirty |= (self.sstatus.fs() == FS::Dirty) as u8;
+        // A clean return must not clear pending state from an older trap.
+        if self.sstatus.fs() == FS::Dirty {
+            self.user_fx.need_save = 1;
+            self.user_fx.signal_dirty = 1;
+        }
     }
     
     #[inline]

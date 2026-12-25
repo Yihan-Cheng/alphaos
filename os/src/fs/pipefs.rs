@@ -28,17 +28,23 @@ struct PipeWaiters {
 }
 
 impl PipeWaiters {
+    #[inline]
     fn register(&mut self, waker: &Waker) {
         match &self.first {
             None => self.first = Some(waker.clone()),
             Some(first) if first.will_wake(waker) => {}
-            Some(_) if !self.more.iter().any(|w| w.will_wake(waker)) => {
-                self.more.push(waker.clone());
-            }
-            _ => {}
+            Some(_) => self.register_extra(waker),
         }
     }
 
+    #[inline(never)]
+    fn register_extra(&mut self, waker: &Waker) {
+        if !self.more.iter().any(|w| w.will_wake(waker)) {
+            self.more.push(waker.clone());
+        }
+    }
+
+    #[inline(never)]
     fn wake(self) {
         if let Some(waker) = self.first {
             waker.wake();
@@ -175,9 +181,11 @@ impl PipeFile {
         if write && meta.is_read_closed { return None; }
         let n = meta.ring_buffer.transfer(vm, addr, len, write)?;
         let peer = if write { &mut meta.read_waker } else { &mut meta.write_waker };
-        let wake = core::mem::take(peer);
-        drop(meta);
-        wake.wake();
+        if peer.first.is_some() {
+            let wake = core::mem::take(peer);
+            drop(meta);
+            wake.wake();
+        }
         Some(n)
     }
 
@@ -248,8 +256,8 @@ impl PollIo for PipeFile {
         }
         // Writes through PIPE_BUF are indivisible, even when the FIFO
         // contains both shared pages and an ordinary byte tail.
-        let n = if buf.len() <= crate::config::PAGE_SIZE && !meta.ring_buffer.ensure_room(buf.len()) {
-            0
+        let n = if buf.len() <= crate::config::PAGE_SIZE {
+            meta.ring_buffer.write_atomic(buf)
         } else {
             meta.ring_buffer.write(buf)
         };
@@ -280,6 +288,14 @@ impl PollIo for PipeFile {
 #[async_trait]
 impl File for PipeFile {
     fn poll_io(&self) -> Option<&dyn PollIo> { Some(self) }
+
+    #[inline]
+    fn checked_stream(&self, write: bool) -> Result<super::vfs::file::StreamTarget<'_>, SysError> {
+        if write == self.operate || self.inner.flags.load().contains(OpenFlags::O_PATH) {
+            return Err(SysError::EBADF);
+        }
+        Ok(super::vfs::file::StreamTarget::Deferred(Some(self)))
+    }
 
     fn file_inner(&self) ->  &FileInner {
         &self.inner

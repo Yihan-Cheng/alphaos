@@ -182,6 +182,22 @@ impl FdTable {
         self.fd_table.clear();
     }
 
+    // Fresh opens always target an empty slot. Publish a file and its
+    // poll bit with one lookup, retaining put_file for replacements.
+    #[inline]
+    pub(crate) fn install(&mut self, info: FdInfo) -> Result<usize, SysError> {
+        let fd = self.alloc_fd()?;
+        debug_assert!(self.fd_table[fd].is_none());
+        if fd < MAX_FDS {
+            let bit = 1 << (fd % 64);
+            let word = &mut self.default_poll[fd / 64];
+            if info.file.uses_default_poll() { *word |= bit; } else { *word &= !bit; }
+        }
+        self.fd_table[fd] = Some(info);
+        self.first_free = fd + 1;
+        Ok(fd)
+    }
+
     /// put the file into given fd slot
     pub fn put_file(&mut self, fd: usize, fd_info: FdInfo) -> Result<(), SysError> {
         if fd >= self.fd_table.len() {
@@ -339,12 +355,12 @@ impl From<OpenFlags> for FdFlags {
 impl TaskControlBlock {
     /// get the current working dir
     pub fn cwd(&self) -> Arc<dyn Dentry> {
-        self.cwd.lock().clone()
+        self.fs.cwd.lock().clone()
     } 
     /// change the current working dir
     pub fn set_cwd(&self, dentry: Arc<dyn Dentry>) {
         log::debug!("switching task {}'s cwd to {}", self.gettid(), dentry.path());
-        *self.cwd.lock() = dentry;
+        *self.fs.cwd.lock() = dentry;
     }
     
     

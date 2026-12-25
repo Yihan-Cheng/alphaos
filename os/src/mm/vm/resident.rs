@@ -36,6 +36,19 @@ impl Resident {
     #[inline]
     pub(super) fn is_empty(&self) -> bool { self.len() == 0 }
 
+    // Only for mappings already detached from their address space.
+    // mremap must retain its owners and therefore never calls this.
+    #[inline]
+    pub(super) fn retire_batch(&mut self) {
+        #[cfg(not(feature = "smp"))]
+        if let Self::Linear { slots, live, .. } = self {
+            if *live >= 16 {
+                crate::mm::allocator::release_detached(slots);
+                *live = 0;
+            }
+        }
+    }
+
     pub(super) fn clear(&mut self) {
         match self {
             Self::Linear { slots, live, .. } => {
@@ -93,7 +106,9 @@ impl Resident {
             {
                 return false;
             }
-            while slots.len() < n { slots.push(None); }
+            // Capacity is already reserved. Initialize a sparse gap in
+            // one pass, without a capacity check on every empty slot.
+            slots.resize_with(n, || None);
         }
         true
     }

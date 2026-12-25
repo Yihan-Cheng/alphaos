@@ -53,6 +53,7 @@ struct MountedBlock(Option<Ext4BlockWrapper<Disk>>);
 impl Drop for MountedBlock {
     fn drop(&mut self) {
         let _access = AccessGuard::new();
+        super::inode::namespace_change();
         drop(self.0.take());
     }
 }
@@ -91,6 +92,7 @@ impl Ext4SuperBlock {
         read_only: bool, journal: bool,
     ) -> Result<Arc<dyn SuperBlock>, SysError> {
         let _access = AccessGuard::new();
+        super::inode::namespace_change();
         let mut block = Ext4BlockWrapper::<Disk>::mount(disk, mount_point, device_name, read_only)
             .map_err(SysError::from_i32)?;
         let path = CString::new(mount_point).map_err(|_| SysError::EINVAL)?;

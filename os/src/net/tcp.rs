@@ -65,8 +65,9 @@ pub struct TcpSocket {
     shutdown_flag: UPSafeCell<u8>,
     /// reuse addr flag
     reuse_addr_flag: AtomicBool,
-    /// timeout flag
-    pub timeout: SpinNoIrqLock<Option<TimeVal>>,
+    // The common untimed path avoids disabling interrupts to examine None.
+    timeout_enabled: AtomicBool,
+    timeout: SpinNoIrqLock<Option<TimeVal>>,
 }
 
 unsafe impl Send for TcpSocket {}
@@ -85,6 +86,7 @@ impl TcpSocket {
             reset_reported: AtomicBool::new(false),
             shutdown_flag: UPSafeCell::const_new(0),
             reuse_addr_flag: AtomicBool::new(false),
+            timeout_enabled: AtomicBool::new(false),
             timeout: SpinNoIrqLock::new(None),
         }
     }
@@ -100,6 +102,7 @@ impl TcpSocket {
             reset_reported: AtomicBool::new(false),
             shutdown_flag: UPSafeCell::const_new(0),
             reuse_addr_flag: AtomicBool::new(false),
+            timeout_enabled: AtomicBool::new(false),
             timeout: SpinNoIrqLock::new(None),
         }
     }
@@ -115,6 +118,7 @@ impl TcpSocket {
             reset_reported: AtomicBool::new(false),
             shutdown_flag: UPSafeCell::const_new(0),
             reuse_addr_flag: AtomicBool::new(false),
+            timeout_enabled: AtomicBool::new(false),
             timeout: SpinNoIrqLock::new(None),
         }
     }
@@ -146,9 +150,10 @@ impl TcpSocket {
             return core::task::Poll::Ready(Err(SysError::ENOTCONN));
         }
         let lb = self.loopback_ref().unwrap();
-        match lb.try_recv(buf, Some(cx.waker())) {
+        let nonblock = self.nonblock();
+        match lb.try_recv(buf, (!nonblock).then_some(cx.waker())) {
             Ok(n) => core::task::Poll::Ready(Ok(n)),
-            Err(SysError::EAGAIN) if self.nonblock() => core::task::Poll::Ready(Err(SysError::EAGAIN)),
+            Err(SysError::EAGAIN) if nonblock => core::task::Poll::Ready(Err(SysError::EAGAIN)),
             Err(SysError::EAGAIN) => core::task::Poll::Pending,
             Err(e) => core::task::Poll::Ready(Err(e)),
         }
@@ -168,9 +173,10 @@ impl TcpSocket {
             return core::task::Poll::Ready(Err(SysError::ENOTCONN));
         }
         let lb = self.loopback_ref().unwrap();
-        match lb.try_send(buf, Some(cx.waker()), !self.nonblock()) {
+        let nonblock = self.nonblock();
+        match lb.try_send(buf, (!nonblock).then_some(cx.waker()), !nonblock) {
             Ok(n) => core::task::Poll::Ready(Ok(n)),
-            Err(SysError::EAGAIN) if self.nonblock() => core::task::Poll::Ready(Err(SysError::EAGAIN)),
+            Err(SysError::EAGAIN) if nonblock => core::task::Poll::Ready(Err(SysError::EAGAIN)),
             Err(SysError::EAGAIN) => core::task::Poll::Pending,
             Err(e) => core::task::Poll::Ready(Err(e)),
         }
@@ -288,12 +294,18 @@ impl TcpSocket {
     }
 
     /// get timeout
+    #[inline]
     pub fn get_timeout(&self) -> Option<TimeVal> {
+        if !self.timeout_enabled.load(Ordering::Acquire) { return None; }
         *self.timeout.lock()
     }
     /// set timeout
     pub fn set_timeout(&self, timeout: Option<TimeVal>) {
-        *self.timeout.lock() = timeout;
+        let mut value = self.timeout.lock();
+        *value = timeout;
+        // Publish while holding the writer lock so racing setters cannot
+        // leave the fast path out of sync with the stored value.
+        self.timeout_enabled.store(value.is_some(), Ordering::Release);
     }
 }
 
@@ -936,9 +948,10 @@ impl TcpSocket {
             } 
         })
     }
-    pub(super) fn poll_local_stream(&self, waker: &core::task::Waker) -> Option<PollState> {
+    pub(super) fn poll_local_stream(&self, waker: &core::task::Waker,
+        read: bool, write: bool) -> Option<PollState> {
         if matches!(self.state(), SocketState::Connected) {
-            self.loopback_ref().map(|lb| lb.poll_state(waker))
+            self.loopback_ref().map(|lb| lb.poll_state(waker, read, write))
         } else {
             None
         }
@@ -947,7 +960,7 @@ impl TcpSocket {
     async fn poll_stream(&self) -> PollState {
         let waker = get_waker().await;
         if let Some(lb) = self.loopback_ref() {
-            return lb.poll_state(&waker);
+            return lb.poll_state(&waker, true, true);
         }
         let handle = unsafe {
             self.handle.get().read().unwrap()

@@ -16,10 +16,9 @@ pub struct TimeRecorder {
     user_time: usize,
     /// kernel time duration
     kernel_time: usize,
-    /// kernel time start
-    kernel_start: usize,
-    /// user time start
-    user_start: usize,
+    /// Most recent mode transition or switch-in. The running task
+    /// alternates kernel/user intervals and never accrues both at once.
+    interval_start: usize,
     /// for a parent task need to record the child task's time
     /// child user time Duration
     child_user_time: Duration,
@@ -33,8 +32,7 @@ impl TimeRecorder {
         Self {
             user_time: 0,
             kernel_time: 0,
-            kernel_start: 0,
-            user_start: 0,
+            interval_start: 0,
             child_user_time: Duration::ZERO,
             child_kernel_time: Duration::ZERO,
         }
@@ -58,8 +56,8 @@ impl TimeRecorder {
     pub fn kernel_time(&self) -> Duration {
         let now = Timer::read();
         super::update_coarse_ticks(now);
-        let extra = if self.kernel_start != 0 && now > self.kernel_start {
-            now - self.kernel_start
+        let extra = if self.interval_start != 0 && now > self.interval_start {
+            now - self.interval_start
         } else {
             0
         };
@@ -77,27 +75,30 @@ impl TimeRecorder {
     /// for switch_to_current_task recording 
     #[inline(always)]
     pub fn record_switch_in(&mut self) {
-        self.kernel_start = super::get_coarse_time_ticks();
+        self.interval_start = super::get_coarse_time_ticks();
     }
     /// for switch_out_current_task recording
     #[inline(always)]
     pub fn record_switch_out(&mut self) {
         let current_time = super::get_coarse_time_ticks();
-        self.kernel_time += current_time.saturating_sub(self.kernel_start);
+        self.kernel_time += current_time.saturating_sub(self.interval_start);
     }
     /// for trap recording: from user to kernel
     #[inline(always)]
     pub fn record_trap(&mut self){
         let current_time = super::get_coarse_time_ticks();
-        self.kernel_start = current_time;
-        self.user_time += current_time.saturating_sub(self.user_start);
+        if self.interval_start != current_time {
+            self.user_time += current_time.saturating_sub(self.interval_start);
+            self.interval_start = current_time;
+        }
     }
     /// for trap_return recording: form kernel to user
     #[inline(always)]
     pub fn record_trap_return(&mut self){
         let current_time = super::get_coarse_time_ticks();
-        // Only charge time since trap entry or the latest resumption.
-        self.kernel_time += current_time.saturating_sub(self.kernel_start);
-        self.user_start = current_time;
+        if self.interval_start != current_time {
+            self.kernel_time += current_time.saturating_sub(self.interval_start);
+            self.interval_start = current_time;
+        }
     }
 }

@@ -66,6 +66,23 @@ pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
             return;
         }
     }
+    // Do this before alignment peeling. The assembly only performs
+    // scalar loads/stores and accesses exactly the specified byte range.
+    #[cfg(target_arch = "riscv64")]
+    if len >= 512 {
+        let aligned = (d as usize | s as usize) & 7 == 0;
+        #[cfg(not(feature = "smp"))]
+        let aligned = aligned || zero_rv64::unaligned_ram();
+        if aligned {
+            unsafe extern "C" {
+                fn alpha_copy_rv64(dst: *mut u8, src: *const u8, size: usize);
+            }
+            let bytes = len & !511;
+            unsafe { alpha_copy_rv64(d, s, bytes); }
+            if bytes != len { dst[bytes..].copy_from_slice(&src[bytes..]); }
+            return;
+        }
+    }
     if len >= 72 && ((d as usize) & 7) == ((s as usize) & 7) {
         let prefix = (8 - ((d as usize) & 7)) & 7;
         if prefix != 0 {
@@ -80,18 +97,6 @@ pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
     if len >= 64 && (((d as usize) | (s as usize)) & 7) == 0 {
         let mut rem = len;
         unsafe {
-            #[cfg(target_arch = "riscv64")]
-            if rem >= 512 {
-                unsafe extern "C" {
-                    fn alpha_copy_rv64(dst: *mut u8, src: *const u8, size: usize);
-                }
-                let bytes = rem & !511;
-                alpha_copy_rv64(d, s, bytes);
-                rem -= bytes;
-                if rem == 0 { return; }
-                d = d.add(bytes);
-                s = s.add(bytes);
-            }
             while rem >= 128 {
                 let d64 = d as *mut u64;
                 let s64 = s as *const u64;

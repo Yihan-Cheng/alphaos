@@ -428,6 +428,9 @@ int ext4_mode_set(const char *path, uint32_t mode);
  * @return  Standard error code.*/
 int ext4_mode_get(const char *path, uint32_t *mode);
 
+/** AlphaOS: return the mode and length of the same inode, no link following. */
+int ext4_mode_size_get(const char *path, uint32_t *mode, uint64_t *size);
+
 /**@brief Change file owner and group.
  *
  * @param path Path to file/dir/link.

@@ -1,7 +1,5 @@
 //!Implementation of [`PidAllocator`]
-use crate::sync::UPSafeCell;
 use alloc::vec::Vec;
-use lazy_static::*;
 use crate::sync::mutex::SpinNoIrqLock;
 
 use super::INITPROC_PID;
@@ -15,6 +13,9 @@ pub type PGid = Tid;
 ///Tid Allocator struct
 pub struct TidAllocator {
     current: usize,
+    // Keep the LIFO top inline. It is outside both recycled and
+    // free_bits and is checked separately for double releases.
+    top: Option<usize>,
     recycled: Vec<usize>,
     // One membership bit per issued ID. Provisioned on first issue,
     // so the duplicate check in Drop never grows or scans a list.
@@ -23,15 +24,20 @@ pub struct TidAllocator {
 
 impl TidAllocator {
     ///Create an empty `TidAllocator`
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         TidAllocator {
             current: INITPROC_PID,
+            top: None,
             recycled: Vec::new(),
             free_bits: Vec::new(),
         }
     }
     ///Allocate a tid
+    #[inline]
     pub fn alloc(&mut self) -> TidHandle {
+        if let Some(tid) = self.top.take() {
+            return TidHandle(tid);
+        }
         if let Some(tid) = self.recycled.pop() {
             let (word, bit) = Self::slot(tid);
             debug_assert_ne!(self.free_bits[word] & bit, 0);
@@ -54,19 +60,21 @@ impl TidAllocator {
     }
 
     /// Return each ID exactly once, retaining the existing reuse order.
+    #[inline]
     pub fn dealloc(&mut self, pid: usize) {
         assert!((INITPROC_PID..self.current).contains(&pid));
         let (word, bit) = Self::slot(pid);
-        assert_eq!(self.free_bits[word] & bit, 0, "pid {} has been deallocated!", pid);
-        self.free_bits[word] |= bit;
-        self.recycled.push(pid);
+        assert!(self.top != Some(pid) && self.free_bits[word] & bit == 0,
+            "pid {} has been deallocated!", pid);
+        if let Some(previous) = self.top.replace(pid) {
+            let (word, bit) = Self::slot(previous);
+            self.free_bits[word] |= bit;
+            self.recycled.push(previous);
+        }
     }
 }
 
-lazy_static! {
-    pub static ref TID_ALLOCATOR: SpinNoIrqLock<TidAllocator> =
-    SpinNoIrqLock::new(TidAllocator::new()) ;
-}
+static TID_ALLOCATOR: SpinNoIrqLock<TidAllocator> = SpinNoIrqLock::new(TidAllocator::new());
 ///Bind pid lifetime to `PidHandle`
 pub struct TidHandle(pub usize);
 

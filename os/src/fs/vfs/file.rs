@@ -93,19 +93,43 @@ pub trait PollIo: Sync {
     fn poll_write(&self, cx: &mut core::task::Context<'_>, buf: &[u8]) -> Poll<Result<usize, SysError>>;
 }
 
+/// A stream which never needs to wait or subscribe to a wakeup. The same
+/// operations also implement PollIo for callers using the asynchronous API.
+pub trait ImmediateIo: Sync {
+    fn read_now(&self, buf: &mut [u8]) -> Result<usize, SysError>;
+    fn write_now(&self, buf: &[u8]) -> Result<usize, SysError>;
+}
+
+impl<T: ImmediateIo> PollIo for T {
+    fn poll_read(&self, _: &mut core::task::Context<'_>, buf: &mut [u8]) -> Poll<Result<usize, SysError>> {
+        Poll::Ready(self.read_now(buf))
+    }
+
+    fn poll_write(&self, _: &mut core::task::Context<'_>, buf: &[u8]) -> Poll<Result<usize, SysError>> {
+        Poll::Ready(self.write_now(buf))
+    }
+}
+
+/// Borrowed only for the initial operation while the descriptor is stable.
+pub enum StreamTarget<'a> {
+    Immediate(&'a dyn ImmediateIo),
+    Deferred(Option<&'a dyn PollIo>),
+}
+
 #[async_trait]
 /// File trait
 pub trait File: Send + Sync + DowncastSync {
     fn poll_io(&self) -> Option<&dyn PollIo> { None }
-    /// Called only with exclusive ownership of a closed description.
+    /// Narrow the owning reference before testing for exclusive access.
+    /// This conversion alone never authorizes closing or recycling.
     #[cfg(not(feature = "smp"))]
-    fn reusable_tmp(&mut self) -> Option<&mut crate::fs::tmpfs::file::TmpFile> { None }
+    fn into_tmp_file(self: Arc<Self>) -> Option<Arc<crate::fs::tmpfs::file::TmpFile>> { None }
     /// Resolve the access check and the initial poll target in one dispatch.
     /// A missing target still requires the normal asynchronous operation.
     #[inline]
-    fn checked_stream(&self, write: bool) -> Result<Option<&dyn PollIo>, SysError> {
+    fn checked_stream(&self, write: bool) -> Result<StreamTarget<'_>, SysError> {
         if !self.allows_stream(write) { return Err(SysError::EBADF); }
-        Ok(self.poll_io())
+        Ok(StreamTarget::Deferred(self.poll_io()))
     }
     /// Optional synchronous pread/pwrite fast-path avoiding `async_trait` heap allocation.
     fn sync_read_at(&self, _offset: usize, _buf: &mut [u8]) -> Option<Result<usize, SysError>> { None }

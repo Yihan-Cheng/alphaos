@@ -1,5 +1,5 @@
-# RV64GC only. Both ranges are aligned, checked, non-overlapping, and
-# have a positive length divisible by 512. Use only caller-saved GPRs.
+# Checked non-overlapping RAM ranges, both aligned or Zicclsm present.
+# Length is a positive multiple of 512. Use only caller-saved GPRs.
 .text
 .balign 4
 .global alpha_copy_rv64
@@ -59,6 +59,7 @@ memcpy:
     addi a3, a3, 64
     addi a2, a2, -64
     bgeu a2, t0, .Lmc_blocks
+    beqz a2, .Lmc_done
 .Lmc_words:
     # A 32/16/8 byte tail accounts for many small struct copies.
     .irp size,32,16,8
@@ -225,3 +226,61 @@ memmove:
 .Lmm_done:
     ret
 .size memmove, .-memmove
+
+# C ABI memset. Keep the original pointer in a0. Only aligned words
+# use wide stores, including on CPUs without misaligned access support.
+.balign 4
+.global memset
+.type memset, @function
+memset:
+    beqz a2, .Lms_done
+    mv a3, a0
+    andi t0, a3, 7
+    bnez t0, .Lms_peel
+.Lms_aligned:
+    andi a1, a1, 255
+    beqz a1, .Lms_blocks
+    slli t0, a1, 8
+    or a1, a1, t0
+    slli t0, a1, 16
+    or a1, a1, t0
+    slli t0, a1, 32
+    or a1, a1, t0
+.Lms_blocks:
+    li t0, 128
+    bltu a2, t0, .Lms_words
+.Lms_loop:
+    .set ms_off, 0
+    .rept 16
+    sd a1, ms_off(a3)
+    .set ms_off, ms_off+8
+    .endr
+    addi a2, a2, -128
+    addi a3, a3, 128
+    bgeu a2, t0, .Lms_loop
+    beqz a2, .Lms_done
+.Lms_words:
+    .irp size,64,32,16,8
+    andi t0, a2, \size
+    beqz t0, 1f
+    .set ms_off, 0
+    .rept (\size / 8)
+    sd a1, ms_off(a3)
+    .set ms_off, ms_off+8
+    .endr
+    addi a3, a3, \size
+1:
+    .endr
+    andi a2, a2, 7
+    beqz a2, .Lms_done
+.Lms_peel:
+    sb a1, 0(a3)
+    addi a3, a3, 1
+    addi a2, a2, -1
+    beqz a2, .Lms_done
+    andi t0, a3, 7
+    bnez t0, .Lms_peel
+    j .Lms_aligned
+.Lms_done:
+    ret
+.size memset, .-memset

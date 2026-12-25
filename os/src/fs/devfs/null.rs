@@ -22,22 +22,28 @@ impl NullFile {
     }
 }
 
-use crate::fs::vfs::file::PollIo;
+use crate::fs::vfs::file::{ImmediateIo, PollIo, StreamTarget};
 
-impl PollIo for NullFile {
-    fn poll_read(&self, _cx: &mut core::task::Context<'_>, _buf: &mut [u8]) -> core::task::Poll<Result<usize, SysError>> {
+impl ImmediateIo for NullFile {
+    fn read_now(&self, _buf: &mut [u8]) -> Result<usize, SysError> {
         // reach EOF
-        core::task::Poll::Ready(Ok(0))
+        Ok(0)
     }
 
-    fn poll_write(&self, _cx: &mut core::task::Context<'_>, buf: &[u8]) -> core::task::Poll<Result<usize, SysError>> {
-        core::task::Poll::Ready(Ok(buf.len()))
+    fn write_now(&self, buf: &[u8]) -> Result<usize, SysError> {
+        Ok(buf.len())
     }
 }
 
 #[async_trait]
 impl File for NullFile {
     fn poll_io(&self) -> Option<&dyn PollIo> { Some(self) }
+    #[inline]
+    fn checked_stream(&self, write: bool) -> Result<StreamTarget<'_>, SysError> {
+        if !self.allows_stream(write) { return Err(SysError::EBADF); }
+        Ok(StreamTarget::Immediate(self))
+    }
+
 
     fn file_inner(&self) ->  &FileInner {
         &self.inner
@@ -52,11 +58,11 @@ impl File for NullFile {
     }
 
     async fn read(&self, buf: &mut [u8]) -> Result<usize, SysError> {
-        core::future::poll_fn(|cx| self.poll_read(cx, buf)).await
+        self.read_now(buf)
     }
 
     async fn write(&self, buf: &[u8]) -> Result<usize, SysError> {
-        core::future::poll_fn(|cx| self.poll_write(cx, buf)).await
+        self.write_now(buf)
     }
 }
 

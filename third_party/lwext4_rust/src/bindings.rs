@@ -1862,6 +1862,8 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     #[doc = "@brief Get file/directory/link mode bits.\n\n @param path Path to file/dir/link.\n @param mode New mode bits (for example 0777).\n\n @return  Standard error code."]
+    /// AlphaOS extension. Outputs are valid only on success.
+    pub fn ext4_mode_size_get(path: *const ::core::ffi::c_char, mode: *mut u32, size: *mut u64) -> ::core::ffi::c_int;
     pub fn ext4_mode_get(path: *const ::core::ffi::c_char, mode: *mut u32) -> ::core::ffi::c_int;
 }
 unsafe extern "C" {

@@ -156,13 +156,14 @@ impl ChildEvent {
 }
 
 async fn wait_child(
+    task: &TaskControlBlock,
     selector: ChildSelector,
     options: WaitOptions,
     mut write_result: impl FnMut(Option<(&Arc<TaskControlBlock>, ChildEvent)>) -> Result<(), SysError>,
 ) -> SysResult {
     use core::{future::poll_fn, task::Poll};
 
-    let task = current_task().unwrap().clone();
+    // The outer wait syscall owns a strong reference through completion.
     let mask = task.with_sig_manager(|manager| !manager.blocked_sigs);
     task.set_interruptable();
     task.set_wake_up_sigs(mask);
@@ -170,7 +171,7 @@ async fn wait_child(
     let result = poll_fn(|cx| {
         // Register before scanning. An event published during the scan queues a repoll.
         if !options.contains(WaitOptions::WNOHANG) {
-            task.child_waiters.lock().insert(task.tid(), cx.waker().clone());
+            task.child_waiters.lock().insert(task.tid(), cx.waker());
         }
         let mut children = task.children();
         let mut matched = false;
@@ -190,8 +191,13 @@ async fn wait_child(
                 let tid = child.tid();
                 if !options.contains(WaitOptions::WNOWAIT) {
                     task.time_recorder().update_child_time(child.time_recorder().time_pair());
-                    for thread in group.iter() {
-                        TASK_MANAGER.remove_task(thread.tid());
+                    if group.only_member(tid) {
+                        // The children map already pins the leader.
+                        TASK_MANAGER.remove_task(tid);
+                    } else {
+                        for thread in group.iter() {
+                            TASK_MANAGER.remove_task(thread.tid());
+                        }
                     }
                     group.clear();
                     drop(group);
@@ -264,7 +270,7 @@ pub async fn sys_waitpid(pid: i32, status: usize, options: i32, usage: usize) ->
         pid if pid > 0 => ChildSelector::Pid(pid as usize),
         pid => ChildSelector::Group(pid.unsigned_abs() as usize),
     };
-    wait_child(selector, options | WaitOptions::WEXITED, |result| {
+    wait_child(&task, selector, options | WaitOptions::WEXITED, |result| {
         if let Some((child, event)) = result {
             write_wait_usage(&task, child, usage)?;
             if status != 0 {
@@ -291,7 +297,7 @@ pub async fn sys_waitid(which: i32, id: i32, info: usize, options: i32, usage: u
         2 if id > 0 => ChildSelector::Group(id as usize),
         _ => return Err(SysError::EINVAL),
     };
-    wait_child(selector, options, |result| {
+    wait_child(&task, selector, options, |result| {
         let mut data = LinuxSigInfo::default();
         if let Some((child, event)) = result {
             write_wait_usage(&task, child, usage)?;
@@ -468,7 +474,7 @@ pub fn sys_getresgid(rgid_ptr: usize, egid_ptr: usize, sgid_ptr: usize) -> SysRe
 
 /// exit the current process with the given exit code
 pub fn sys_exit(exit_code: i32) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     log::debug!("[sys_exit] task {} exited with exit code {}", task.tid(), exit_code);
     task.do_exit((exit_code as usize & 0xFF) << 8);
     Ok(0)
@@ -478,7 +484,7 @@ pub fn sys_exit(exit_code: i32) -> SysResult {
 /// set_tid_address() always returns the caller's thread ID.
 /// set_tid_address() always succeeds.
 pub fn sys_set_tid_address(tid_ptr: usize) -> SysResult {
-    let task = current_task().unwrap().clone();
+    let task = current_task().unwrap();
     log::debug!("set task {} tid address: {tid_ptr:#x}", task.tid());
     task.tid_address().clear_child_tid = Some(tid_ptr);
     Ok(task.tid() as isize)
@@ -693,7 +699,10 @@ pub async fn sys_yield() -> SysResult {
 }
 /// change the size of the heap
 pub fn sys_brk(addr: VirtAddr) -> SysResult {
-    let task = current_task().unwrap();
+    brk_from(current_task().unwrap(), addr)
+}
+
+pub(crate) fn brk_from(task: &Arc<crate::task::task::TaskControlBlock>, addr: VirtAddr) -> SysResult {
     let ret  = task.with_mut_vm_space(|vm_space| vm_space.reset_heap_break(addr).0) as isize;
     // info!("[sys_brk] addr: {:#x}, ret: {:#x}", addr.0, ret);
     Ok(ret)
@@ -735,7 +744,7 @@ pub fn sys_setpgid(pid: usize, pgid: usize) -> SysResult {
     if pgid == 0 {
         PROCESS_GROUP_MANAGER.add_group(&task);
     }else {
-        if PROCESS_GROUP_MANAGER.get_group(pgid).is_some() {
+        if PROCESS_GROUP_MANAGER.has_group(pgid) {
             PROCESS_GROUP_MANAGER.add_task_to_group(pgid, &task);
         }else {
             PROCESS_GROUP_MANAGER.add_group(&task);

@@ -6,7 +6,7 @@ use crate::{fs::{tmpfs::{file::TmpFile, inode::TmpInode}, vfs::{inode::InodeMode
 
 /// tmp file system
 pub struct TmpDentry {
-    inner: DentryInner,
+    pub(crate) inner: DentryInner,
 }
 
 // Arc header included. Crossing this limit doubles the buddy size class.
@@ -20,7 +20,7 @@ impl TmpDentry {
     #[cfg(not(feature = "smp"))]
     pub(crate) fn new_child(
         name: crate::fs::vfs::dentry::EntryName, parent: &Arc<dyn Dentry>, inode: Arc<dyn crate::fs::vfs::Inode>,
-    ) -> Result<Arc<dyn Dentry>, SysError> {
+    ) -> Result<Arc<Self>, SysError> {
         let child = Arc::try_new(Self { inner: DentryInner::positive(name, parent, inode) })
             .map_err(|_| SysError::ENOMEM)?;
         Ok(child)
@@ -39,7 +39,9 @@ impl TmpDentry {
 
 impl Dentry for TmpDentry {
     #[cfg(not(feature = "smp"))]
-    fn spare_leaf(&mut self) -> Option<&mut DentryInner> { Some(&mut self.inner) }
+    fn spare_leaf(self: Arc<Self>) -> Option<Arc<TmpDentry>> { Some(self) }
+    #[cfg(not(feature = "smp"))]
+    fn owned_tmp_entry(&mut self) -> Option<&mut DentryInner> { Some(&mut self.inner) }
 
     fn stable_children(&self) -> bool { true }
     fn dentry_inner(&self) -> &DentryInner {

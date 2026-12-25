@@ -61,6 +61,7 @@ unsafe impl GlobalAlloc for HeapAllocator {
 
 // Leave room for file handles, pending tasks, and reclaim under a burst
 // of tmpfs creates. Reusable cached blocks count as free.
+#[inline]
 pub(crate) fn metadata_headroom() -> bool {
     HEAP_INSTANCE.lock().live_bytes() < KERNEL_HEAP_SIZE - 8 * 1024 * 1024
 }

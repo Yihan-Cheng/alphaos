@@ -35,6 +35,7 @@ impl PageStream {
         }
     }
 
+    #[inline]
     fn pending_bytes(&self) -> usize {
         #[cfg(not(feature = "smp"))]
         {
@@ -60,12 +61,18 @@ impl PageStream {
     }
 
     #[inline]
-    pub(crate) fn ensure_room(&mut self, len: usize) -> bool {
-        len <= self.limit - self.len() && self.bytes.ensure_room(len)
+    pub(crate) fn write_atomic(&mut self, data: &[u8]) -> usize {
+        if self.pending_bytes() != 0 && data.len() > self.limit - self.len() {
+            return 0;
+        }
+        self.bytes.write_atomic(data)
     }
 
     #[inline]
     pub(crate) fn write(&mut self, data: &[u8]) -> usize {
+        if self.pending_bytes() == 0 {
+            return self.bytes.write(data);
+        }
         let available = self.limit - self.len();
         self.bytes.write(&data[..data.len().min(available)])
     }
@@ -82,6 +89,7 @@ impl PageStream {
     #[cfg(not(feature = "smp"))]
     #[inline(never)]
     fn read_pages(&mut self, data: &mut [u8]) -> usize {
+        let before = self.pages.len();
         let mut n = 0;
         while let Some(frame) = self.pages.front() {
             let part = (data.len() - n).min(PAGE_SIZE - self.offset);
@@ -95,11 +103,14 @@ impl PageStream {
             if self.offset == PAGE_SIZE {
                 self.offset = 0;
                 self.pages.pop_front();
-                QUEUED_PAGES.fetch_sub(1, Ordering::Relaxed);
             }
             if n == data.len() {
                 break;
             }
+        }
+        let consumed = before - self.pages.len();
+        if consumed != 0 {
+            QUEUED_PAGES.fetch_sub(consumed, Ordering::Relaxed);
         }
         n
     }
@@ -151,6 +162,8 @@ impl PageStream {
 #[cfg(not(feature = "smp"))]
 impl Drop for PageStream {
     fn drop(&mut self) {
-        QUEUED_PAGES.fetch_sub(self.pages.len(), Ordering::Relaxed);
+        if !self.pages.is_empty() {
+            QUEUED_PAGES.fetch_sub(self.pages.len(), Ordering::Relaxed);
+        }
     }
 }
