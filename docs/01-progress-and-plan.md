@@ -32,6 +32,7 @@
 | P15 | 杨启明（Codex） | B 独立线双架构环回与 I/O，限 net/udp_loopback.rs 的载荷复用、utils/mod.rs 及 bulk_la64.S 的分段复制、ring_buffer 和 tmpfs 读写路径，联查小文件删除与内存释放 | 同时钟网络、文件对照，数据完整性与压力回归 | b-wave28-2790@f59f3e8 + P14，本地隔离，不改队友分支或全局机制 |
 | P16 | 杨启明（Codex） | B 线延续 P15 目录名编码与创建删除共用查找，限 fs/vfs/dentry.rs、syscall/fs.rs、mm/vm/uvm.rs 的 advise_range 私有页回收和专项 | 对比文件创建与删除，检查部分丢弃、共享页、缺页回填及双架构压力 | b-wave28-2790@f59f3e8 + P15，独立验证，不改队友分支和全局机制 |
 | P17 | 杨启明（Codex） | B 独立线 libcbench 堆增长和缺页，限 mm/vm/uvm.rs 的 reset_heap_break、map_zero_page、utils/range-map 末端扩展和专项 | 堆分段收缩、边界冲突、重分配清零与双架构回归 | b-wave28-2790@f59f3e8 + P16，独立验证，不改全局机制 |
+| P18 | 杨启明（Codex） | B 线独立接入 Wave44，限 P01、P06–17 原范围，整合分段堆、路径、缺页与拷贝，保留队友页传输和目录索引，复查内存瓶颈 | 两架构新基线和候选对照，shift=3 压力与 shift=1 分项分开，核对原有回归 | b-wave44-2790@3b7d4d6 隔离工作树，不改队友分支和全局机制 |
 
 ### 同时开发时怎么配合
 
