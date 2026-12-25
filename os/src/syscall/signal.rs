@@ -176,7 +176,7 @@ pub fn sys_rt_sigaction(
     rt_sigaction_from(current_task().unwrap(), signo, action, old_action, sigsetsize)
 }
 
-pub(crate) fn rt_sigaction_from(task: &Arc<crate::task::task::TaskControlBlock>, signo: i32, action: usize, old_action: usize, sigsetsize: usize) -> SysResult {
+pub(crate) fn rt_sigaction_from(task: &crate::task::task::TaskControlBlock, signo: i32, action: usize, old_action: usize, sigsetsize: usize) -> SysResult {
     if sigsetsize != core::mem::size_of::<SigSet>() {
         return Err(SysError::EINVAL);
     }
@@ -230,88 +230,120 @@ pub(crate) fn rt_sigaction_from(task: &Arc<crate::task::task::TaskControlBlock>,
 
     let k_sig_hand = &sig_manager.sig_handler[signo as usize];
     // Compare even on installation without a request for the old action.
+    #[cfg(not(feature = "smp"))]
     let unchanged = k_sig_hand.is_user && parsed_new_action == Some(k_sig_hand.sa)
         && (sig_manager.uses_sa_restorer
             || k_sig_hand.sa.sa_flags as u32 & SigActionFlag::SA_RESTORER.bits() == 0);
     if old_action != 0 {
-        // One locked snapshot of both the action and the restorer ABI.
-        // In a single-thread group an identical user installation
-        // requires no table publication. Still validate and write oldact.
-        let uses_sa_restorer = sig_manager.uses_sa_restorer
-            || parsed_new_action.map_or(false, |a| {
-                (a.sa_flags as u32 & SigActionFlag::SA_RESTORER.bits()) != 0
-            });
+        // Take one snapshot. For a user action the internal handler already
+        // is the ABI value. The short ABI does not have a restorer word.
         let mut old_sa = k_sig_hand.sa;
+        let abi = SigActionFlag::SA_RESTORER.bits() as usize;
+        let flags = old_sa.sa_flags | parsed_new_action.map_or(0, |a| a.sa_flags);
+        let mut long = sig_manager.uses_sa_restorer || flags & abi != 0;
         if !k_sig_hand.is_user {
-            if old_sa.sa_handler == ign_sig_handler as *const () as usize {
-                old_sa.sa_handler = SIG_IGN;
+            old_sa.sa_handler = if old_sa.sa_handler == ign_sig_handler as *const () as usize {
+                SIG_IGN
             } else {
-                old_sa.sa_handler = SIG_DFL;
-            }
+                SIG_DFL
+            };
         }
         old_sa.sa_mask[0].remove(SigSet::SIGKILL | SigSet::SIGSTOP);
-        let write_with_restorer = uses_sa_restorer
-            || (old_sa.sa_flags as u32 & SigActionFlag::SA_RESTORER.bits()) != 0
-            || (parsed_new_action.is_none()
-                && old_sa.sa_handler == SIG_DFL
-                && old_sa.sa_flags == 0
-                && old_sa.sa_mask[0].is_empty());
-        if write_with_restorer {
-            let out = KernelSigActionWithRestorer {
-                sa_handler: old_sa.sa_handler,
-                sa_flags: old_sa.sa_flags,
-                sa_restorer: old_sa.sa_restorer,
-                sa_mask: old_sa.sa_mask,
-            };
-            let ptr = old_action as *mut KernelSigActionWithRestorer;
-            let checked = UserPtrRaw::new(ptr).ensure_write(&mut vm).ok_or(SysError::EFAULT)?;
-            if old_action & 7 == 0 { checked.write(out); }
-            else { unsafe { write_packed_action(ptr, out); } }
+        long |= parsed_new_action.is_none() && old_sa.sa_handler == SIG_DFL
+            && old_sa.sa_flags == 0 && old_sa.sa_mask[0].is_empty();
+        // The optional mask word can cross a protection boundary.
+        // Check the precise extent before the first store, even if act
+        // and oldact overlap. The input has already been copied above.
+        if long {
+            put_action(&mut vm, old_action, KernelSigActionWithRestorer {
+                sa_handler: old_sa.sa_handler, sa_flags: old_sa.sa_flags,
+                sa_restorer: old_sa.sa_restorer, sa_mask: old_sa.sa_mask,
+            })?;
         } else {
-            let out = KernelSigActionNoRestorer {
-                sa_handler: old_sa.sa_handler,
-                sa_flags: old_sa.sa_flags,
-                sa_mask: old_sa.sa_mask,
-            };
-            let ptr = old_action as *mut KernelSigActionNoRestorer;
-            let checked = UserPtrRaw::new(ptr).ensure_write(&mut vm).ok_or(SysError::EFAULT)?;
-            if old_action & 7 == 0 { checked.write(out); }
-            else { unsafe { write_packed_action(ptr, out); } }
+            put_action(&mut vm, old_action, KernelSigActionNoRestorer {
+                sa_handler: old_sa.sa_handler, sa_flags: old_sa.sa_flags, sa_mask: old_sa.sa_mask,
+            })?;
         }
     }
+    #[cfg(not(feature = "smp"))]
+    let uses_restorer = sig_manager.uses_sa_restorer;
     drop(vm);
     drop(sig_manager);
     #[cfg(not(feature = "smp"))]
     if unchanged && task.with_mut_thread_group(|tg| tg.only_member(task.tid())) {
+        // Repeated installations still read and compare every user word
+        // before copying the prior disposition. Any change goes through
+        // mask canonicalization, validation and publication again.
+        if old_action != 0 && (action | old_action) & 7 == 0 {
+            let sa = parsed_new_action.unwrap();
+            let restorer = sa.sa_flags & SigActionFlag::SA_RESTORER.bits() as usize != 0;
+            let len = if restorer { 32 } else { 24 };
+            let vm = task.get_vm_space().lock();
+            if !restorer && uses_restorer { return Ok(0); }
+            if let (Some(address), Some(extra)) =
+                (vm.repeat_word(old_action, len, true), vm.repeat_word(action, len, false))
+            {
+                let hint = &mut task.get_trap_cx().repeat;
+                hint.fd_or_signo = signo as usize;
+                hint.address = address;
+                hint.extra = extra;
+                hint.data[0] = sa.sa_handler;
+                hint.data[1] = sa.sa_flags;
+                hint.data[2] = if restorer { sa.sa_restorer } else { sa.sa_mask[0].bits() };
+                hint.data[3] = sa.sa_mask[0].bits();
+                hint.data[4] = usize::from(restorer);
+                hint.kind = hal::trap::Repeat::ACTION;
+            }
+        }
         return Ok(0);
     }
 
-    if let Some(mut sig_action) = parsed_new_action {
-        let new_sigaction = match sig_action.sa_handler {
-            SIG_DFL => {
-                let mut dfl = KSigAction::new(signo as usize, false);
-                dfl.sa.sa_flags = sig_action.sa_flags;
-                dfl.sa.sa_restorer = sig_action.sa_restorer;
-                dfl.sa.sa_mask = sig_action.sa_mask;
-                dfl
-            }
-            SIG_IGN => {
-                sig_action.sa_handler = ign_sig_handler as *const () as usize;
-                KSigAction {
-                    sa: sig_action,
-                    is_user: false,
-                }
-            }
-            SIG_ERR => {
-                return Err(SysError::EINVAL);
-            }
-            _ => KSigAction {
-                sa: sig_action,
-                is_user: true,
-            },
-        };
-        task.set_sigaction(signo as usize, new_sigaction);
+    if let Some(action) = parsed_new_action {
+        return publish_disposition(task, signo as usize, action);
     }
+    Ok(0)
+}
+
+#[inline(always)]
+fn put_action<T: Copy>(vm: &mut crate::mm::vm::UserVmSpace, addr: usize, value: T) -> Result<(), SysError> {
+    let ptr = addr as *mut T;
+    let checked = UserPtrRaw::new(ptr).ensure_write(vm).ok_or(SysError::EFAULT)?;
+    if ptr.is_aligned() {
+        checked.write(value);
+    } else {
+        unsafe { write_packed_action(ptr, value); }
+    }
+    Ok(())
+}
+
+// Keep action construction, group propagation and potential table COW
+// outside the register set for queries and identical reinstallations.
+#[inline(never)]
+fn publish_disposition(task: &crate::task::task::TaskControlBlock, signo: usize, mut sig_action: SigAction) -> SysResult {
+    let new_sigaction = match sig_action.sa_handler {
+        SIG_DFL => {
+            let mut dfl = KSigAction::new(signo, false);
+            dfl.sa.sa_flags = sig_action.sa_flags;
+            dfl.sa.sa_restorer = sig_action.sa_restorer;
+            dfl.sa.sa_mask = sig_action.sa_mask;
+            dfl
+        }
+        SIG_IGN => {
+            sig_action.sa_handler = ign_sig_handler as *const () as usize;
+            KSigAction {
+                sa: sig_action,
+                is_user: false,
+            }
+        }
+        SIG_ERR => {
+            return Err(SysError::EINVAL);
+        }
+        _ => KSigAction {
+            sa: sig_action,
+            is_user: true,
+        },
+    };
+    task.set_sigaction(signo, new_sigaction);
     Ok(0)
 }
 
@@ -329,7 +361,7 @@ pub fn sys_rt_sigprocmask(
     rt_sigprocmask_from(current_task().unwrap(), how, set, old_set, sigsetsize)
 }
 
-pub(crate) fn rt_sigprocmask_from(task: &Arc<crate::task::task::TaskControlBlock>, how: i32, set: *const SigSet, old_set: *mut SigSet, sigsetsize: usize) -> SysResult {
+pub(crate) fn rt_sigprocmask_from(task: &crate::task::task::TaskControlBlock, how: i32, set: *const SigSet, old_set: *mut SigSet, sigsetsize: usize) -> SysResult {
     if sigsetsize != core::mem::size_of::<SigSet>() {
         return Err(SysError::EINVAL);
     }
@@ -379,7 +411,7 @@ pub fn sys_rt_sigreturn() -> SysResult {
     rt_sigreturn_from(current_task().unwrap())
 }
 
-pub(crate) fn rt_sigreturn_from(task: &Arc<crate::task::task::TaskControlBlock>) -> SysResult {
+pub(crate) fn rt_sigreturn_from(task: &crate::task::task::TaskControlBlock) -> SysResult {
     let _sum_guard = SumGuard::new();
     let mut sig_manager = task.sig_manager.lock();
     let ucontext_ptr = sig_manager

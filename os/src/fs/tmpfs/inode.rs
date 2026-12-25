@@ -139,6 +139,20 @@ impl TmpInode {
         *links == 0
     }
 
+    // A miss must leave both the link count and the storage untouched.
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    pub(crate) fn retire_last_link(&mut self) -> bool {
+        if *self.inner.nlink.get_mut() != 1 || !self.retire_leaf() { return false; }
+        *self.inner.nlink.get_mut() = 0;
+        true
+    }
+
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn unmetered_dir(&self) -> bool {
+        self.quota.is_none() && self.inner.mode().get_type() == InodeMode::DIR
+    }
+
     // Called only with unique ownership of both the entry and inode. Do
     // not pin a frame, quota, mapping, xattrs or the old mount in the pool.
     #[cfg(not(feature = "smp"))]
@@ -164,8 +178,8 @@ impl TmpInode {
     /// Check the live mount flags and transfer the same mount reference
     /// into the new open file. No second downgrade/upgrade on this path.
     #[cfg(not(feature = "smp"))]
-    #[inline]
-    pub(crate) fn create_open(&self, mode: InodeMode, uid: u32, gid: u32, mut key: crate::fs::vfs::dentry::EntryName,
+    #[inline(always)]
+    pub(crate) fn create_open(&self, mode: InodeMode, uid: u32, gid: u32, key: crate::fs::vfs::dentry::EntryName,
         parent: &Arc<dyn crate::fs::vfs::Dentry>)
         -> Result<(Arc<super::dentry::TmpDentry>, Arc<dyn Inode>, Arc<dyn SuperBlock>), SysError>
     {
@@ -174,17 +188,30 @@ impl TmpInode {
         if mount.inner().mount_flags().contains(crate::fs::vfs::fstype::MountFlags::MS_RDONLY) {
             return Err(SysError::EROFS);
         }
-        if self.quota.is_none() {
-            if let Some((child, inode)) = crate::fs::vfs::dentry::reuse_leaf(&mut key, parent, &mount, mode, uid, gid) {
-                return Ok((child, inode, mount));
+        let key = if self.quota.is_none() {
+            match crate::fs::vfs::dentry::reuse_leaf(key, parent, &mount, mode, uid, gid) {
+                Ok((child, inode)) => return Ok((child, inode, mount)),
+                Err(key) => key,
             }
-        }
+        } else { key };
+        let (child, inode) = self.alloc_leaf(weak, mode, uid, gid, key, parent)?;
+        Ok((child, inode, mount))
+    }
+
+    // Keep large constructors and their failure cleanups off the stack
+    // when the directory has a previously retired leaf available.
+    #[cfg(not(feature = "smp"))]
+    #[inline(never)]
+    fn alloc_leaf(&self, weak: &Weak<dyn SuperBlock>, mode: InodeMode, uid: u32, gid: u32,
+        key: crate::fs::vfs::dentry::EntryName, parent: &Arc<dyn crate::fs::vfs::Dentry>)
+        -> Result<(Arc<super::dentry::TmpDentry>, Arc<dyn Inode>), SysError>
+    {
         let inode = Arc::try_new(Self::with_seals(weak.clone(), mode, None, self.quota.clone()))
             .map_err(|_| SysError::ENOMEM)?;
         inode.inner.set_uid(uid);
         inode.inner.set_gid(gid);
         let child = super::dentry::TmpDentry::new_child(key, parent, inode.clone())?;
-        Ok((child, inode, mount))
+        Ok((child, inode))
     }
 
     fn extras(&self) -> &TmpExtras {
@@ -404,15 +431,19 @@ impl TmpInode {
         let max_read = cmp::min(buf.len(), size - offset);
         let end_pos = offset + max_read;
         let start_page = offset & !(PAGE_SIZE - 1);
-        if end_pos <= 4 * PAGE_SIZE && self.cache.get().is_none() {
-            let first = self.first.lock();
-            if let Some(frame) = first.as_ref() {
-                let src = frame.range_ppn.get_slice::<u8>();
-                crate::utils::fast_copy(&mut buf[..max_read], &src[offset..end_pos]);
-                return max_read;
+        let cache = if let Some(cache) = self.cache.get() {
+            cache
+        } else {
+            if end_pos <= 4 * PAGE_SIZE {
+                let first = self.first.lock();
+                if let Some(frame) = first.as_ref() {
+                    let src = frame.range_ppn.get_slice::<u8>();
+                    crate::utils::fast_copy(&mut buf[..max_read], &src[offset..end_pos]);
+                    return max_read;
+                }
             }
-        }
-        let cache = self.page_cache();
+            self.page_cache()
+        };
         #[cfg(not(feature = "smp"))]
         if let Some(n) = cache.read_resident(offset, &mut buf[..max_read], false) {
             return n;
@@ -453,6 +484,34 @@ impl TmpInode {
         self.write_on_mount(offset, buf, sb.as_deref())
     }
 
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    pub(super) fn try_write_resident(&self, buf: &[u8]) -> bool {
+        self.private_leaf.load(core::sync::atomic::Ordering::Relaxed)
+            && self.inner.size() == 0 && self.try_first_write(buf)
+    }
+
+    // On UP the monotonic private-leaf flag is cleared *before* cache
+    // promotion. A true value certifies no quota, seals or page cache.
+    // There is no suspension, reclaim or callback into the inode between
+    // this check and installing the first run under its ordinary lock.
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    fn try_first_write(&self, buf: &[u8]) -> bool {
+        let n = buf.len();
+        debug_assert!(n.wrapping_sub(1) < 4 * PAGE_SIZE && self.inner.size() == 0);
+        let mut first = self.first.lock();
+        if first.is_some() { return false; }
+        debug_assert!(self.quota.is_none() && self.memfd.is_none() && self.cache.get().is_none());
+        let Some(run) = crate::mm::allocator::try_short_run(n.div_ceil(PAGE_SIZE)) else {
+            return false;
+        };
+        crate::utils::fast_copy(&mut run.range_ppn.get_slice_mut::<u8>()[..n], buf);
+        *first = Some(run);
+        self.inner.set_size(n);
+        true
+    }
+
     #[inline]
     pub(super) fn write_on_mount(
         &self, offset: usize, buf: &[u8], sb: Option<&dyn SuperBlock>,
@@ -462,46 +521,67 @@ impl TmpInode {
         {
             return Err(SysError::EROFS);
         }
-        // Only optimize a *dense first write*. Fragmentation, seals and
-        // quotas retain page-at-a-time allocation and short-write semantics.
-        let end = buf.len();
-        if offset == 0 && end != 0 && end <= 4 * PAGE_SIZE && self.quota.is_none()
-            && self.memfd.is_none() && self.cache.get().is_none()
+        #[cfg(not(feature = "smp"))]
+        if offset == 0 && buf.len().wrapping_sub(1) < 4 * PAGE_SIZE
+            && self.private_leaf.load(core::sync::atomic::Ordering::Relaxed)
+            && self.inner.size() == 0
         {
-            let mut first = self.first.lock();
-            if self.cache.get().is_none() && first.is_none() && self.inner.size() == 0 {
-                if let Some(run) = crate::mm::allocator::try_short_run(end.div_ceil(PAGE_SIZE)) {
-                    crate::utils::fast_copy(&mut run.range_ppn.get_slice_mut::<u8>()[..end], buf);
-                    *first = Some(run);
-                    self.inner.set_size(end);
-                    return Ok(end);
-                }
-            }
+            if self.try_first_write(buf) { return Ok(buf.len()); }
+            return self.write_slow(offset, buf);
         }
-        // A second write within an existing private run does not need
-        // to split it into a page cache. Recheck promotion under the
-        // same lock used by page_cache(). Never grow the run here.
+        self.write_existing(offset, buf)
+    }
+
+    // Keep page-cache promotion, holes and pre-existing storage off the
+    // initial-write stack. SMP always performs the full locked recheck.
+    #[inline(never)]
+    fn write_existing(&self, offset: usize, buf: &[u8]) -> Result<usize, SysError> {
+        // Lock once for both the first write and private overwrites. Only
+        // a dense first write can allocate a new run. Fragmentation, seals
+        // and quotas retain page-at-a-time allocation and short writes.
+        let end = buf.len();
         if end != 0 && end <= 4 * PAGE_SIZE && offset <= 4 * PAGE_SIZE - end
             && self.quota.is_none() && self.memfd.is_none() && self.cache.get().is_none()
         {
-            let finish = offset + end;
-            let first = self.first.lock();
-            if let Some(run) = first.as_ref().filter(|_| self.cache.get().is_none()) {
-                let dst = run.range_ppn.get_slice_mut::<u8>();
-                if finish <= dst.len() {
-                    let size = self.inner.size();
-                    if offset > size { crate::utils::fast_zero(&mut dst[size..offset]); }
-                    crate::utils::fast_copy(&mut dst[offset..finish], buf);
-                    if finish > size { self.inner.set_size(finish); }
-                    return Ok(end);
+            let mut first = self.first.lock();
+            // Serialize promotion with page_cache(). New owners only see
+            // copied bytes. Zero any gap before publishing a longer size.
+            if self.cache.get().is_none() {
+                if let Some(run) = first.as_ref() {
+                    let finish = offset + end;
+                    let dst = run.range_ppn.get_slice_mut::<u8>();
+                    if finish <= dst.len() {
+                        let size = self.inner.size();
+                        if offset > size { crate::utils::fast_zero(&mut dst[size..offset]); }
+                        crate::utils::fast_copy(&mut dst[offset..finish], buf);
+                        if finish > size { self.inner.set_size(finish); }
+                        return Ok(end);
+                    }
+                } else if offset == 0 && self.inner.size() == 0 {
+                    if let Some(run) = crate::mm::allocator::try_short_run(end.div_ceil(PAGE_SIZE)) {
+                        crate::utils::fast_copy(&mut run.range_ppn.get_slice_mut::<u8>()[..end], buf);
+                        *first = Some(run);
+                        self.inner.set_size(end);
+                        return Ok(end);
+                    }
                 }
             }
         }
         #[cfg(not(feature = "smp"))]
         if self.memfd.is_none() && end != 0 {
             if let Some(cache) = self.cache.get() {
-                // Only overwrite/extend an existing, charged page. A new
-                // page still goes through normal reservation and zeroing.
+                // Only unmetered private files may grow through the
+                // common append path. Quotas, seals and preallocated
+                // holes retain ordinary page admission and accounting.
+                if self.quota.is_none() && offset & (PAGE_SIZE - 1) == 0
+                    && offset == self.inner.size()
+                {
+                    if let Some(n) = cache.append_page(offset, buf) {
+                        self.inner.set_size(offset + n);
+                        return Ok(n);
+                    }
+                }
+                // Other direct writes must find an already charged page.
                 if let Some(n) = cache.write_direct_existing(offset, buf) {
                     if offset + n > self.inner.size() { self.inner.set_size(offset + n); }
                     return Ok(n);
@@ -714,6 +794,7 @@ impl Inode for TmpInode {
 
     fn getattr(&self) -> Kstat {
         let inner = self.inode_inner();
+        let mode = inner.mode();
         let size = inner.size();
         let atime = inner.atime();
         let mtime = inner.mtime();
@@ -721,7 +802,7 @@ impl Inode for TmpInode {
         Kstat {
             st_dev: 0,
             st_ino: inner.ino as u64,
-            st_mode: inner.mode().bits() as _,
+            st_mode: mode.bits() as _,
             st_nlink: inner.nlink() as u32,
             st_uid: inner.uid(),
             st_gid: inner.gid(),
@@ -729,7 +810,7 @@ impl Inode for TmpInode {
             _pad0: 0,
             st_size: size as _,
             _pad1: 0,
-            st_blksize: BLOCK_SIZE as _,
+            st_blksize: (if mode.get_type() == InodeMode::FILE { PAGE_SIZE } else { BLOCK_SIZE }) as _,
             st_blocks: (self.allocated_pages() * (PAGE_SIZE / 512)) as _,
             st_atime_sec: atime.tv_sec as _,
             st_atime_nsec: atime.tv_nsec as _,
@@ -753,15 +834,16 @@ impl Inode for TmpInode {
         });
         let mask = mask & SUPPORTED_MASK;
         let inner = self.inode_inner();
+        let mode = inner.mode();
         let size = inner.size();
         Xstat {
             stx_mask: mask.bits,
-            stx_blksize: BLOCK_SIZE as _,
+            stx_blksize: (if mode.get_type() == InodeMode::FILE { PAGE_SIZE } else { BLOCK_SIZE }) as _,
             stx_attributes: 0,
             stx_nlink: inner.nlink() as u32,
             stx_uid: inner.uid(),
             stx_gid: inner.gid(),
-            stx_mode: inner.mode().bits() as _,
+            stx_mode: mode.bits() as _,
             stx_ino: inner.ino as u64,
             stx_size: size as _,
             stx_blocks: (self.allocated_pages() * (PAGE_SIZE / 512)) as _,

@@ -81,19 +81,18 @@ impl Page {
     pub fn frame(&self) -> StrongArc<FrameTracker> {
         self.frame.clone()
     }
-    /// write the page at a specific offset
-    // The caller has verified a whole, page-aligned file region. Preserve
-    // bytewise semantics for unaligned user buffers with fast_copy.
+    // The cache has already delimited each fragment. Only the ordinary
+    // slice bounds check is needed, including for a partial last page.
     #[inline(always)]
-    pub(super) fn read_full(&self, dst: &mut [u8; PAGE_SIZE]) {
+    pub(super) fn read_fragment(&self, offset: usize, dst: &mut [u8]) {
         let data = self.frame.range_ppn.get_slice::<u8>();
-        crate::utils::fast_copy(dst, &data[..PAGE_SIZE]);
+        crate::utils::fast_copy(dst, &data[offset..offset + dst.len()]);
     }
 
     #[inline(always)]
-    pub(super) fn write_full(&self, src: &[u8; PAGE_SIZE]) {
+    pub(super) fn write_fragment(&self, offset: usize, src: &[u8]) {
         let data = self.frame.range_ppn.get_slice_mut::<u8>();
-        crate::utils::fast_copy(&mut data[..PAGE_SIZE], src);
+        crate::utils::fast_copy(&mut data[offset..offset + src.len()], src);
         self.set_dirty();
     }
 

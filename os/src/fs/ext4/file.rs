@@ -98,18 +98,31 @@ impl Ext4File {
 
 use crate::fs::vfs::file::{ImmediateIo, PollIo, StreamTarget};
 
+impl Ext4File {
+    // The open description already pins this concrete inode for its
+    // lifetime. A miss should not clone the same Arc and retry the index.
+    #[inline]
+    fn read_cached(&self, offset: usize, buf: &mut [u8]) -> Result<usize, SysError> {
+        if let Some(ext4) = self.ext4_inode.as_deref() {
+            return ext4.read_cached(offset, buf).map_err(SysError::from_i32);
+        }
+        self.inode()?.cache_read_at(offset, buf).map_err(SysError::from_i32)
+    }
+
+    #[inline]
+    fn write_cached(&self, offset: usize, buf: &[u8]) -> Result<usize, SysError> {
+        if let Some(ext4) = self.ext4_inode.as_deref() {
+            return ext4.write_cached(offset, buf).map_err(SysError::from_i32);
+        }
+        self.inode()?.cache_write_at(offset, buf).map_err(SysError::from_i32)
+    }
+}
+
 impl ImmediateIo for Ext4File {
     fn read_now(&self, buf: &mut [u8]) -> Result<usize, SysError> {
-        let offset = self.pos();
-        if let Some(ext4) = self.ext4_inode.as_deref() {
-            if let Some(size) = ext4.fast_read_at(offset, buf) {
-                self.set_pos(offset + size);
-                return Ok(size);
-            }
-        }
-        let inode = self.inode()?;
-        let size = inode.cache_read_at(offset, buf).map_err(SysError::from_i32)?;
-        self.set_pos(offset + size);
+        let pos = self.pos();
+        let size = self.read_cached(pos, buf)?;
+        self.set_pos(pos + size);
         Ok(size)
     }
 
@@ -118,15 +131,7 @@ impl ImmediateIo for Ext4File {
             self.set_pos(self.size());
         }
         let pos = self.pos();
-        if let Some(ext4) = self.ext4_inode.as_deref() {
-            if let Some(res) = ext4.fast_write_at(pos, buf) {
-                let size = res.map_err(SysError::from_i32)?;
-                self.set_pos(pos + size);
-                return Ok(size);
-            }
-        }
-        let inode = self.inode()?;
-        let size = inode.cache_write_at(pos, buf).map_err(SysError::from_i32)?;
+        let size = self.write_cached(pos, buf)?;
         self.set_pos(pos + size);
         Ok(size)
     }
@@ -143,21 +148,11 @@ impl File for Ext4File {
 
 
     fn sync_read_at(&self, offset: usize, buf: &mut [u8]) -> Option<Result<usize, SysError>> {
-        if let Some(ext4) = self.ext4_inode.as_deref() {
-            if let Some(size) = ext4.fast_read_at(offset, buf) {
-                return Some(Ok(size));
-            }
-        }
-        Some(self.inode().and_then(|inode| inode.cache_read_at(offset, buf).map_err(SysError::from_i32)))
+        Some(self.read_cached(offset, buf))
     }
 
     fn sync_write_at(&self, offset: usize, buf: &[u8]) -> Option<Result<usize, SysError>> {
-        if let Some(ext4) = self.ext4_inode.as_deref() {
-            if let Some(res) = ext4.fast_write_at(offset, buf) {
-                return Some(res.map_err(SysError::from_i32));
-            }
-        }
-        Some(self.inode().and_then(|inode| inode.cache_write_at(offset, buf).map_err(SysError::from_i32)))
+        Some(self.write_cached(offset, buf))
     }
 
     fn uses_default_poll(&self) -> bool {
@@ -166,6 +161,9 @@ impl File for Ext4File {
 
     fn file_inner(&self) -> &FileInner {
         self.inner.exclusive_access()
+    }
+    fn borrowed_stat_inode(&self) -> Option<&dyn Inode> {
+        self.ext4_inode.as_deref().map(|inode| inode as &dyn Inode)
     }
     fn stat(&self) -> Result<crate::fs::Kstat, SysError> {
         Ok(self.inode.as_deref().ok_or(SysError::ENOENT)?.getattr())
@@ -181,7 +179,10 @@ impl File for Ext4File {
     }
     
     fn size(&self) -> usize {
-        self.inode().unwrap().getattr().st_size as usize
+        if let Some(inode) = self.ext4_inode.as_deref() {
+            return inode.visible_size();
+        }
+        self.inode.as_deref().unwrap().getattr().st_size as usize
     }
 
     async fn read(&self, buf: &mut [u8]) -> Result<usize, SysError> {
@@ -192,10 +193,10 @@ impl File for Ext4File {
     }
 
     async fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, SysError> {
-        self.inode()?.cache_read_at(offset, buf).map_err(SysError::from_i32)
+        self.read_cached(offset, buf)
     }
 
     async fn write_at(&self, offset: usize, buf: &[u8]) -> Result<usize, SysError> {
-        self.inode()?.cache_write_at(offset, buf).map_err(SysError::from_i32)
+        self.write_cached(offset, buf)
     }
 }

@@ -156,16 +156,18 @@ impl<A: FrameAllocatorHal + Clone> PageTable<A> {
         mut provide: impl FnMut(VirtPageNum) -> Option<PhysPageNum>,
     ) -> usize {
         let table = self.table_create(start, PageLevel::Small);
+        // All slots in this run have identical access, cache and dirty
+        // attributes. Only the page number changes for each provider hit.
+        let mut template = PageTableEntry::mapped(PhysPageNum(0), perm);
+        if dirty { template.set_dirty(true); }
         let mut installed = 0;
         for entry in table[start.0 & 511..].iter_mut().take(count) {
             if entry.is_valid() {
                 break;
             }
             let Some(ppn) = provide(VirtPageNum(start.0 + installed)) else { break };
-            let mut mapped = PageTableEntry::mapped(ppn, perm);
-            if dirty {
-                mapped.set_dirty(true);
-            }
+            let mut mapped = template;
+            mapped.set_ppn(ppn);
             *entry = mapped;
             installed += 1;
         }

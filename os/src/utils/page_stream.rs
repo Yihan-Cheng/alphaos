@@ -1,6 +1,8 @@
 //! Bounded, ordered transport for pipes and loopback streams. TCP and
 //! pipes share one retention cap. No sender memory is exposed without COW.
 use super::RingBuffer;
+#[cfg(not(feature = "smp"))]
+use crate::mm::UserSliceRaw;
 use crate::config::PAGE_SIZE;
 #[cfg(not(feature = "smp"))]
 use {
@@ -22,6 +24,63 @@ pub(crate) struct PageStream {
 
 #[cfg(not(feature = "smp"))]
 static QUEUED_PAGES: AtomicUsize = AtomicUsize::new(0);
+
+// A pipe reader can repeatedly supply an unaligned destination. Retain
+// both sides of one completed transfer. Physical identity is meaningful
+// only while these references pin the actual protected frames.
+#[cfg(not(feature = "smp"))]
+#[derive(Default)]
+pub(crate) struct ShiftedRead {
+    offset: usize,
+    src: VecDeque<StrongArc<FrameTracker>>,
+    dst: VecDeque<StrongArc<FrameTracker>>,
+}
+
+#[cfg(not(feature = "smp"))]
+impl ShiftedRead {
+    pub(crate) fn clear(&mut self) {
+        let retained = self.src.len() + self.dst.len();
+        if retained != 0 {
+            self.src.clear();
+            self.dst.clear();
+            QUEUED_PAGES.fetch_sub(retained, Ordering::Relaxed);
+        }
+    }
+
+    // Only a private writable anonymous mapping can reuse a snapshot.
+    // Recheck every covered PTE, including after fork, remap or mprotect.
+    pub(crate) fn matches_dst(&self, vm: &UserVmSpace, addr: usize, len: usize) -> bool {
+        use hal::{addr::{VirtAddr, VirtAddrHal}, pagetable::{MapPerm, PageTableEntryHal}};
+        if self.src.is_empty() || addr % PAGE_SIZE != self.offset || len != self.src.len() * PAGE_SIZE {
+            return false;
+        }
+        let Some(area) = vm.get_area_ref(VirtAddr(addr)) else { return false };
+        if !area.file.is_none() || !area.map_flags.is_empty() || addr + len > area.range_va.end.0
+            || area.map_perm != (MapPerm::U | MapPerm::R | MapPerm::W) {
+            return false;
+        }
+        let mut vpn = VirtAddr(addr).floor() + 1;
+        let mut remaining = self.dst.as_slices().0;
+        // dst is only ever cleared and filled from the back.
+        if remaining.len() != self.dst.len() { return false; }
+        while !remaining.is_empty() {
+            let Some(ptes) = vm.get_page_table().small_entries_from(vpn) else { return false };
+            let n = remaining.len().min(ptes.len());
+            for (frame, pte) in remaining.iter().zip(ptes) {
+                if !pte.is_valid() || !pte.is_user() || !pte.is_readable() || pte.is_writable()
+                    || !pte.is_cow() || pte.ppn() != frame.range_ppn.start { return false; }
+            }
+            remaining = &remaining[n..];
+            vpn += n;
+        }
+        true
+    }
+}
+
+#[cfg(not(feature = "smp"))]
+impl Drop for ShiftedRead {
+    fn drop(&mut self) { self.clear(); }
+}
 
 impl PageStream {
     #[inline]
@@ -113,6 +172,58 @@ impl PageStream {
             QUEUED_PAGES.fetch_sub(consumed, Ordering::Relaxed);
         }
         n
+    }
+
+    // Whole input pages, partial output edges. On a hit the middle
+    // already contains exactly these bytes and is still write protected.
+    // No virtual slice spans a page-table mutation.
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn read_shifted(&mut self, vm: &mut UserVmSpace, addr: usize,
+        len: usize, last: &mut ShiftedRead) -> Option<usize> {
+        use hal::addr::VirtAddr;
+        let shift = addr % PAGE_SIZE;
+        let count = len / PAGE_SIZE;
+        if shift == 0 || len % PAGE_SIZE != 0 || !(4..=32).contains(&count)
+            || self.offset != 0 || self.pages.len() < count {
+            return None;
+        }
+        let area = vm.get_area_ref(VirtAddr(addr))?;
+        if !area.file.is_none() || !area.map_flags.is_empty() || addr + len > area.range_va.end.0 {
+            return None;
+        }
+        let head = PAGE_SIZE - shift;
+        if last.matches_dst(vm, addr, len)
+            && self.pages.iter().zip(&last.src).all(|(a,b)| a.range_ppn.start == b.range_ppn.start)
+        {
+            let first = UserSliceRaw::new(addr as *mut u8, head).ensure_write(vm)?;
+            let tail = UserSliceRaw::new((addr + len - shift) as *mut u8, shift).ensure_write(vm)?;
+            super::fast_copy(first.to_mut(), &self.pages[0].range_ppn.get_slice::<u8>()[..head]);
+            super::fast_copy(tail.to_mut(), &self.pages[count-1].range_ppn.get_slice::<u8>()[head..]);
+            self.pages.drain(..count);
+            QUEUED_PAGES.fetch_sub(count, Ordering::Relaxed);
+            return Some(len);
+        }
+        last.clear();
+        if QUEUED_PAGES.load(Ordering::Relaxed) + 2 * count > 8192
+            || crate::mm::allocator::frame_counts().1 < 16384 { return None; }
+        last.src.try_reserve(count).ok()?;
+        last.dst.try_reserve(count - 1).ok()?;
+        // Copy once as in read_pages. No second copy to populate the cache.
+        {
+            let output = UserSliceRaw::new(addr as *mut u8, len).ensure_write(vm)?;
+            for (dst, frame) in output.to_mut().chunks_exact_mut(PAGE_SIZE).zip(&self.pages) {
+                super::fast_copy(dst, frame.range_ppn.get_slice::<u8>());
+            }
+        }
+        if vm.stream_pages(addr + head, count - 1, true, &mut last.dst).is_some() {
+            last.offset = shift;
+            last.src.extend(self.pages.drain(..count));
+            QUEUED_PAGES.fetch_add(count - 1, Ordering::Relaxed);
+        } else {
+            self.pages.drain(..count);
+            QUEUED_PAGES.fetch_sub(count, Ordering::Relaxed);
+        }
+        Some(len)
     }
 
     #[cfg(not(feature = "smp"))]

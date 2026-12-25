@@ -85,12 +85,25 @@ fn run_slice(task: &Arc<TaskControlBlock>)
 {
     use crate::{syscall::StreamIo, trap::PendingTrap};
     use core::sync::atomic::Ordering;
-    let current: &TaskControlBlock = task;
-    let mut waiting = None;
-    core::future::poll_fn(move |cx| 'resume: loop {
+    // Keep the registered operation directly in the slice. No nested
+    // poll_fn, eager first poll, or implicit current_task lookup on wake.
+    let mut waiting: Option<(usize, StreamIo)> = None;
+    core::future::poll_fn(move |cx| {
+        let current: &TaskControlBlock = task;
         if let Some((saved, op)) = waiting.as_mut() {
-            let result: crate::syscall::SysResult = core::task::ready!(Future::poll(Pin::new(op), cx));
             let old_a0 = *saved;
+            let result = match op {
+                StreamIo::Datagram(..) => match op.finish_datagram_wait() {
+                    Some(result) => result,
+                    None => {
+                        // Only the uncommon NIC/spurious wake needs the full
+                        // buffered receive. Keep the socket pinned across it.
+                        let (_, op) = waiting.take().unwrap();
+                        return Poll::Ready((old_a0, Some(PendingTrap::Stream(op))));
+                    }
+                },
+                _ => core::task::ready!(op.retry_registered(current, cx)),
+            };
             // Last close may wake another task. Drop before preemption.
             waiting = None;
             let value = result.unwrap_or_else(|e| -e.code());
@@ -104,24 +117,42 @@ fn run_slice(task: &Arc<TaskControlBlock>)
         }
         // Re-entry after a sleep never inherits a cached identity.
         let mut repeat_identity = false;
+        let mut allow_checked = false;
         loop {
-            trap_return(current, repeat_identity);
-            let old_a0 = current.get_trap_cx().ret_nth(0);
-            repeat_identity = false;
-            match crate::trap::enter_user_trap(task, &mut repeat_identity) {
+            let old_a0 = trap_return(current, repeat_identity, allow_checked);
+            allow_checked = true;
+            match crate::trap::enter_user_trap(task, old_a0) {
+                Some(PendingTrap::Identity) => repeat_identity = true,
+                Some(PendingTrap::Stream(op @ StreamIo::Datagram(..))) => {
+                    current.set_interruptable();
+                    if crate::net::udp::check_socket_signal().is_ok() {
+                        waiting = Some((old_a0, op));
+                        return Poll::Pending;
+                    }
+                    current.set_running();
+                    current.get_trap_cx().set_ret_nth(0, (-SysError::EINTR.code()) as usize);
+                    return Poll::Ready((old_a0, Some(PendingTrap::Interrupted)));
+                }
                 Some(PendingTrap::Stream(op @ (
-                    StreamIo::Read(_, _, true) | StreamIo::Write(_, _, true)
+                    StreamIo::Read(_, _, true) | StreamIo::Write(_, _, true) | StreamIo::PipeRead(..)
+                    | StreamIo::SocketRead(..) | StreamIo::SocketWrite(..)
                 ))) => {
-                    waiting = Some((old_a0, op.finish_registered()));
-                    continue 'resume;
+                    if StreamIo::arm_registered(current).is_pending() {
+                        waiting = Some((old_a0, op));
+                        return Poll::Pending;
+                    }
+                    drop(op);
+                    current.get_trap_cx().set_ret_nth(0, (-SysError::EINTR.code()) as usize);
+                    return Poll::Ready((old_a0, Some(PendingTrap::Interrupted)));
                 }
                 Some(work) => return Poll::Ready((old_a0, Some(work))),
-                None => {}
+                None => repeat_identity = false,
             }
             if leave_user_loop(current) { return Poll::Ready((old_a0, None)); }
             if current.signal_work.load(Ordering::Acquire) {
                 task.check_and_handle(false, old_a0);
                 repeat_identity = false;
+                allow_checked = false;
                 if leave_user_loop(current) {
                     return Poll::Ready((old_a0, Some(PendingTrap::Delivered)));
                 }
@@ -135,7 +166,7 @@ fn run_slice(task: &Arc<TaskControlBlock>)
 fn leave_user_loop(task: &TaskControlBlock) -> bool {
     let status = task.task_status.load(core::sync::atomic::Ordering::Acquire);
     status == TaskStatus::Zombie as usize || status == TaskStatus::Stopped as usize
-        || executor::higher_priority_ready(task) || executor::time_slice_elapsed(task)
+        || executor::needs_preemption(task)
 }
 
 ///The main part of process execution and scheduling
@@ -184,13 +215,16 @@ pub async fn run_tasks(task: Arc<TaskControlBlock>) {
         let (old_a0, pending) = run_slice(&task).await;
         #[cfg(feature = "smp")]
         let (old_a0, pending) = {
-            trap_return(&task, false);
+            trap_return(&task, false, false);
             match task.get_status() {
                 TaskStatus::Zombie => break,
                 TaskStatus::Stopped => suspend_now().await,
                 _ => {}
             }
-            (task.get_trap_cx().ret_nth(0), crate::trap::enter_user_trap(&task, &mut false))
+            // A stop can suspend this task after the trap. Fetch its
+            // current frame again after resuming on SMP.
+            let old_a0 = task.get_trap_cx().ret_nth(0);
+            (old_a0, crate::trap::enter_user_trap(&task, old_a0))
         };
 
         let is_interrupted = match pending {
@@ -199,6 +233,28 @@ pub async fn run_tasks(task: Arc<TaskControlBlock>) {
             Some(crate::trap::PendingTrap::Delivered) => continue,
             #[cfg(not(feature = "smp"))]
             Some(crate::trap::PendingTrap::Interrupted) => true,
+            // Park only the stream state for socket waits and cooperative
+            // yields. The general syscall future includes unrelated timers,
+            // IPC and filesystem buffers which a pending stream never uses.
+            #[cfg(not(feature = "smp"))]
+            Some(crate::trap::PendingTrap::Stream(crate::syscall::StreamIo::Sent(bytes))) => {
+                crate::utils::yield_now().await;
+                task.get_trap_cx().set_ret_nth(0, bytes);
+                false
+            }
+            #[cfg(not(feature = "smp"))]
+            Some(crate::trap::PendingTrap::Stream(crate::syscall::StreamIo::Datagram(socket, ptr, cap))) => {
+                let result = crate::syscall::net::resume_datagram(socket, ptr, cap)
+                    .await.unwrap_or_else(|e| -e.code());
+                task.get_trap_cx().set_ret_nth(0, result as usize);
+                result == -SysError::EINTR.code()
+            }
+            #[cfg(not(feature = "smp"))]
+            Some(crate::trap::PendingTrap::Stream(op)) => {
+                let result = op.resume().await.unwrap_or_else(|e| -e.code());
+                task.get_trap_cx().set_ret_nth(0, result as usize);
+                result == -SysError::EINTR.code()
+            }
             Some(work) => crate::trap::handle_pending_trap(work).await,
         };
 
@@ -228,9 +284,14 @@ pub async fn run_tasks(task: Arc<TaskControlBlock>) {
 pub fn spawn_user_task(task: Arc<TaskControlBlock>){
     //info!("now in spawn_user_task");
     let future = UserTaskFuture::new(task.clone(), run_tasks(task));
-    let (runnable, user_task) = executor::spawn(future);
-    runnable.schedule();
-    user_task.detach();
+    #[cfg(not(feature = "smp"))]
+    executor::spawn_detached(future);
+    #[cfg(feature = "smp")]
+    {
+        let (runnable, user_task) = executor::spawn(future);
+        runnable.schedule();
+        user_task.detach();
+    }
 }
 
 ///spawn a new async kernel task, doing for kernel init work such as initproc

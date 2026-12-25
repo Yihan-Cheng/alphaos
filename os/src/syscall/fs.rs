@@ -68,15 +68,21 @@ async fn read_with_signals<T>(
 
 // Resolve the descriptor once. A blocked operation keeps the same file
 // and buffer coordinates even if another thread closes and reuses this fd.
+#[repr(usize)]
 pub(crate) enum StreamIo {
     // The datagram is queued. Never repeat the write after rescheduling.
     Sent(usize),
     // recv() checks only the actual return length after waking up.
     #[cfg(not(feature = "smp"))]
     SocketRead(Arc<dyn File>, usize, usize),
+    // Both local and NIC receive wakers were registered before sleeping.
+    #[cfg(not(feature = "smp"))]
+    Datagram(Arc<crate::net::socket::Socket>, usize, usize),
     // Keep the original socket and address, never a live send buffer.
     #[cfg(not(feature = "smp"))]
     SocketWrite(Arc<dyn File>, usize, usize),
+    #[cfg(not(feature = "smp"))]
+    PipeRead(Arc<dyn File>, UserSliceRaw<u8>),
     Read(Arc<dyn File>, crate::mm::UserSlice<u8, crate::mm::WriteMark>, bool),
     Write(Arc<dyn File>, crate::mm::UserSlice<u8, crate::mm::ReadMark>, bool),
 }
@@ -89,7 +95,9 @@ impl StreamIo {
             match self {
                 Self::Sent(_) => {},
                 #[cfg(not(feature = "smp"))]
-                Self::SocketRead(..) | Self::SocketWrite(..) => {},
+                Self::Datagram(..) | Self::SocketRead(..) | Self::SocketWrite(..) => {},
+                #[cfg(not(feature = "smp"))]
+                Self::PipeRead(file, _) => fanotify::emit(file, fanotify::ACCESS),
                 Self::Read(file, _, _) => fanotify::emit(file, fanotify::ACCESS),
                 Self::Write(file, _, _) => fanotify::emit(file, fanotify::MODIFY),
             }
@@ -104,7 +112,7 @@ impl StreamIo {
         let (poll, polled_flag) = match self {
             Self::Sent(_) => return None,
             #[cfg(not(feature = "smp"))]
-            Self::SocketRead(..) | Self::SocketWrite(..) => return None,
+            Self::Datagram(..) | Self::SocketRead(..) | Self::SocketWrite(..) | Self::PipeRead(..) => return None,
             Self::Read(file, user, polled) => (file.poll_io()?.poll_read(cx, user.to_mut()), polled),
             Self::Write(file, user, polled) => (file.poll_io()?.poll_write(cx, user.to_ref()), polled),
         };
@@ -125,6 +133,7 @@ impl StreamIo {
     #[inline]
     fn poll_registered(&mut self, task: &TaskControlBlock, cx: &mut core::task::Context<'_>) -> Poll<Result<usize, SysError>> {
         let (file, raw, write) = match self {
+            Self::PipeRead(f, raw) => (f, *raw, false),
             Self::Read(f, user, _) => (f, user.raw, false),
             Self::Write(f, user, _) => (f, user.raw, true),
             _ => unreachable!(),
@@ -151,37 +160,88 @@ impl StreamIo {
         }
     }
 
+    // UP start_stream already installed the running task's waker. Publish
+    // sleep before checking for a signal, without polling the FIFO twice.
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    pub(crate) fn arm_registered(task: &TaskControlBlock) -> Poll<SysResult> {
+        task.set_interruptable();
+        Self::check_interrupted(task)
+    }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    fn check_interrupted(task: &TaskControlBlock) -> Poll<SysResult> {
+        if task.signal_work.load(core::sync::atomic::Ordering::Acquire) && stream_interrupted(task) {
+            task.set_running();
+            Poll::Ready(Err(SysError::EINTR))
+        } else {
+            Poll::Pending
+        }
+    }
+
     #[cfg(not(feature = "smp"))]
     #[inline]
-    pub(crate) fn finish_registered(mut self) -> impl Future<Output = SysResult> + Unpin {
-        // start_stream already registered the actual task waker. Keep one
-        // operation in the task future throughout the wait. UP cannot poll
-        // a peer before this first suspension. Publish the sleep state
-        // before testing signal_work, including on the first poll.
-        let mut initial = true;
-        poll_fn(move |cx| {
-            let task = current_task().unwrap();
-            if initial {
-                initial = false;
-                task.set_interruptable();
-            } else if let Poll::Ready(result) = self.poll_registered(task, cx) {
-                task.set_running();
-                return Poll::Ready(self.complete(result));
-            }
-            if task.signal_work.load(core::sync::atomic::Ordering::Acquire) && stream_interrupted(task) {
-                task.set_running();
-                return Poll::Ready(Err(SysError::EINTR));
-            }
-            Poll::Pending
-        })
+    pub(crate) fn retry_registered(&mut self, task: &TaskControlBlock, cx: &mut core::task::Context<'_>)
+        -> Poll<SysResult>
+    {
+        // Data or a completed write wins over a simultaneous signal.
+        let result = match self {
+            Self::SocketRead(file, ptr, cap) =>
+                super::net::poll_local_recv(file.as_ref(), *ptr, *cap, cx.waker()),
+            Self::SocketWrite(file, ptr, len) =>
+                super::net::poll_local_send(file.as_ref(), *ptr, *len, cx),
+            _ => self.poll_registered(task, cx).map(|r| self.complete(r)),
+        };
+        if result.is_ready() {
+            task.set_running();
+            result
+        } else {
+            Self::check_interrupted(task)
+        }
+    }
+
+    // A local UDP wake may come from a signal, the peer, or the NIC.
+    // Restore task state before accessing userspace or entering recv_flags.
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn finish_datagram_wait(&self) -> Option<SysResult> {
+        let Self::Datagram(socket, ptr, cap) = self else { unreachable!() };
+        let interrupted = crate::net::udp::check_socket_signal();
+        current_task().unwrap().set_running();
+        if let Err(e) = interrupted { return Some(Err(e)); }
+        super::net::take_datagram(socket, *ptr, *cap)
     }
 
     pub(crate) async fn resume(mut self) -> SysResult {
         #[cfg(not(feature = "smp"))]
-        if matches!(&self, Self::Read(_, _, true) | Self::Write(_, _, true)) {
-            return self.finish_registered().await;
+        if matches!(&self, Self::Read(_, _, true) | Self::Write(_, _, true) | Self::PipeRead(..)) {
+            let mut initial = true;
+            return poll_fn(move |cx| {
+                let task = current_task().unwrap();
+                if initial {
+                    initial = false;
+                    Self::arm_registered(task)
+                } else {
+                    self.retry_registered(task, cx)
+                }
+            }).await;
+        }
+        #[cfg(not(feature = "smp"))]
+        if let Self::Datagram(socket, ptr, cap) = self {
+            // Do not hold a borrow of the current processor across a yield.
+            current_task().unwrap().set_interruptable();
+            let mut result = crate::net::udp::check_socket_signal();
+            if result.is_ok() {
+                crate::utils::suspend_now().await;
+                result = crate::net::udp::check_socket_signal();
+            }
+            current_task().unwrap().set_running();
+            result?;
+            return super::net::resume_datagram(socket, ptr, cap).await;
         }
         let result = match &mut self {
+            #[cfg(not(feature = "smp"))]
+            Self::Datagram(..) | Self::PipeRead(..) => unreachable!(),
             Self::Sent(bytes) => {
                 crate::utils::yield_now().await;
                 return Ok(*bytes as isize);
@@ -253,7 +313,7 @@ impl StreamIo {
 #[inline]
 fn resume_pages(task: &TaskControlBlock, file: &dyn File, raw: UserSliceRaw<u8>, write: bool) -> Option<usize> {
     let (addr, len) = raw.range();
-    if len < 4 * PAGE_SIZE || (addr | len) & (PAGE_SIZE - 1) != 0 { return None; }
+    if len < 4 * PAGE_SIZE || len % PAGE_SIZE != 0 || (write && addr % PAGE_SIZE != 0) { return None; }
     try_large_stream(task, file, addr, len, write)
 }
 
@@ -270,6 +330,7 @@ fn try_large_stream(task: &TaskControlBlock, file: &dyn File, ptr: usize, len: u
     if let Some(pipe) = file.downcast_ref::<crate::fs::pipefs::PipeFile>() {
         return pipe.transfer_pages(&mut task.get_vm_space().lock(), ptr, len, write);
     }
+    if ptr % PAGE_SIZE != 0 { return None; }
     let Socket { sk: Sock::TCP(tcp), .. } = file.downcast_ref::<Socket>()? else { return None; };
     tcp.try_stream_pages(&mut task.get_vm_space().lock(), ptr, len, write)
 }
@@ -281,81 +342,182 @@ pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: 
         // Single-core: borrow the file through the first poll. Only pending
         // operations need an owned reference and a retained user slice.
         if !fanotify::has_groups() {
-            return task.with_fd_table(|table| {
-                use core::ops::ControlFlow::{Break, Continue};
-                let file = table.get_file_ref(fd)?;
-                use crate::fs::vfs::file::StreamTarget;
-                let target = file.checked_stream(write)?;
-                if len == 0 {
+            use core::ops::ControlFlow::{Break, Continue};
+            let table = task.fd_table.lock();
+            let file = table.get_file_ref(fd)?;
+            use crate::fs::vfs::file::StreamTarget;
+            let target = file.checked_stream(write)?;
+            if len == 0 {
+                return Ok(Break(0));
+            }
+            let io = match target {
+                StreamTarget::Null(_) => {
+                    // A discard write still validates the entire source.
+                    // Keep the same destination check for an EOF read.
+                    let raw = UserSliceRaw::new(ptr as *mut u8, len);
+                    let mut vm = task.get_vm_space().lock();
+                    if write {
+                        raw.ensure_read(&mut vm).ok_or(SysError::EFAULT)?;
+                        // Discard has no offset, timestamp or data side effects.
+                        // Any change of address space, descriptor or observer
+                        // requires another full entry before the next write.
+                        #[cfg(not(feature = "smp"))]
+                        {
+                            let hint = &mut task.get_trap_cx().repeat;
+                            hint.fd_or_signo = fd;
+                            hint.kind = hal::trap::Repeat::DISCARD;
+                        }
+                        return Ok(Break(len as isize));
+                    }
+                    raw.ensure_write(&mut vm).ok_or(SysError::EFAULT)?;
                     return Ok(Break(0));
                 }
-                let io = match target {
-                    StreamTarget::Immediate(io) => {
-                        // No page transfer or wakeup is possible. Release the
-                        // VM lock before the file operation, as for poll_io.
-                        let raw = UserSliceRaw::new(ptr as *mut u8, len);
-                        let n = if write {
-                            let src = raw.ensure_read(&mut task.get_vm_space().lock())
-                                .ok_or(SysError::EFAULT)?;
-                            io.write_now(src.to_ref())?
-                        } else {
-                            let dst = raw.ensure_write(&mut task.get_vm_space().lock())
-                                .ok_or(SysError::EFAULT)?;
-                            io.read_now(dst.to_mut())?
-                        };
-                        return Ok(Break(n as isize));
+                StreamTarget::ZeroRead(file, inode) => {
+                    let dst = UserSliceRaw::new(ptr as *mut u8, len)
+                        .ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+                    #[cfg(not(feature = "smp"))]
+                    let tick = crate::timer::get_coarse_time_ticks();
+                    let n = inode.read_stream(dst.to_mut());
+                    file.set_pos(file.pos() + n);
+                    #[cfg(not(feature = "smp"))]
+                    if n == 1 {
+                        let vm = task.get_vm_space().lock();
+                        if let Some(address) = vm.repeat_word(ptr, n, true) {
+                            // The open description remains owned by this fd.
+                            // atime is unchanged only within this coarse tick.
+                            let hint = &mut task.get_trap_cx().repeat;
+                            hint.fd_or_signo = fd;
+                            hint.address = address;
+                            hint.extra = file.file_inner().offset.as_ptr() as usize;
+                            hint.data[0] = tick;
+                            hint.kind = hal::trap::Repeat::ZERO;
+                        }
                     }
-                    StreamTarget::Deferred(io) => io,
-                };
-                // Avoid creating a borrowed userspace slice before a
-                // potential remap. All other cases use normal stream I/O.
-                #[cfg(not(feature = "smp"))]
-                if len >= 4 * PAGE_SIZE && (ptr | len) & (PAGE_SIZE - 1) == 0 {
-                    if let Some(n) = try_large_stream(task, file.as_ref(), ptr, len, write) {
-                        return Ok(Break(n as isize));
-                    }
+                    return Ok(Break(n as isize));
                 }
-                #[cfg(not(feature = "smp"))]
-                if len >= 5 * PAGE_SIZE && ptr & (PAGE_SIZE - 1) == 0 {
-                    if let Some(udp) = udp_file(file.as_ref()) {
-                        if let Some((n, must_yield)) = udp.transfer_datagram(task, ptr, len, write) {
-                            if must_yield { return Ok(Continue(StreamIo::Sent(n))); }
+                StreamTarget::Immediate(io) => {
+                    // No page transfer or wakeup is possible. Release the
+                    // VM lock before the file operation, as for poll_io.
+                    let raw = UserSliceRaw::new(ptr as *mut u8, len);
+                    let n = if write {
+                        let src = raw.ensure_read(&mut task.get_vm_space().lock())
+                            .ok_or(SysError::EFAULT)?;
+                        io.write_now(src.to_ref())?
+                    } else {
+                        let dst = raw.ensure_write(&mut task.get_vm_space().lock())
+                            .ok_or(SysError::EFAULT)?;
+                        io.read_now(dst.to_mut())?
+                    };
+                    return Ok(Break(n as isize));
+                }
+                StreamTarget::Pipe(pipe) => {
+                    #[cfg(not(feature = "smp"))]
+                    if len >= 4 * PAGE_SIZE && len % PAGE_SIZE == 0 && (!write || ptr % PAGE_SIZE == 0)
+                        && ptr < Constant::USER_ADDR_SPACE.end && len <= Constant::USER_ADDR_SPACE.end - ptr
+                        && Arc::strong_count(task.get_vm_space()) == 1
+                    {
+                        let mut vm = task.get_vm_space().lock();
+                        if let Some(n) = pipe.transfer_pages(&mut vm, ptr, len, write) {
                             return Ok(Break(n as isize));
                         }
+                        if !write && ptr % PAGE_SIZE != 0 {
+                            if let Some(w) = task.waker_ref().as_ref() {
+                                if pipe.wait_shifted(&vm, ptr, len, w) {
+                                    let raw = UserSliceRaw::new(ptr as *mut u8, len);
+                                    return Ok(Continue(StreamIo::PipeRead(file.clone(), raw)));
+                                }
+                            }
+                        }
                     }
+                    // Dispatch without probing socket types or building
+                    // a Context. The sleeping operation still pins the
+                    // original description and rechecks the VA on wake.
+                    let raw = UserSliceRaw::new(ptr as *mut u8, len);
+                    let waker = task.waker_ref();
+                    return if write {
+                        let user = raw.ensure_read(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+                        if let Some(w) = waker.as_ref() {
+                            if let Poll::Ready(n) = pipe.write_bytes(w, user.to_ref()) {
+                                return Ok(Break(n? as isize));
+                            }
+                        }
+                        Ok(Continue(StreamIo::Write(file.clone(), user, waker.is_some())))
+                    } else {
+                        let user = raw.ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+                        if let Some(w) = waker.as_ref() {
+                            if let Poll::Ready(n) = pipe.read_bytes(w, user.to_mut()) {
+                                return Ok(Break(n? as isize));
+                            }
+                        }
+                        Ok(Continue(StreamIo::Read(file.clone(), user, waker.is_some())))
+                    };
                 }
-                let raw = UserSliceRaw::new(ptr as *mut u8, len);
-                let waker = task.waker_ref();
-                let ready = io.zip(waker.as_ref());
-                if write {
-                    let user = raw.ensure_read(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
-                    if let Some((io, w)) = ready {
-                        if let Poll::Ready(res) = io.poll_write(&mut core::task::Context::from_waker(w), user.to_ref()) {
-                            return Ok(Break(res? as isize));
-                        }
-                    } else if let Some(udp) = udp_file(file.as_ref()) {
-                        if let Some(must_yield) = udp.try_connected_write(user.to_ref()) {
-                            if must_yield { return Ok(Continue(StreamIo::Sent(len))); }
-                            return Ok(Break(len as isize));
-                        }
-                    }
-                    Ok(Continue(StreamIo::Write(file.clone(), user, ready.is_some())))
-                } else {
-                    let user = raw.ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
-                    if let Some((io, w)) = ready {
-                        if let Poll::Ready(res) = io.poll_read(&mut core::task::Context::from_waker(w), user.to_mut()) {
-                            return Ok(Break(res? as isize));
-                        }
-                    } else if let Some(udp) = udp_file(file.as_ref()) {
-                        if let Some((n, _)) = udp.try_loopback_recv(user.to_mut(), len) {
-                            return Ok(Break(n as isize));
-                        }
-                    }
-                    Ok(Continue(StreamIo::Read(file.clone(), user, ready.is_some())))
-                }
-            });
+                StreamTarget::Deferred(io) => io,
+            };
+            return start_deferred(task, file, io, ptr, len, write);
         }
     }
+    start_pinned(task, fd, ptr, len, write)
+}
+
+#[inline(never)]
+fn start_deferred(task: &TaskControlBlock, file: &Arc<dyn File>,
+    io: Option<&dyn crate::fs::vfs::file::PollIo>, ptr: usize, len: usize, write: bool)
+    -> Result<core::ops::ControlFlow<isize, StreamIo>, SysError>
+{
+    use core::ops::ControlFlow::{Break, Continue};
+    // Avoid creating a borrowed userspace slice before a
+    // potential remap. All other cases use normal stream I/O.
+    #[cfg(not(feature = "smp"))]
+    if len >= 4 * PAGE_SIZE && (ptr | len) & (PAGE_SIZE - 1) == 0 {
+        if let Some(n) = try_large_stream(task, file.as_ref(), ptr, len, write) {
+            return Ok(Break(n as isize));
+        }
+    }
+    #[cfg(not(feature = "smp"))]
+    if len >= 5 * PAGE_SIZE && ptr & (PAGE_SIZE - 1) == 0 {
+        if let Some(udp) = udp_file(file.as_ref()) {
+            if let Some((n, must_yield)) = udp.transfer_datagram(task, ptr, len, write) {
+                if must_yield { return Ok(Continue(StreamIo::Sent(n))); }
+                return Ok(Break(n as isize));
+            }
+        }
+    }
+    let raw = UserSliceRaw::new(ptr as *mut u8, len);
+    let waker = task.waker_ref();
+    let ready = io.zip(waker.as_ref());
+    if write {
+        let user = raw.ensure_read(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+        if let Some((io, w)) = ready {
+            if let Poll::Ready(res) = io.poll_write(&mut core::task::Context::from_waker(w), user.to_ref()) {
+                return Ok(Break(res? as isize));
+            }
+        } else if let Some(udp) = udp_file(file.as_ref()) {
+            if let Some(must_yield) = udp.try_connected_write(user.to_ref()) {
+                if must_yield { return Ok(Continue(StreamIo::Sent(len))); }
+                return Ok(Break(len as isize));
+            }
+        }
+        Ok(Continue(StreamIo::Write(file.clone(), user, ready.is_some())))
+    } else {
+        let user = raw.ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+        if let Some((io, w)) = ready {
+            if let Poll::Ready(res) = io.poll_read(&mut core::task::Context::from_waker(w), user.to_mut()) {
+                return Ok(Break(res? as isize));
+            }
+        } else if let Some(udp) = udp_file(file.as_ref()) {
+            if let Some((n, _)) = udp.try_loopback_recv(user.to_mut(), len) {
+                return Ok(Break(n as isize));
+            }
+        }
+        Ok(Continue(StreamIo::Read(file.clone(), user, ready.is_some())))
+    }
+}
+
+#[inline(never)]
+fn start_pinned(task: &TaskControlBlock, fd: usize, ptr: usize, len: usize, write: bool)
+    -> Result<core::ops::ControlFlow<isize, StreamIo>, SysError>
+{
     let file = task.with_fd_table(|table| {
         if write { table.get_writable_file(fd) } else { table.get_readable_file(fd) }
     })?;
@@ -405,6 +567,11 @@ pub(crate) fn close_from(task: &TaskControlBlock, fd: usize) -> SysResult {
 
 /// syscall: lseek
 pub fn sys_lseek(fd: usize, offset: isize, whence: usize) -> SysResult {
+    seek_from(current_task().unwrap(), fd, offset, whence)
+}
+
+#[inline]
+pub(crate) fn seek_from(task: &TaskControlBlock, fd: usize, offset: isize, whence: usize) -> SysResult {
     #[derive(FromRepr)]
     #[repr(usize)]
     enum Whence {
@@ -414,7 +581,6 @@ pub fn sys_lseek(fd: usize, offset: isize, whence: usize) -> SysResult {
         SeekData = 3,
         SeekHole = 4,
     }
-    let task = current_task().unwrap();
     // No wait, descriptor mutation or size lookup for an absolute seek.
     // Borrow the open description so dup aliases still see the same offset.
     #[cfg(not(feature = "smp"))]
@@ -572,8 +738,7 @@ fn create_in_parent(
     let parent_entry = parent.dentry_inner();
     let mut slot = parent_entry.children.lock();
     if slot.is_none() {
-        *slot = Some(alloc::boxed::Box::try_new(dentry::ChildMap::default())
-            .map_err(|_| SysError::ENOMEM)?);
+        *slot = Some(dentry::ChildMap::for_create(number)?);
     }
     let map = slot.as_mut().unwrap();
     if let Some(i) = number {
@@ -627,8 +792,7 @@ fn open_new_leaf(task: &TaskControlBlock, parent: &Arc<dyn Dentry>, parent_entry
     if let Some(slot) = map_key { *slot = Some(key.clone()); }
     let (child, inode, mount) = dir.create_open(mode, task.euid() as u32, gid, key, parent)?;
     drop(parent_inode);
-    let file = crate::fs::tmpfs::file::TmpFile::on_mount(child.clone(), flags, Some(inode), Some(mount));
-    let file = file.into_open_file()?;
+    let file = crate::fs::tmpfs::file::TmpFile::open_leaf(child.clone(), flags, inode, mount)?;
     Ok(Some((child, file)))
 }
 
@@ -651,6 +815,99 @@ fn cached_window<T>(task: &TaskControlBlock, pathname: *const u8,
     // Neither callback can wait or reenter VM. The component is copied
     // before consulting any child or retiring its private data pages.
     Ok(consume(unsafe { &*pathname.cast::<[u64; 8]>() }))
+}
+
+// The resident vector is entered with interrupts masked. Its only
+// continuations are a completed syscall or a side-effect-free miss.
+// Nothing can reschedule, map pages, wait for I/O or enter a driver.
+// The full handler owns all other descriptors, retries, faults and errors.
+#[unsafe(no_mangle)]
+extern "C" fn __alpha_resident_io(a0: usize, a1: usize, a2: usize, a3: usize, nr: usize) -> isize {
+    #[cfg(feature = "smp")]
+    { let _ = (a0, a1, a2, a3, nr); -1 }
+    #[cfg(not(feature = "smp"))]
+    {
+        use super::SyscallId::*;
+        use crate::fs::tmpfs::file::TmpFile;
+        // Arming checked scheduler, signal and fanotify state. All IRQs
+        // leave this vector before touching any of those sources.
+        let Some(task) = current_task() else { return -1; };
+        if nr == SYSCALL_UNLINKAT as usize {
+            if a2 != 0 || a1 & 7 != 0 || a1 % PAGE_SIZE > PAGE_SIZE - 64 { return -1; }
+            let vm = task.get_vm_space().lock();
+            if !vm.resident_input(a1, 64) { return -1; }
+            let _topology = MOUNT_TOPOLOGY.lock();
+            // SAFETY: aligned, mapped, single-page read under the VM
+            // guard. The lookup does not retain a reference to this window.
+            return if dentry::unlink_private(unsafe { &*(a1 as *const [u64; 8]) }) { 0 } else { -1 };
+        }
+        if nr == SYSCALL_WRITE as usize {
+            if a2.wrapping_sub(1) >= 4 * PAGE_SIZE { return -1; }
+            let table = task.fd_table.lock();
+            let Some(file) = table.get_file_ref(a0).ok().and_then(|f| f.as_tmp_file()) else { return -1; };
+            let vm = task.get_vm_space().lock();
+            if !vm.resident_input(a1, a2) { return -1; }
+            // SAFETY: all source pages remain verified for this copy.
+            // Only a new private physical extent can be the destination.
+            let bytes = unsafe { core::slice::from_raw_parts(a1 as *const u8, a2) };
+            return if file.resident_first_write(bytes) { a2 as isize } else { -1 };
+        }
+        if nr == SYSCALL_CLOSE as usize {
+            let mut table = task.fd_table.lock();
+            let Ok(file) = table.get_file_ref(a0) else { return -1; };
+            if !file.as_tmp_file().is_some_and(TmpFile::resident_close)
+                || TmpFile::spare_ready() || Arc::strong_count(file) != 1 || Arc::weak_count(file) != 0
+            { return -1; }
+            let file = table.take_file(a0).unwrap().file;
+            drop(table);
+            TmpFile::recycle_closed(file);
+            return 0;
+        }
+        if nr == SYSCALL_OPENAT as usize {
+            return resident_create(task, a1, OpenFlags::from_bits_truncate(a2 as i32), a3 as u32)
+                .unwrap_or(-1);
+        }
+        -1
+    }
+}
+
+// Only reuse existing storage. The normal entry handles an empty pool,
+// a full fd table, a new directory index, quota, or a non-vacant name.
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+fn resident_create(task: &TaskControlBlock, addr: usize, flags: OpenFlags, mode: u32) -> Option<isize> {
+    use crate::fs::tmpfs::file::TmpFile;
+    if !flags.contains(OpenFlags::O_CREAT)
+        || flags.intersects(OpenFlags::O_DIRECTORY | OpenFlags::O_TMPFILE | OpenFlags::O_PATH)
+        || addr & 7 != 0 || addr % PAGE_SIZE > PAGE_SIZE - 64
+    { return None; }
+    let (parent, leaf) = {
+        let vm = task.get_vm_space().lock();
+        if !vm.resident_input(addr, 64) { return None; }
+        // SAFETY: same aligned read window as cached_window, no fault-in.
+        dentry::short_child(unsafe { &*(addr as *const [u64; 8]) })?
+    };
+    let (name, number) = dentry::Component::Window(&leaf).for_create()?;
+    let entry = parent.dentry_inner();
+    let mut slot = entry.children.lock();
+    let map = slot.as_mut()?;
+    let mut table = task.fd_table.lock();
+    if !table.ready_slot() || !TmpFile::spare_ready() || !dentry::spare_ready() { return None; }
+    if !entry.inode.lock().as_ref()?.as_tmp()?.unmetered_dir() { return None; }
+    let file = if let Some(index) = number {
+        let vacant = map.vacancy(index, name)?;
+        let (child, file) = open_new_leaf(task, &parent, entry, name, flags, mode, None).ok()??;
+        vacant.publish(child);
+        file
+    } else {
+        // Inline names do not allocate. Only use the regular hash path
+        // when it cannot need to grow the table.
+        if map.names.len() >= map.names.capacity() { return None; }
+        create_named(task, &parent, entry, map, name, flags, mode).ok()??
+    };
+    // The prepared descriptor is stable on UP. No fallible operation
+    // after publishing the new child.
+    Some(table.install(FdInfo { file, flags: flags.into() }).unwrap() as isize)
 }
 
 /// syscall: openat
@@ -832,6 +1089,16 @@ pub fn sys_fstatat(dirfd: isize, pathname: *const u8, stat_buf: usize, flags: i3
     if pathname.is_null() && !at_flags.contains(AtFlags::AT_EMPTY_PATH) {
         return Err(SysError::EFAULT);
     }
+    // fstat wrappers pass a one-byte empty name. Keep normal resolution
+    // for real names and AT_FDCWD, and preserve the error on a bad pointer.
+    #[cfg(not(feature = "smp"))]
+    if dirfd >= 0 && flags == AtFlags::AT_EMPTY_PATH.bits() && !pathname.is_null() {
+        let byte = UserPtrRaw::new(pathname)
+            .ensure_read(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+        if *byte.to_ref() == 0 {
+            return stat_descriptor(task, dirfd as usize, Some(pathname as usize), stat_buf);
+        }
+    }
     let mut storage = PathBuffer([0; 64]);
     let path = if pathname.is_null() {
         StackPath::Inline("")
@@ -842,7 +1109,7 @@ pub fn sys_fstatat(dirfd: isize, pathname: *const u8, stat_buf: usize, flags: i3
         if dirfd as i32 != AtFlags::AT_FDCWD.bits() {
             // libc can implement fstat via newfstatat(fd, "", AT_EMPTY_PATH).
             // Share the synchronous descriptor borrow and unaligned store.
-            return fstat_from(task, dirfd as usize, stat_buf);
+            return stat_generic(task, dirfd as usize, stat_buf);
         }
         task.cwd().inode().ok_or(SysError::ENOENT)?.getattr()
     } else {
@@ -937,12 +1204,77 @@ pub fn sys_fstat(fd: usize, stat_buf: usize) -> SysResult {
     fstat_from(current_task().unwrap(), fd, stat_buf)
 }
 
+#[cfg(not(feature = "smp"))]
+fn stat_descriptor(task: &TaskControlBlock, fd: usize, name: Option<usize>, buf: usize) -> SysResult {
+    let table = task.fd_table.lock();
+    let file = table.get_file_ref(fd)?;
+    let Some(inode) = file.borrowed_stat_inode() else {
+        let owned = file.clone();
+        drop(table);
+        return stat_owned(task, owned, buf);
+    };
+    let fields = inode.getattr();
+    let tmp = inode.as_tmp().is_some();
+    drop(table);
+    write_stat(task, buf, &fields)?;
+    // Only a regular tmpfs object is quiescent for the entire UP slice.
+    // The short path rereads the name and rewrites all 128 output bytes.
+    // Synthetic attributes and device-backed metadata are always queried.
+    if buf & 7 == 0 && tmp && name.is_none_or(|p| p.wrapping_sub(buf) >= 128)
+        && fields.st_mode & 0o170000 == 0o100000
+    {
+        let vm = task.get_vm_space().lock();
+        let path = name.map_or(Some(0), |p| vm.repeat_word(p, 1, false));
+        if let (Some(address), Some(extra)) = (vm.repeat_word(buf, 128, true), path)
+        {
+            let hint = &mut task.get_trap_cx().repeat;
+            hint.fd_or_signo = fd;
+            hint.address = address;
+            hint.extra = extra;
+            // Kstat uses explicit zero-filled padding for both LP64 ABIs.
+            let words: [usize; 15] = unsafe { core::mem::transmute(fields) };
+            hint.data[..15].copy_from_slice(&words);
+            hint.data[15] = 0;
+            hint.kind = if name.is_some() {
+                hal::trap::Repeat::ATTR
+            } else {
+                hal::trap::Repeat::DIRECT_ATTR
+            };
+        }
+    }
+    Ok(0)
+}
+
 pub(crate) fn fstat_from(task: &TaskControlBlock, fd: usize, stat_buf: usize) -> SysResult {
+    #[cfg(not(feature = "smp"))]
+    {
+        let _sum_guard = SumGuard::new();
+        stat_descriptor(task, fd, None, stat_buf)
+    }
+    #[cfg(feature = "smp")]
+    stat_generic(task, fd, stat_buf)
+}
+
+fn stat_generic(task: &TaskControlBlock, fd: usize, stat_buf: usize) -> SysResult {
     let _sum_guard = SumGuard::new();
-    // /proc/<pid>/fdinfo/<fd> computes its size by reading the target
-    // descriptor table, which can be our own. Pin the open description
-    // under the lock, then call the filesystem after the borrow ends.
-    let file = task.with_fd_table(|t| t.get_file(fd))?;
+    // Keep the snapshot in the inode callback's return slot. Passing a
+    // full Kstat through Result<ControlFlow<...>> copied the record twice.
+    // Only the description, never the descriptor lock, can outlive lookup.
+    let table = task.fd_table.lock();
+    let file = table.get_file_ref(fd)?;
+    if let Some(inode) = file.borrowed_stat_inode() {
+        let fields = inode.getattr();
+        drop(table);
+        return write_stat(task, stat_buf, &fields);
+    }
+    // A synthetic inode (notably /proc/self/fdinfo) can reenter this table.
+    let file = file.clone();
+    drop(table);
+    stat_owned(task, file, stat_buf)
+}
+
+#[inline(never)]
+fn stat_owned(task: &TaskControlBlock, file: Arc<dyn File>, stat_buf: usize) -> SysResult {
     // Borrow the payload in the filesystem's result slot. Extracting
     // a by-value Kstat here forced another 120-byte temporary on RV64.
     match file.stat() {
@@ -1049,6 +1381,7 @@ fn descriptor_inode(task: &TaskControlBlock, dirfd: isize) -> Result<Arc<dyn Ino
 
 /// syscall statx
 pub fn sys_statx(dirfd: isize, pathname: *const u8, flags: i32, mask: u32, statx_buf: VirtAddr) -> SysResult {
+    let _sum_guard = SumGuard::new();
     const STATX_RESERVED: u32 = 0x8000_0000;
     let supported = AtFlags::AT_SYMLINK_NOFOLLOW | AtFlags::AT_NO_AUTOMOUNT
         | AtFlags::AT_EMPTY_PATH | AtFlags::AT_STATX_SYNC_TYPE;
@@ -1073,11 +1406,56 @@ pub fn sys_statx(dirfd: isize, pathname: *const u8, flags: i32, mask: u32, statx
             (task.euid(), task.egid()))?.inode().ok_or(SysError::ENOENT)?
     };
     let statx = inode.getxattr(XstatMask::from_bits_truncate(mask));
-    UserPtrRaw::new(statx_buf.0 as *mut Xstat)
-        .ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?.write(statx);
+    // Marshal the LP64 ABI explicitly. Xstat has implicit padding and
+    // only the defined fields. The output includes the reserved tail.
+    let words = statx_words(&statx);
+    let buf = statx_buf.0;
+    let mut vm = task.get_vm_space().lock();
+    let dst = UserPtrRaw::new(buf as *mut [u64; 32])
+        .ensure_write(&mut vm).ok_or(SysError::EFAULT)?;
+    if buf & 7 != 0 {
+        unsafe { write_unaligned_stat(buf as *mut [u64; 32], words); }
+        return Ok(0);
+    }
+    dst.write(words);
+    #[cfg(not(feature = "smp"))]
+    if dirfd >= 0 && flags & !AtFlags::AT_NO_AUTOMOUNT.bits() == AtFlags::AT_EMPTY_PATH.bits()
+        && !pathname.is_null() && (pathname as usize).wrapping_sub(buf) >= 256
+        && path.as_str().is_empty() && inode.as_tmp().is_some()
+        && statx.stx_mode & 0o170000 == 0o100000 && words[16..].iter().all(|x| *x == 0)
+    {
+        if let (Some(address), Some(extra)) = (vm.repeat_word(buf, 256, true),
+            vm.repeat_word(pathname as usize, 1, false))
+        {
+            let hint = &mut task.get_trap_cx().repeat;
+            hint.fd_or_signo = dirfd as usize;
+            hint.address = address;
+            hint.extra = extra;
+            for (d, w) in hint.data.iter_mut().zip(words.iter()) { *d = *w as usize; }
+            hint.kind = hal::trap::Repeat::EXTENDED_ATTR;
+        }
+    }
     Ok(0)
 }
 
+// Both targets use the little-endian 256-byte Linux statx record.
+fn statx_words(x: &Xstat) -> [u64; 32] {
+    let pair = |lo: u32, hi: u32| lo as u64 | ((hi as u64) << 32);
+    [
+        pair(x.stx_mask, x.stx_blksize), x.stx_attributes,
+        pair(x.stx_nlink, x.stx_uid), pair(x.stx_gid, x.stx_mode as u32),
+        x.stx_ino, x.stx_size, x.stx_blocks, x.stx_attributes_mask,
+        x.stx_atime.tv_sec as u64, x.stx_atime.tv_nsec as u64,
+        x.stx_btime.tv_sec as u64, x.stx_btime.tv_nsec as u64,
+        x.stx_ctime.tv_sec as u64, x.stx_ctime.tv_nsec as u64,
+        x.stx_mtime.tv_sec as u64, x.stx_mtime.tv_nsec as u64,
+        pair(x.stx_rdev_major, x.stx_rdev_minor), pair(x.stx_dev_major, x.stx_dev_minor),
+        x.stx_mnt_id, pair(x.stx_dio_mem_align, x.std_dio_offset_align),
+        x.stx_subvol, pair(x.stx_atomic_write_unit_min, x.stx_atomic_write_unit_max),
+        pair(x.stx_atomic_write_segments_max, x.stx_dio_read_offset_align),
+        0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]
+}
 
 /// syscall: syslog
 /// TODO: unimplement
@@ -2024,17 +2402,76 @@ fn vector_dispatch<const WRITE: bool>(
     let target = match file.checked_stream(WRITE) {
         Ok(_) if count == 0 => return Some(Ok(0)),
         Ok(StreamTarget::Immediate(io)) => io,
-        Ok(StreamTarget::Deferred(_)) => return None,
+        Ok(StreamTarget::ZeroRead(file, _)) => file,
+        Ok(StreamTarget::Null(file)) => file,
+        Ok(StreamTarget::Pipe(_) | StreamTarget::Deferred(_)) => return None,
         Err(e) => return Some(Err(e)),
     };
     // Most buffered stdio transfers have one or two pieces. Never create
     // a waker or enter the executor for an immediate file.
-    let result = if count <= 2 {
-        vector_now::<WRITE, 2>(task, target, iov, count)
+    let result = if !cfg!(feature = "smp") && count <= 2 {
+        vector_pair::<WRITE>(task, target, iov, count)
     } else {
         vector_now::<WRITE, FAST_IOV_STACK>(task, target, iov, count)
     };
     Some(result)
+}
+
+// An iovec often describes buffered bytes and one caller fragment.
+// Snapshot both descriptors before resolving either destination, and
+// validate both pieces before committing any file offset or data change.
+#[inline(never)]
+fn vector_pair<const WRITE: bool>(
+    task: &TaskControlBlock, io: &dyn crate::fs::vfs::file::ImmediateIo,
+    iov: usize, count: usize,
+) -> Result<usize, SysError> {
+    let mut vm = task.get_vm_space().lock();
+    let (mut a, mut b) = {
+        let bytes = count * size_of::<IoVec>();
+        let input = UserSliceRaw::new(iov as *const u8, bytes)
+            .ensure_read(&mut vm).ok_or(SysError::EFAULT)?;
+        let base = input.to_ref().as_ptr().cast::<IoVec>();
+        // SAFETY: count is 1 or 2. IoVec contains only two usize fields.
+        unsafe {
+            let first = base.read_unaligned();
+            let second = if count == 2 { base.add(1).read_unaligned() }
+                else { IoVec { base: 0, len: 0 } };
+            (first, second)
+        }
+    };
+    let limit = i32::MAX as usize & !(PAGE_SIZE - 1);
+    if a.len > isize::MAX as usize { return Err(SysError::EINVAL); }
+    a.len = a.len.min(limit);
+    use crate::mm::{ReadMark, UserSlice, WriteMark};
+    enum Piece {
+        Input(UserSlice<u8, ReadMark>),
+        Output(UserSlice<u8, WriteMark>),
+        Empty,
+    }
+    let mut check = |entry: IoVec| -> Result<Piece, SysError> {
+        let raw = UserSliceRaw::new(entry.base as *const u8, entry.len);
+        Ok(if entry.len == 0 { Piece::Empty }
+            else if WRITE { Piece::Input(raw.ensure_read(&mut vm).ok_or(SysError::EFAULT)?) }
+            else { Piece::Output(raw.ensure_write(&mut vm).ok_or(SysError::EFAULT)?) })
+    };
+    let first = check(a)?;
+    if b.len > isize::MAX as usize { return Err(SysError::EINVAL); }
+    b.len = b.len.min(limit - a.len);
+    let second = check(b)?;
+    drop(vm);
+    // Only materialize one slice at a time, even if buffers overlap.
+    let transfer = |piece| match piece {
+        Piece::Input(src) => io.write_now(src.to_ref()),
+        Piece::Output(dst) => io.read_now(dst.to_mut()),
+        Piece::Empty => Ok(0),
+    };
+    let n = transfer(first)?;
+    if n != a.len || b.len == 0 { return Ok(n); }
+    match transfer(second) {
+        Ok(m) => Ok(n + m),
+        Err(e) if n == 0 => Err(e),
+        Err(_) => Ok(n),
+    }
 }
 
 #[inline(never)]
@@ -2060,15 +2497,7 @@ fn vector_now<const WRITE: bool, const N: usize>(
             .ensure_read(&mut vm).ok_or(SysError::EFAULT)?;
         unsafe {
             let src = input.to_ref().as_ptr();
-            if N == 2 && src.cast::<IoVec>().is_aligned() {
-                // The zero-count case was already handled by try_vector.
-                // Keep the checked descriptor snapshot in registers.
-                let ptr = src.cast::<IoVec>();
-                batch[0] = ptr.read();
-                if count == 2 { batch[1] = ptr.add(1).read(); }
-            } else {
-                copy_nonoverlapping(src, batch.as_mut_ptr().cast::<u8>(), bytes);
-            }
+            copy_nonoverlapping(src, batch.as_mut_ptr().cast::<u8>(), bytes);
         }
         let mut remaining = limit;
         for (entry, slot) in batch.iter_mut().zip(&mut pieces) {

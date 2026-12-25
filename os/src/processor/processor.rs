@@ -36,7 +36,7 @@ pub struct Processor {
     #[cfg(feature = "smp")]
     current: Option<Arc<TaskControlBlock>>,
     #[cfg(not(feature = "smp"))]
-    current: Option<*const Arc<TaskControlBlock>>,
+    current: Option<core::ptr::NonNull<Arc<TaskControlBlock>>>,
     env: EnvContext,
     #[cfg(feature = "smp")]
     /// counter to decide whether to schedule
@@ -102,7 +102,8 @@ impl Processor {
         }
         #[cfg(not(feature = "smp"))]
         {
-            self.current.map(|ptr| unsafe { &*ptr })
+            // The pinned user future owns this Arc for the entire poll.
+            self.current.map(|ptr| unsafe { ptr.as_ref() })
         }
     }
     /// Set current task
@@ -114,7 +115,7 @@ impl Processor {
     #[cfg(not(feature = "smp"))]
     #[inline(always)]
     pub fn set_current_ref(&mut self, task: &Arc<TaskControlBlock>) {
-        self.current = Some(task as *const Arc<TaskControlBlock>);
+        self.current = Some(core::ptr::NonNull::from(task));
     }
     /// judge whether cuurent is None
     pub fn has_current(&self) -> bool {

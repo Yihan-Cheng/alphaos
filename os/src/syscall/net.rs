@@ -596,7 +596,14 @@ pub(crate) fn local_socket_io(task: &TaskControlBlock, fd: usize, ptr: usize, le
                     Continue(super::StreamIo::Sent(len))
                 } else { Break(Ok(len as isize)) });
             }
-            let size = udp.loopback_datagram_len()?.min(cap);
+            let size = match udp.loopback_datagram_len() {
+                Some(n) => n.min(cap),
+                None => {
+                    if !udp.arm_loopback_wait(task.waker_ref().as_ref()?) { return None; }
+                    let socket = file.clone().downcast_arc::<socket::Socket>().ok()?;
+                    return Some(Continue(super::StreamIo::Datagram(socket, ptr, cap)));
+                }
+            };
             if size == 0 { return None; }
             let Some(dst) = UserSliceRaw::new(ptr as *mut u8, size)
                 .ensure_write(&mut task.get_vm_space().lock()) else {
@@ -609,10 +616,12 @@ pub(crate) fn local_socket_io(task: &TaskControlBlock, fd: usize, ptr: usize, le
         if f.sk_type != SocketType::STREAM || !tcp.is_loopback() { return None; }
         if !send {
             let cap = len.min(256 * 1024);
-            let avail = match tcp.local_read_length(None) {
+            let waiting = !tcp.nonblock() && tcp.get_timeout().is_none();
+            let reader = if waiting { Some(task.waker_ref().as_ref()?) } else { None };
+            let avail = match tcp.local_read_length(reader) {
                 Ok(n) => n,
                 Err(SysError::EAGAIN) if !tcp.nonblock() => {
-                    if tcp.get_timeout().is_some() { return None; }
+                    if !waiting { return None; }
                     return Some(Continue(super::StreamIo::SocketRead(file.clone(), ptr, cap)));
                 }
                 Err(e) => return Some(Break(Err(e))),
@@ -624,10 +633,11 @@ pub(crate) fn local_socket_io(task: &TaskControlBlock, fd: usize, ptr: usize, le
         }
         let src = UserSliceRaw::new(ptr as *const u8, len)
             .ensure_read(&mut task.get_vm_space().lock())?;
-        match tcp.try_loopback_send(src.to_ref(), false)? {
-            Err(SysError::EAGAIN) if !tcp.nonblock() =>
+        let mut cx = core::task::Context::from_waker(task.waker_ref().as_ref()?);
+        match tcp.poll_loopback_write(&mut cx, src.to_ref()) {
+            core::task::Poll::Pending =>
                 Some(Continue(super::StreamIo::SocketWrite(file.clone(), ptr, len))),
-            r => Some(Break(r.map(|n| n as isize))),
+            core::task::Poll::Ready(r) => Some(Break(r.map(|n| n as isize))),
         }
     })
 }
@@ -778,6 +788,41 @@ pub async fn sys_recvfrom(
             }
         }
     }
+    recv_buffered(socket_file, buf, cap, _flags, addr, addrlen).await
+}
+
+#[cfg(not(feature = "smp"))]
+pub(super) fn take_datagram(socket: &socket::Socket, ptr: usize, cap: usize) -> Option<SysResult> {
+    let Sock::UDP(udp) = &socket.sk else { return Some(Err(SysError::ENOTSOCK)); };
+    let task = current_task().unwrap();
+    if cap >= 5 * PAGE_SIZE {
+        if let Some((bytes, _)) = udp.transfer_datagram(task, ptr, cap, false) {
+            return Some(Ok(bytes as isize));
+        }
+    }
+    if let Some(size) = udp.loopback_datagram_len().filter(|n| *n != 0) {
+        let Some(dst) = UserSliceRaw::new(ptr as *mut u8, cap.min(size))
+            .ensure_write(&mut task.get_vm_space().lock()) else {
+                return Some(Err(SysError::EFAULT));
+            };
+        if let Some((bytes, _)) = udp.try_loopback_recv(dst.to_mut(), cap) {
+            return Some(Ok(bytes as isize));
+        }
+    }
+    None
+}
+
+#[cfg(not(feature = "smp"))]
+pub(crate) async fn resume_datagram(socket: Arc<socket::Socket>, ptr: usize, cap: usize) -> SysResult {
+    if let Some(result) = take_datagram(&socket, ptr, cap) { return result; }
+    // External readiness, a competing reader and zero-length datagrams
+    // must all retain the original socket and normal recv_flags semantics.
+    recv_buffered(socket, ptr, cap, 0, 0, 0).await
+}
+
+async fn recv_buffered(socket_file: Arc<socket::Socket>, buf: usize, cap: usize,
+    _flags: usize, addr: usize, addrlen: usize) -> SysResult {
+    let task = current_task().unwrap().clone();
     let dontwait = _flags & MsgFlags::MSG_DONTWAIT.bits() as usize != 0;
     // Fast-path 3: compact stack buffer for small recvs (TCP_RR / UDP_RR / control),
     // avoiding heap alloc without bloating the async syscall future.

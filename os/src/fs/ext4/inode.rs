@@ -274,35 +274,283 @@ impl Ext4Inode {
     }
 
     #[inline]
-    pub fn fast_read_at(&self, offset: usize, buf: &mut [u8]) -> Option<usize> {
-        if buf.is_empty() {
-            return Some(0);
+    pub(super) fn visible_size(&self) -> usize {
+        if self.inner.mode().get_type() == InodeMode::FILE {
+            cmp::max(self.cache.end(), self.inner.size())
+        } else {
+            self.getattr().st_size as usize
         }
-        self.cache.read_resident(offset, buf, self.backend_empty.load(Ordering::Relaxed))
     }
 
     #[inline]
-    pub fn fast_write_at(&self, offset: usize, buf: &[u8]) -> Option<Result<usize, i32>> {
+    pub(super) fn read_cached(&self, offset: usize, buf: &mut [u8]) -> Result<usize, i32> {
+        let empty = self.backend_empty.load(Ordering::Relaxed);
+        if let Some(n) = self.cache.read_resident(offset, buf, empty) {
+            return Ok(n);
+        }
+        self.read_cache_miss(offset, buf)
+    }
+
+    #[inline]
+    pub(super) fn write_cached(&self, offset: usize, buf: &[u8]) -> Result<usize, i32> {
         #[cfg(not(feature = "smp"))]
         let flags = self.mount_flags.as_deref();
         #[cfg(feature = "smp")]
         let flags: Option<&core::sync::atomic::AtomicU32> = None;
         if let Some(flags) = flags {
             if flags.load(Ordering::Acquire) & crate::fs::vfs::fstype::MountFlags::MS_RDONLY.bits() != 0 {
-                return Some(Err(SysError::EROFS as i32));
+                return Err(SysError::EROFS as i32);
             }
         } else if let Err(error) = self.check_write_mount() {
-            return Some(Err(error as i32));
+            return Err(error as i32);
         }
         if buf.is_empty() {
-            return Some(Ok(0));
+            return Ok(0);
         }
-        if self.backend_empty.load(Ordering::Relaxed) || offset <= self.cache.end() {
-            if let Some(written) = self.cache.write_direct_existing(offset, buf) {
-                return Some(Ok(written));
+        let empty = self.backend_empty.load(Ordering::Relaxed);
+        #[cfg(not(feature = "smp"))]
+        if empty && offset & (PAGE_SIZE - 1) == 0 && offset == self.cache.end() {
+            if let Some(written) = self.cache.append_page(offset, buf) {
+                return Ok(written);
             }
         }
-        None
+        let cache_only = empty || (self.unlinked.load(Ordering::Acquire) && self.inner.size() == 0);
+        if cache_only || offset <= self.cache.end() {
+            if let Some(written) = self.cache.write_direct_existing(offset, buf) {
+                return Ok(written);
+            }
+        }
+        self.write_cache_miss(offset, buf, cache_only)
+    }
+
+    // Only the direct index has missed. The tree may still contain the
+    // requested data, including sparse writes and mapped pages. Keep the
+    // backend session and its cleanup off the resident-hit stack.
+    #[inline(never)]
+    fn read_cache_miss(&self, offset: usize, buf: &mut [u8]) -> Result<usize, i32> {
+        let mut prefix = 0;
+        // A complete cache hit below the cached EOF needs no backend lookup.
+        if !buf.is_empty() && buf.len() <= self.cache.end().saturating_sub(offset) {
+            let pages = self.cache.get_pages().rlock();
+            let end = offset + buf.len();
+            let first = offset / PAGE_SIZE * PAGE_SIZE;
+            let last = (end - 1) / PAGE_SIZE * PAGE_SIZE;
+            if end <= self.cache.end() {
+                if first == last {
+                    if let Some(page) = pages.get(&first) {
+                        return Ok(page.read_at(offset - first, buf));
+                    }
+                } else {
+                    let mut copied = 0;
+                    for (&page_offset, page) in pages.range(first..=last) {
+                        if page_offset > offset + copied {
+                            // Fill the remaining suffix through the regular miss path.
+                            break;
+                        }
+                        copied += page.read_at(offset + copied - page_offset, &mut buf[copied..]);
+                    }
+                    if copied == buf.len() {
+                        return Ok(copied);
+                    }
+                    prefix = copied;
+                }
+            }
+        }
+
+        // get the page-aligned offset
+        let mut total_read_size = prefix;
+        let mut current_offset = offset + prefix;
+        let mut buf_offset = prefix;
+
+        // get the file size on disk (may not sync)
+        let backend_empty = self.backend_empty.load(Ordering::Relaxed);
+        let detached = self.unlinked.load(Ordering::Acquire);
+        let file_size = if backend_empty {
+            0
+        } else if detached {
+            self.inner.size()
+        } else {
+            let mut file = self.file.lock();
+            let cpath = file.get_path();
+            let path = cpath.to_str().unwrap();
+            file.file_open(path, O_RDONLY)?;
+            let sz = file.file_size() as usize;
+            let _ = file.file_close();
+            sz
+        };
+
+        let cache = &self.cache;
+        let max_end = cmp::max(cache.end(), file_size);
+        // Keep one backend session across misses. Close it even on a failed
+        // seek, read or frame allocation. Never publish a failed read as zeros.
+        let read_end = cmp::min(max_end, offset.saturating_add(buf.len()));
+        let mut opened = false;
+        let mut cursor = 0;
+        let result = (|| -> Result<(), i32> {
+            while current_offset < read_end {
+                let within = current_offset % PAGE_SIZE;
+                let base = current_offset - within;
+                let page = if let Some(page) = cache.get_page(base) {
+                    page
+                } else {
+                    let mut page = Page::try_new_uninit(base).ok_or(SysError::ENOMEM as i32)?;
+                    let bytes = Arc::get_mut(&mut page).unwrap().get_slice_mut::<u8>();
+                    let expected = file_size.saturating_sub(base).min(PAGE_SIZE);
+                    if expected != 0 {
+                        if detached {
+                            return Err(SysError::EIO as i32);
+                        }
+                        let mut file = self.file.lock();
+                        if !opened {
+                            let path = file.get_path();
+                            file.file_open(path.to_str().map_err(|_| SysError::EINVAL as i32)?, O_RDONLY)?;
+                            opened = true;
+                        }
+                        if cursor != base {
+                            file.file_seek(base as i64, SEEK_SET)?;
+                        }
+                        let n = file.file_read(&mut bytes[..expected])?;
+                        if n != expected {
+                            return Err(SysError::EIO as i32);
+                        }
+                        cursor = base + n;
+                    }
+                    crate::utils::fast_zero(&mut bytes[expected..]);
+                    cache.insert_page(base, page.clone());
+                    cache.update_end(base + expected);
+                    page
+                };
+                let n = page.read_at(within, &mut buf[buf_offset..read_end - offset]);
+                total_read_size += n;
+                buf_offset += n;
+                current_offset += n;
+            }
+            Ok(())
+        })();
+        if opened {
+            let _ = self.file.lock().file_close();
+        }
+        if total_read_size == 0 {
+            result?;
+        }
+        Ok(total_read_size)
+    }
+
+    #[inline(never)]
+    fn write_cache_miss(&self, offset: usize, buf: &[u8], cache_only: bool) -> Result<usize, i32> {
+        let requested_end = offset.checked_add(buf.len()).ok_or(SysError::EFBIG as i32)?;
+        let first = offset / PAGE_SIZE * PAGE_SIZE;
+        let last = (requested_end - 1) / PAGE_SIZE * PAGE_SIZE;
+        if cache_only {
+            // Allocate outside the cache locks. Publish only initialized pages
+            // and report a short write if frame pressure stops a batch.
+            let mut done = 0;
+            while done < buf.len() {
+                let pos = offset + done;
+                let within = pos % PAGE_SIZE;
+                let base = pos - within;
+                let n = cmp::min(PAGE_SIZE - within, buf.len() - done);
+                let src = &buf[done..done + n];
+                if let Some(page) = self.cache.get_page(base) {
+                    page.write_at(within, src);
+                    page.set_dirty();
+                } else if let Some(page) = Page::try_from_write(base, within, src) {
+                    self.cache.insert_page(base, page);
+                } else if done == 0 {
+                    return Err(SysError::ENOMEM as i32);
+                } else {
+                    break;
+                }
+                done += n;
+            }
+            if offset + done > self.cache.end() {
+                self.cache.update_end(offset + done);
+            }
+            return Ok(done);
+        }
+        if offset <= self.cache.end() {
+            let pages = self.cache.get_pages().wlock();
+            let current_end = self.cache.end();
+            if offset <= current_end {
+                if first == last {
+                    if let Some(page) = pages.get(&first) {
+                        let written = page.write_at(offset - first, buf);
+                        page.set_dirty();
+                        if requested_end > current_end { self.cache.update_end(requested_end); }
+                        return Ok(written);
+                    }
+                } else if pages.range(first..=last).count() == (last - first) / PAGE_SIZE + 1 {
+                    let mut written = 0;
+                    for (&page_offset, page) in pages.range(first..=last) {
+                        written += page.write_at(offset + written - page_offset, &buf[written..]);
+                        page.set_dirty();
+                    }
+                    self.cache.update_end(requested_end);
+                    return Ok(written);
+                }
+            }
+        }
+
+        if self.unlinked.load(Ordering::Acquire) {
+            return Err(SysError::EIO as i32);
+        }
+        let file_size = {
+            let mut file = self.file.lock();
+            let cpath = file.get_path();
+            let path = cpath.to_str().unwrap();
+            file.file_open(path, O_RDONLY)?;
+            let sz = file.file_size() as usize;
+            let _ = file.file_close();
+            sz
+        };
+        // get the page-aligned offset
+        let mut total_write_size = 0usize;
+        let mut current_offset = offset;
+        let mut buf_offset = 0usize;
+
+        let cache = &self.cache;
+
+        while buf_offset < buf.len() {
+            let page_offset = current_offset / PAGE_SIZE * PAGE_SIZE;
+            let in_page_offset = current_offset % PAGE_SIZE;
+
+            let page_write_size = cmp::min(PAGE_SIZE - in_page_offset, buf.len() - buf_offset);
+            let src = &buf[buf_offset..buf_offset + page_write_size];
+            if let Some(page) = cache.get_page(page_offset) {
+                page.write_at(in_page_offset, src);
+                page.set_dirty();
+            } else {
+                let fresh = if page_offset < file_size && page_write_size < PAGE_SIZE {
+                    // Preserve untouched file data. A failed read must leave
+                    // both the cache and the backend unchanged for this page.
+                    Page::try_new(page_offset).ok_or(SysError::ENOMEM as i32).and_then(|mut page| {
+                        let bytes = Arc::get_mut(&mut page).unwrap().get_slice_mut::<u8>();
+                        let expected = (file_size - page_offset).min(PAGE_SIZE);
+                        if self.read_at(page_offset, bytes)? != expected {
+                            return Err(SysError::EIO as i32);
+                        }
+                        page.write_at(in_page_offset, src);
+                        page.set_dirty();
+                        Ok(page)
+                    })
+                } else {
+                    Page::try_from_write(page_offset, in_page_offset, src).ok_or(SysError::ENOMEM as i32)
+                };
+                match fresh {
+                    Ok(page) => cache.insert_page(page_offset, page),
+                    Err(_) if total_write_size > 0 => break,
+                    Err(e) => return Err(e),
+                }
+            }
+            cache.update_end(page_offset + page_write_size + in_page_offset);
+
+            total_write_size += page_write_size;
+            buf_offset += page_write_size;
+            current_offset += page_write_size;
+        }
+
+        // log::info!("[cache_write_at] buf len {}, offset {:#x}, write size {:#x}", buf.len(), offset, total_write_size);
+        Ok(total_write_size)
     }
 
     pub fn persistent_id(&self) -> Option<u64> {
@@ -420,17 +668,22 @@ impl Inode for Ext4Inode {
                 }
             }
         }
-        let size = self.getattr().st_size as usize;
+        let size = self.visible_size();
         if offset >= size {
             info!("[Ext4 INode]: read_page_at: reach EOF, offset: {} size: {}", offset, size);
             return None;
         }
-        let page_cache = self.cache().unwrap();
+        let page_cache = &self.cache;
         let page = if let Some(page) = page_cache.get_page(offset) {
             page
         } else {
-            let mut page = Page::try_new(offset)?;
-            let read_size = self.read_at(offset, Arc::get_mut(&mut page)?.get_slice_mut::<u8>()).ok()?;
+            // The frame is private until both the read and tail clear complete.
+            let mut page = Page::try_new_uninit(offset)?;
+            let bytes = Arc::get_mut(&mut page)?.get_slice_mut::<u8>();
+            let read_size = self.read_at(offset, bytes).ok()?;
+            if read_size < bytes.len() {
+                crate::utils::fast_zero(&mut bytes[read_size..]);
+            }
             page_cache.insert_page(offset, page.clone());
             page_cache.update_end(offset + read_size);
             page
@@ -532,247 +785,11 @@ impl Inode for Ext4Inode {
     }
 
     fn cache_read_at(self: Arc<Self>, offset: usize, buf: &mut [u8]) -> Result<usize, i32> {
-        if !buf.is_empty() && buf.len() <= self.cache.end().saturating_sub(offset) {
-            if let Some(n) = self.cache.read_direct(offset, buf) {
-                return Ok(n);
-            }
-        }
-        let mut prefix = 0;
-        // A complete cache hit below the cached EOF needs no backend lookup.
-        if !buf.is_empty() && buf.len() <= self.cache.end().saturating_sub(offset) {
-            let pages = self.cache.get_pages().rlock();
-            let end = offset + buf.len();
-            let first = offset / PAGE_SIZE * PAGE_SIZE;
-            let last = (end - 1) / PAGE_SIZE * PAGE_SIZE;
-            if end <= self.cache.end() {
-                if first == last {
-                    if let Some(page) = pages.get(&first) {
-                        return Ok(page.read_at(offset - first, buf));
-                    }
-                } else {
-                    let mut copied = 0;
-                    for (&page_offset, page) in pages.range(first..=last) {
-                        if page_offset > offset + copied {
-                            // Fill the remaining suffix through the regular miss path.
-                            break;
-                        }
-                        copied += page.read_at(offset + copied - page_offset, &mut buf[copied..]);
-                    }
-                    if copied == buf.len() {
-                        return Ok(copied);
-                    }
-                    prefix = copied;
-                }
-            }
-        }
-
-        // get the page-aligned offset
-        let mut total_read_size = prefix;
-        let mut current_offset = offset + prefix;
-        let mut buf_offset = prefix;
-
-        // get the file size on disk (may not sync)
-        let backend_empty = self.backend_empty.load(Ordering::Relaxed);
-        let detached = self.unlinked.load(Ordering::Acquire);
-        let file_size = if backend_empty {
-            0
-        } else if detached {
-            self.inner.size()
-        } else {
-            let mut file = self.file.lock();
-            let cpath = file.get_path();
-            let path = cpath.to_str().unwrap();
-            file.file_open(path, O_RDONLY)?;
-            let sz = file.file_size() as usize;
-            let _ = file.file_close();
-            sz
-        };
-
-        let cache = &self.cache;
-        let max_end = cmp::max(cache.end(), file_size);
-        // Keep one backend session across misses. Close it even on a failed
-        // seek, read or frame allocation. Never publish a failed read as zeros.
-        let read_end = cmp::min(max_end, offset.saturating_add(buf.len()));
-        let mut opened = false;
-        let mut cursor = 0;
-        let result = (|| -> Result<(), i32> {
-            while current_offset < read_end {
-                let within = current_offset % PAGE_SIZE;
-                let base = current_offset - within;
-                let page = if let Some(page) = cache.get_page(base) {
-                    page
-                } else {
-                    let mut page = Page::try_new_uninit(base).ok_or(SysError::ENOMEM as i32)?;
-                    let bytes = Arc::get_mut(&mut page).unwrap().get_slice_mut::<u8>();
-                    let expected = file_size.saturating_sub(base).min(PAGE_SIZE);
-                    if expected != 0 {
-                        if detached {
-                            return Err(SysError::EIO as i32);
-                        }
-                        let mut file = self.file.lock();
-                        if !opened {
-                            let path = file.get_path();
-                            file.file_open(path.to_str().map_err(|_| SysError::EINVAL as i32)?, O_RDONLY)?;
-                            opened = true;
-                        }
-                        if cursor != base {
-                            file.file_seek(base as i64, SEEK_SET)?;
-                        }
-                        let n = file.file_read(&mut bytes[..expected])?;
-                        if n != expected {
-                            return Err(SysError::EIO as i32);
-                        }
-                        cursor = base + n;
-                    }
-                    crate::utils::fast_zero(&mut bytes[expected..]);
-                    cache.insert_page(base, page.clone());
-                    cache.update_end(base + expected);
-                    page
-                };
-                let n = page.read_at(within, &mut buf[buf_offset..read_end - offset]);
-                total_read_size += n;
-                buf_offset += n;
-                current_offset += n;
-            }
-            Ok(())
-        })();
-        if opened {
-            let _ = self.file.lock().file_close();
-        }
-        if total_read_size == 0 {
-            result?;
-        }
-        Ok(total_read_size)
+        self.read_cached(offset, buf)
     }
 
     fn cache_write_at(self: Arc<Self>, offset: usize, buf: &[u8]) -> Result<usize, i32> {
-        self.check_write_mount().map_err(|error| error as i32)?;
-        if buf.is_empty() {
-            return Ok(0);
-        }
-
-        let requested_end = offset.checked_add(buf.len()).ok_or(SysError::EFBIG as i32)?;
-        let first = offset / PAGE_SIZE * PAGE_SIZE;
-        let last = (requested_end - 1) / PAGE_SIZE * PAGE_SIZE;
-        let backend_empty = self.backend_empty.load(Ordering::Relaxed);
-        if backend_empty || (self.unlinked.load(Ordering::Acquire) && self.inner.size() == 0) {
-            if let Some(written) = self.cache.write_direct_existing(offset, buf) {
-                return Ok(written);
-            }
-            // Allocate outside the cache locks. Publish only initialized pages
-            // and report a short write if frame pressure stops a batch.
-            let mut done = 0;
-            while done < buf.len() {
-                let pos = offset + done;
-                let within = pos % PAGE_SIZE;
-                let base = pos - within;
-                let n = cmp::min(PAGE_SIZE - within, buf.len() - done);
-                let src = &buf[done..done + n];
-                if let Some(page) = self.cache.get_page(base) {
-                    page.write_at(within, src);
-                    page.set_dirty();
-                } else if let Some(page) = Page::try_from_write(base, within, src) {
-                    self.cache.insert_page(base, page);
-                } else if done == 0 {
-                    return Err(SysError::ENOMEM as i32);
-                } else {
-                    break;
-                }
-                done += n;
-            }
-            if offset + done > self.cache.end() {
-                self.cache.update_end(offset + done);
-            }
-            return Ok(done);
-        }
-        if offset <= self.cache.end() {
-            if let Some(written) = self.cache.write_direct_existing(offset, buf) {
-                return Ok(written);
-            }
-        }
-        if offset <= self.cache.end() {
-            let pages = self.cache.get_pages().wlock();
-            let current_end = self.cache.end();
-            if offset <= current_end {
-                if first == last {
-                    if let Some(page) = pages.get(&first) {
-                        let written = page.write_at(offset - first, buf);
-                        page.set_dirty();
-                        if requested_end > current_end { self.cache.update_end(requested_end); }
-                        return Ok(written);
-                    }
-                } else if pages.range(first..=last).count() == (last - first) / PAGE_SIZE + 1 {
-                    let mut written = 0;
-                    for (&page_offset, page) in pages.range(first..=last) {
-                        written += page.write_at(offset + written - page_offset, &buf[written..]);
-                        page.set_dirty();
-                    }
-                    self.cache.update_end(requested_end);
-                    return Ok(written);
-                }
-            }
-        }
-
-        if self.unlinked.load(Ordering::Acquire) {
-            return Err(SysError::EIO as i32);
-        }
-        let file_size = {
-            let mut file = self.file.lock();
-            let cpath = file.get_path();
-            let path = cpath.to_str().unwrap();
-            file.file_open(path, O_RDONLY)?;
-            let sz = file.file_size() as usize;
-            let _ = file.file_close();
-            sz
-        };
-        // get the page-aligned offset
-        let mut total_write_size = 0usize;
-        let mut current_offset = offset;
-        let mut buf_offset = 0usize;
-
-        let cache = &self.cache;
-
-        while buf_offset < buf.len() {
-            let page_offset = current_offset / PAGE_SIZE * PAGE_SIZE;
-            let in_page_offset = current_offset % PAGE_SIZE;
-
-            let page_write_size = cmp::min(PAGE_SIZE - in_page_offset, buf.len() - buf_offset);
-            let src = &buf[buf_offset..buf_offset + page_write_size];
-            if let Some(page) = cache.get_page(page_offset) {
-                page.write_at(in_page_offset, src);
-                page.set_dirty();
-            } else {
-                let fresh = if page_offset < file_size && page_write_size < PAGE_SIZE {
-                    // Preserve untouched file data. A failed read must leave
-                    // both the cache and the backend unchanged for this page.
-                    Page::try_new(page_offset).ok_or(SysError::ENOMEM as i32).and_then(|mut page| {
-                        let bytes = Arc::get_mut(&mut page).unwrap().get_slice_mut::<u8>();
-                        let expected = (file_size - page_offset).min(PAGE_SIZE);
-                        if self.read_at(page_offset, bytes)? != expected {
-                            return Err(SysError::EIO as i32);
-                        }
-                        page.write_at(in_page_offset, src);
-                        page.set_dirty();
-                        Ok(page)
-                    })
-                } else {
-                    Page::try_from_write(page_offset, in_page_offset, src).ok_or(SysError::ENOMEM as i32)
-                };
-                match fresh {
-                    Ok(page) => cache.insert_page(page_offset, page),
-                    Err(_) if total_write_size > 0 => break,
-                    Err(e) => return Err(e),
-                }
-            }
-            cache.update_end(page_offset + page_write_size + in_page_offset);
-
-            total_write_size += page_write_size;
-            buf_offset += page_write_size;
-            current_offset += page_write_size;
-        }
-
-        // log::info!("[cache_write_at] buf len {}, offset {:#x}, write size {:#x}", buf.len(), offset, total_write_size);
-        Ok(total_write_size)
+        self.write_cached(offset, buf)
     }
 
     /// Truncate the inode to the given size
@@ -875,7 +892,9 @@ impl Inode for Ext4Inode {
             _pad0: 0,
             st_size: size as _,
             _pad1: 0,
-            st_blksize: BLOCK_SIZE as _,
+            // The preferred transfer unit is a cache page. Block counts
+            // below still use the ABI's 512-byte units.
+            st_blksize: (if ty == InodeTypes::EXT4_DE_REG_FILE { PAGE_SIZE } else { BLOCK_SIZE }) as _,
             st_blocks: (size / BLOCK_SIZE) as _,
             st_atime_sec: atime.tv_sec as _,
             st_atime_nsec: atime.tv_nsec as _,
@@ -904,19 +923,14 @@ impl Inode for Ext4Inode {
         let size = if ty == InodeTypes::EXT4_DE_REG_FILE {
             let fsize = inner.size();
             file.file_close().expect("failed to close");
-            if let Some(cache) = self.cache() {
-                let page_cache_end = cache.end();
-                cmp::max(page_cache_end, fsize)
-            } else {
-                fsize
-            }
+            cmp::max(self.cache.end(), fsize)
         } else {
             // DIR size should be 0
             0
         };
         Xstat {
             stx_mask: mask.bits,
-            stx_blksize: BLOCK_SIZE as _,
+            stx_blksize: (if ty == InodeTypes::EXT4_DE_REG_FILE { PAGE_SIZE } else { BLOCK_SIZE }) as _,
             stx_attributes: 0,
             stx_nlink: inner.nlink() as u32,
             stx_uid: 0,

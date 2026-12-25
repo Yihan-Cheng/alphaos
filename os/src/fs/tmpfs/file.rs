@@ -24,6 +24,37 @@ unsafe impl Send for TmpFile {}
 unsafe impl Sync for TmpFile {}
 
 impl TmpFile {
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(crate) fn spare_ready() -> bool { LAST_CLOSED.lock().is_some() }
+
+    // A successful close in the short entry cannot release a live object.
+    // Require a live ordinary link and an external dentry owner before
+    // dropping the references to the inode, mount and directory entry.
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(crate) fn resident_close(&self) -> bool {
+        let Some(inode) = self.inode.as_ref() else { return false; };
+        inode.as_tmp().is_some() && Arc::strong_count(inode) > 1
+            && Arc::strong_count(&self.file_inner().dentry) > 1
+            && self.mount.as_ref().is_some_and(|m| Arc::strong_count(m) > 1)
+            && inode.inode_type() == crate::fs::vfs::inode::InodeMode::FILE
+    }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(crate) fn resident_first_write(&self, buf: &[u8]) -> bool {
+        use crate::fs::vfs::fstype::MountFlags;
+        let Some(tmp) = self.inode.as_deref().and_then(Inode::as_tmp) else { return false; };
+        if !self.allows_stream(true) || self.pos() != 0
+            || tmp.inode_type() != crate::fs::vfs::inode::InodeMode::FILE
+            || !self.mount.as_ref().is_some_and(|m| !m.inner().mount_flags().contains(MountFlags::MS_RDONLY))
+            || !tmp.try_write_resident(buf) { return false; }
+        tmp.inode_inner().update_mtime();
+        self.set_pos(buf.len());
+        true
+    }
+
     /// Construct an TmpFile from a dentry
     pub fn new(dentry: Arc<dyn Dentry>) -> Self {
         Self::with_flags(dentry, OpenFlags::empty())
@@ -60,18 +91,34 @@ impl TmpFile {
 
     #[cfg(not(feature = "smp"))]
     #[inline]
-    pub(crate) fn into_open_file(self) -> Result<Arc<dyn File>, SysError> {
+    pub(crate) fn open_leaf(dentry: Arc<dyn Dentry>, flags: OpenFlags, inode: Arc<dyn Inode>,
+        mount: Arc<dyn SuperBlock>) -> Result<Arc<dyn File>, SysError> {
         let spare = LAST_CLOSED.lock().take();
         if let Some(mut file) = spare {
-            // SAFETY: recycle_closed always obtains Arc::get_mut before
-            // moving the shell here. No weak observers, no clone or other
-            // access exists between that check and taking this slot.
+            // SAFETY: recycle_closed proved exclusivity including weak
+            // references before detaching all three owners. No alias
+            // to a closed description is ever published by the pool.
             debug_assert!(Arc::get_mut(&mut file).is_some());
             let tmp = unsafe { Arc::get_mut_unchecked(&mut file) };
-            *tmp = self;
+            debug_assert!(tmp.inner.is_none() && tmp.inode.is_none() && tmp.mount.is_none());
+            tmp.inode = Some(inode);
+            tmp.mount = Some(mount);
+            tmp.inner = Some(UPSafeCell::new(FileInner {
+                offset: AtomicUsize::new(0),
+                dentry,
+                flags: crate::fs::vfs::file::FileFlags::new(flags),
+            }));
             return Ok(file);
         }
-        Ok(Arc::try_new(self).map_err(|_| SysError::ENOMEM)?)
+        Self::allocate_open(dentry, flags, inode, mount)
+    }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline(never)]
+    fn allocate_open(dentry: Arc<dyn Dentry>, flags: OpenFlags, inode: Arc<dyn Inode>,
+        mount: Arc<dyn SuperBlock>) -> Result<Arc<dyn File>, SysError> {
+        Ok(Arc::try_new(Self::on_mount(dentry, flags, Some(inode), Some(mount)))
+            .map_err(|_| SysError::ENOMEM)?)
     }
 
     #[cfg(not(feature = "smp"))]
@@ -102,10 +149,12 @@ use crate::fs::vfs::file::{ImmediateIo, PollIo, StreamTarget};
 impl ImmediateIo for TmpFile {
     fn read_now(&self, buf: &mut [u8]) -> Result<usize, SysError> {
         let pos = self.pos();
-        let size = if let Some(tmp) = self.inode.as_deref().and_then(Inode::as_tmp) {
+        let inode = self.inode.as_deref().ok_or(SysError::ENOENT)?;
+        let size = if let Some(tmp) = inode.as_tmp() {
             tmp.read_cached(pos, buf)
+        } else if let Some(zero) = inode.downcast_ref::<crate::fs::devfs::zero::ZeroInode>() {
+            zero.read_stream(buf)
         } else {
-            let inode = self.inode.as_deref().ok_or(SysError::ENOENT)?;
             inode.access()?;
             inode.read_at(pos, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         };
@@ -114,18 +163,22 @@ impl ImmediateIo for TmpFile {
     }
 
     fn write_now(&self, buf: &[u8]) -> Result<usize, SysError> {
-        if self.flags().contains(OpenFlags::O_APPEND) {
-            self.set_pos(self.size());
-        }
-        let pos = self.pos();
-        let size = if let Some(tmp) = self.inode.as_deref().and_then(Inode::as_tmp) {
+        let inode = self.inode.as_deref().ok_or(SysError::ENOENT)?;
+        let tmp = inode.as_tmp();
+        let pos = if self.flags().contains(OpenFlags::O_APPEND) {
+            let end = tmp.map_or_else(|| self.size(), |tmp| tmp.inode_inner().size());
+            self.set_pos(end);
+            end
+        } else {
+            self.pos()
+        };
+        let size = if let Some(tmp) = tmp {
             let written = tmp.write_on_mount(pos, buf, self.mount.as_deref())?;
             if written > 0 {
                 tmp.inode_inner().update_mtime();
             }
             written
         } else {
-            let inode = self.inode.as_deref().ok_or(SysError::ENOENT)?;
             inode.modified()?;
             inode.write_at(pos, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         };
@@ -137,6 +190,8 @@ impl ImmediateIo for TmpFile {
 #[async_trait]
 impl File for TmpFile {
     #[cfg(not(feature = "smp"))]
+    fn as_tmp_file(&self) -> Option<&TmpFile> { Some(self) }
+    #[cfg(not(feature = "smp"))]
     fn into_tmp_file(self: Arc<Self>) -> Option<Arc<TmpFile>> { Some(self) }
     fn poll_io(&self) -> Option<&dyn PollIo> { Some(self) }
     #[inline]
@@ -145,10 +200,20 @@ impl File for TmpFile {
         // Synthetic files share TmpFile but generate their contents on
         // demand. In particular procfs fdinfo can re-enter the fd table.
         // Do not poll them while start_stream borrows the description.
-        if !self.inode.as_deref().is_some_and(Inode::supports_borrowed_stream) {
-            return Ok(StreamTarget::Deferred(None));
+        if let Some(inode) = self.inode.as_deref() {
+            if inode.as_tmp().is_some() {
+                return Ok(StreamTarget::Immediate(self));
+            }
+            if !write {
+                if let Some(zero) = inode.downcast_ref::<crate::fs::devfs::zero::ZeroInode>() {
+                    return Ok(StreamTarget::ZeroRead(self, zero));
+                }
+            }
+            if inode.supports_borrowed_stream() {
+                return Ok(StreamTarget::Immediate(self));
+            }
         }
-        Ok(StreamTarget::Immediate(self))
+        Ok(StreamTarget::Deferred(None))
     }
 
 
@@ -174,6 +239,10 @@ impl File for TmpFile {
     fn file_inner(&self) -> &FileInner {
         self.inner.as_ref().expect("open tmpfs description").exclusive_access()
     }
+    fn borrowed_stat_inode(&self) -> Option<&dyn Inode> {
+        // Procfs fdinfo and other synthetic files may look up another fd.
+        Some(self.inode.as_deref()?.as_tmp()?)
+    }
     fn stat(&self) -> Result<crate::fs::Kstat, SysError> {
         Ok(self.inode.as_deref().ok_or(SysError::ENOENT)?.getattr())
     }
@@ -192,20 +261,26 @@ impl File for TmpFile {
         self.flags().writable()
     }
     async fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, SysError> {
-        let inode = self.inode()?;
+        let inode = self.inode.as_ref().ok_or(SysError::ENOENT)?;
         inode.access()?;
+        if let Some(tmp) = inode.as_tmp() {
+            return Ok(tmp.read_cached(offset, buf));
+        }
         let size = if inode.cache().is_some() {
-            inode.cache_read_at(offset, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
+            inode.clone().cache_read_at(offset, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         } else {
             inode.read_at(offset, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         };
         Ok(size)
     }
     async fn write_at(&self, offset: usize, buf: &[u8]) -> Result<usize, SysError> {
-        let inode = self.inode()?;
+        let inode = self.inode.as_ref().ok_or(SysError::ENOENT)?;
         inode.modified()?;
+        if let Some(tmp) = inode.as_tmp() {
+            return tmp.write_on_mount(offset, buf, self.mount.as_deref());
+        }
         let size = if inode.cache().is_some() {
-            inode.cache_write_at(offset, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
+            inode.clone().cache_write_at(offset, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         } else {
             inode.write_at(offset, buf).map_err(|errno| SysError::from_repr(errno.abs()).unwrap_or(SysError::EIO))?
         };

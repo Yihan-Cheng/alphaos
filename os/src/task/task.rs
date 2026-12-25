@@ -155,8 +155,25 @@ impl ChildWaiters {
         }
     }
 
-    pub fn into_values(self) -> impl Iterator<Item = Waker> {
-        self.first.into_iter().map(|(_, waker)| waker).chain(self.others.into_values())
+    // Release the registration lock before invoking any callback. With
+    // a single parent waiter, leave the empty tree in its original slot.
+    pub(super) fn wake_all(waiters: &SpinNoIrqLock<Self>) {
+        let mut list = waiters.lock();
+        if list.others.is_empty() {
+            let first = list.first.take();
+            drop(list);
+            if let Some((_, waker)) = first { waker.wake(); }
+        } else {
+            let all = core::mem::take(&mut *list);
+            drop(list);
+            all.wake_many();
+        }
+    }
+
+    #[inline(never)]
+    fn wake_many(self) {
+        if let Some((_, first)) = self.first { first.wake(); }
+        for waker in self.others.into_values() { waker.wake(); }
     }
 }
 
@@ -811,7 +828,11 @@ impl TaskControlBlock {
         } else {
             vfork_waker = UPSafeCell::new(None);
         }
-        let task_control_block = Arc::new(TaskControlBlock {
+        // Allocate before taking the register snapshot. This keeps the
+        // large trap frame and the inherited task state out of temporaries
+        // that otherwise live across an allocator call on every clone.
+        let mut child = Arc::<Self>::new_uninit();
+        Arc::get_mut(&mut child).unwrap().write(Self {
             tid: tid_handle,
             leader,
             tgid,
@@ -851,7 +872,9 @@ impl TaskControlBlock {
             rgid: AtomicI32::new(self.rgid()),
             egid: AtomicI32::new(self.egid()),
         });
-        task_control_block
+        // SAFETY: the sole allocation was completely initialized above.
+        // No weak references or task-table entries exist before publish.
+        unsafe { child.assume_init() }
     }
 
     /// Called exactly once after all fallible clone setup and before spawn.
@@ -1024,6 +1047,7 @@ impl TaskControlBlock {
             tg.group_exiting = true;
             tg.group_exit_code = code;
         }
+        let group_status = tg.group_exit_code;
         drop(tg);
         self.mm_release();
         self.set_zombie();
@@ -1046,7 +1070,7 @@ impl TaskControlBlock {
             });
             log::debug!("do exit: clear fd table");
             self.with_mut_fd_table(|table|table.clear());
-            self.notify_parent();
+            self.notify_parent_exit(group_status);
         }
     }
 

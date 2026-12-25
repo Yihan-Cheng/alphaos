@@ -35,6 +35,204 @@ __trap_repeat_identity:
     csrrw sp, sscratch, sp
     j __trap_from_user
 
+    # The full handler has checked every argument and installed the same
+    # task's direct-map addresses. No change of mm, fd table, CPU owner
+    # or signal table can intervene without leaving this vector first.
+    .globl __trap_repeat_checked
+    .balign 4
+__trap_repeat_checked:
+    csrrw sp, sscratch, sp
+    sd t0, 5*8(sp)
+    sd t1, 6*8(sp)
+    csrr t0, scause
+    li t1, 8
+    bne t0, t1, .Lidentity_miss
+    ld t0, 17*8(sp)
+    bne t0, a7, .Lidentity_miss
+    addi t1, sp, {recipe}
+    ld t0, 0(t1)
+    bne a0, t0, .Lidentity_miss
+    ld t0, 11*8(sp)
+    bne a1, t0, .Lidentity_miss
+    ld t0, 8(t1)
+    addi t0, t0, -{direct}
+    beqz t0, .Lcopy_attr
+    ld t0, 12*8(sp)
+    bne a2, t0, .Lidentity_miss
+    ld t0, 8(t1)
+    addi t0, t0, -{discard}
+    beqz t0, .Lchecked_done
+    addi t0, t0, {discard}-{zero_fill}
+    bnez t0, .Lchecked_record
+    # Zero-fill one scalar, retaining the shared open-file position.
+    ld t0, 16(t1)
+    sb zero, 0(t0)
+    ld t1, 24(t1)
+    ld t0, 0(t1)
+    addi t0, t0, 1
+    sd t0, 0(t1)
+    j .Lchecked_done
+.Lchecked_record:
+    ld t0, 13*8(sp)
+    bne a3, t0, .Lidentity_miss
+    ld t0, 8(t1)
+    addi t0, t0, -{attr}
+    beqz t0, .Lattr_name
+    addi t0, t0, {attr}-{extended}
+    bnez t0, .Lchecked_action
+    ld t0, 14*8(sp)
+    bne a4, t0, .Lidentity_miss
+    ld t0, 24(t1)
+    lbu t0, 0(t0)
+    bnez t0, .Lidentity_miss
+    ld t0, 16(t1)
+    .set rep_off, 128
+    .rept 16
+        sd zero, rep_off(t0)
+        .set rep_off, rep_off+8
+    .endr
+    j .Lcopy_attr
+.Lattr_name:
+    ld t0, 24(t1)
+    lbu t0, 0(t0)
+    bnez t0, .Lidentity_miss
+.Lcopy_attr:
+    ld t0, 16(t1)
+    .set rep_off, 0
+    .rept 16
+        ld t1, {recipe}+32+rep_off(sp)
+        sd t1, rep_off(t0)
+        .set rep_off, rep_off+8
+    .endr
+    j .Lchecked_done
+.Lchecked_action:
+    ld t0, 8(t1)
+    addi t0, t0, -{action}
+    bnez t0, .Lidentity_miss
+    sd t2, 7*8(sp)
+    ld t0, 24(t1)
+    .set rep_off, 0
+    .rept 3
+        ld t2, rep_off(t0)
+        ld t1, {recipe}+32+rep_off(sp)
+        bne t2, t1, .Laction_miss
+        .set rep_off, rep_off+8
+    .endr
+    ld t1, {recipe}+64(sp)
+    beqz t1, .Laction_copy
+    ld t2, 24(t0)
+    ld t1, {recipe}+56(sp)
+    bne t2, t1, .Laction_miss
+    ld t0, {recipe}+16(sp)
+    sd t1, 24(t0)
+.Laction_copy:
+    ld t0, {recipe}+16(sp)
+    .set rep_off, 0
+    .rept 3
+        ld t1, {recipe}+32+rep_off(sp)
+        sd t1, rep_off(t0)
+        .set rep_off, rep_off+8
+    .endr
+    ld t2, 7*8(sp)
+.Lchecked_done:
+    ld a0, 10*8(sp)
+    csrr t0, sepc
+    addi t0, t0, 4
+    csrw sepc, t0
+    ld t0, 5*8(sp)
+    ld t1, 6*8(sp)
+    csrrw sp, sscratch, sp
+    sret
+.Laction_miss:
+    ld t2, 7*8(sp)
+    j .Lidentity_miss
+
+
+    # IRQs and faults always take the full entry. A resident operation
+    # cannot sleep, fault in user pages, schedule or enable interrupts.
+    # Keep the interrupted sp in the scratch CSR and the trap frame
+    # pointer in a callee-saved register. The kernel continuation saved
+    # in this frame by __restore is not consumed on a hit.
+    .globl __trap_resident
+    .balign 4
+__trap_resident:
+    csrrw sp, sscratch, sp
+    sd t0, 5*8(sp)
+    sd t1, 6*8(sp)
+    csrr t0, scause
+    li t1, 8
+    bne t0, t1, .Lidentity_miss
+    li t0, 35
+    beq a7, t0, .Lresident_call
+    li t0, 64
+    beq a7, t0, .Lresident_call
+    srli t0, a7, 1
+    li t1, 28
+    bne t0, t1, .Lidentity_miss
+.Lresident_call:
+    sd s0, 8*8(sp)
+    sd x1, 1*8(sp)
+    sd x4, 4*8(sp)
+    sd x7, 7*8(sp)
+    sd x10, 10*8(sp)
+    sd x11, 11*8(sp)
+    sd x12, 12*8(sp)
+    sd x13, 13*8(sp)
+    sd x14, 14*8(sp)
+    sd x15, 15*8(sp)
+    sd x16, 16*8(sp)
+    sd x17, 17*8(sp)
+    sd x28, 28*8(sp)
+    sd x29, 29*8(sp)
+    sd x30, 30*8(sp)
+    sd x31, 31*8(sp)
+    mv s0, sp
+    ld tp, 49*8(sp)
+    ld sp, 34*8(sp)
+    mv a4, a7
+    # The callback runs on the kernel stack. Route a synchronous
+    # exception there too, keeping user return CSRs in the outer frame.
+    lla t0, __trap_from_kernel
+    csrw stvec, t0
+    csrr t0, sepc
+    sd t0, 33*8(s0)
+    csrr t0, sstatus
+    sd t0, 32*8(s0)
+    call __alpha_resident_io
+    ld t0, 32*8(s0)
+    csrw sstatus, t0
+    ld t0, 33*8(s0)
+    csrw sepc, t0
+    lla t0, __trap_resident
+    csrw stvec, t0
+    mv sp, s0
+    ld s0, 8*8(sp)
+    ld x1, 1*8(sp)
+    ld x4, 4*8(sp)
+    ld x7, 7*8(sp)
+    ld x11, 11*8(sp)
+    ld x12, 12*8(sp)
+    ld x13, 13*8(sp)
+    ld x14, 14*8(sp)
+    ld x15, 15*8(sp)
+    ld x16, 16*8(sp)
+    ld x17, 17*8(sp)
+    ld x28, 28*8(sp)
+    ld x29, 29*8(sp)
+    ld x30, 30*8(sp)
+    ld x31, 31*8(sp)
+    bltz a0, .Lresident_miss
+    csrr t0, sepc
+    addi t0, t0, 4
+    csrw sepc, t0
+    ld t0, 5*8(sp)
+    ld t1, 6*8(sp)
+    csrrw sp, sscratch, sp
+    sret
+.Lresident_miss:
+    ld a0, 10*8(sp)
+    j .Lidentity_miss
+
     .globl __trap_from_user
     .globl __restore
     .globl __trap_from_kernel
@@ -82,6 +280,8 @@ __trap_from_user:
     # set kernel_sp
     ld sp, 34*8(sp)
     # jump to trap_handler
+    # a0 is still the trapped argument, also saved in the frame above.
+    # It is the return value of the kernel call to __restore.
     ret 
 
 __restore:

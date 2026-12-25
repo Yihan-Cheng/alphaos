@@ -53,13 +53,21 @@ alpha_bulk_la64:
     bnez $t2, .Lcopy_block
     beqz $a2, .Ldone
 .Lcopy_tail:
-    # Copy only complete vectors. The caller handles the last 0..31 bytes.
-    .word 0x2c8000a0 # xvld xr0, a1, 0
-    .word 0x2cc00080 # xvst xr0, a0, 0
-    addi.d $a1, $a1, 32
-    addi.d $a0, $a0, 32
-    addi.d $a2, $a2, -32
-    bnez $a2, .Lcopy_tail
+    # The short remainder has at most one run of each size. Keep all
+    # offsets inside the caller-checked complete vectors.
+    .irp amount,256,128,64,32
+    andi $t2, $a2, \amount
+    beqz $t2, 1f
+    .set tail_off, 0
+    .rept (\amount / 32)
+    .word 0x2c8000a0 + (tail_off << 10)
+    .word 0x2cc00080 + (tail_off << 10)
+    .set tail_off, tail_off + 32
+    .endr
+    addi.d $a1, $a1, \amount
+    addi.d $a0, $a0, \amount
+1:
+    .endr
     b .Ldone
 .Lclear:
     .word 0x75270000 # xvxor.v xr0, xr0, xr0
@@ -147,6 +155,22 @@ memcpy:
     .endr
     andi $a2, $a2, 7
     beqz $a2, .Lmc_done
+    andi $t0, $a2, 4
+    beqz $t0, 1f
+    ld.w $t1, $a1, 0
+    st.w $t1, $a3, 0
+    addi.d $a1, $a1, 4
+    addi.d $a3, $a3, 4
+1:
+    andi $t0, $a2, 2
+    beqz $t0, 1f
+    ld.h $t1, $a1, 0
+    st.h $t1, $a3, 0
+    addi.d $a1, $a1, 2
+    addi.d $a3, $a3, 2
+1:
+    andi $a2, $a2, 1
+    beqz $a2, .Lmc_done
 .Lmc_bytes:
     ld.bu $t1, $a1, 0
     st.b $t1, $a3, 0
@@ -157,6 +181,12 @@ memcpy:
 .Lmc_done:
     jr $ra
 .Lmc_misaligned:
+    # CPUCFG.1.UAL permits ordinary unaligned RAM accesses. The
+    # existing word loop never widens either end of the requested span.
+    ori $t0, $zero, 1
+    cpucfg $t1, $t0
+    bstrpick.d $t1, $t1, 20, 20
+    bnez $t1, .Lmc_aligned
     xor $t0, $a1, $a3
     andi $t0, $t0, 7
     bnez $t0, .Lmc_shift
@@ -249,7 +279,12 @@ memmove:
     add.d $a3, $a0, $a2
     add.d $a4, $a1, $a2
     andi $t0, $t0, 7
-    bnez $t0, .Lmm_bytes
+    beqz $t0, .Lmm_align
+    ori $t0, $zero, 1
+    cpucfg $t1, $t0
+    bstrpick.d $t1, $t1, 20, 20
+    bnez $t1, .Lmm_blocks
+    b .Lmm_bytes
 .Lmm_align:
     andi $t0, $a3, 7
     beqz $t0, .Lmm_blocks

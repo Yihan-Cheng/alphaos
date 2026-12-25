@@ -1,7 +1,9 @@
 //! Use Zicboz only when both the device tree and firmware permit it.
 use core::sync::atomic::{AtomicBool, Ordering};
 
-static UNALIGNED: AtomicBool = AtomicBool::new(false);
+// The C ABI memcpy and memmove paths read the same byte. Leave it
+// cleared until the RAM capability has been identified on the boot CPU.
+unsafe extern "C" { static alpha_ram_ual: AtomicBool; }
 static ZERO64: AtomicBool = AtomicBool::new(false);
 
 #[repr(align(64))]
@@ -15,7 +17,7 @@ pub(crate) fn init(tree: &fdt::Fdt) {
     if cpu.property("riscv,isa").and_then(|p| p.as_str())
         .is_some_and(|isa| isa.split('_').any(|ext| ext == "zicclsm"))
     {
-        UNALIGNED.store(true, Ordering::Relaxed);
+        unsafe { alpha_ram_ual.store(true, Ordering::Relaxed); }
     }
     if cpu.property("riscv,cboz-block-size").and_then(|p| p.as_usize()) != Some(64)
         || !cpu.property("riscv,isa").and_then(|p| p.as_str())
@@ -48,7 +50,7 @@ pub(crate) fn init(tree: &fdt::Fdt) {
 
 #[inline(always)]
 pub(super) fn unaligned_ram() -> bool {
-    UNALIGNED.load(Ordering::Relaxed)
+    unsafe { alpha_ram_ual.load(Ordering::Relaxed) }
 }
 
 /// A whole, aligned page can use a single unrolled sequence. The

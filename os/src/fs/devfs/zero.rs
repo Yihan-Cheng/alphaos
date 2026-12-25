@@ -19,6 +19,21 @@ impl ZeroInode {
             inner: InodeInner::new(Some(super_block), InodeMode::CHAR, size),
         })
     }
+
+    // Preserve atime on stream reads. Short scalar fills should not
+    // enter the bulk zeroing code or dispatch a second inode operation.
+    #[inline]
+    pub(crate) fn read_stream(&self, buf: &mut [u8]) -> usize {
+        self.inner.update_atime();
+        match buf.len() {
+            1 => buf[0] = 0,
+            2 => buf[..2].fill(0),
+            4 => buf[..4].fill(0),
+            8 => buf[..8].fill(0),
+            _ => crate::utils::fast_zero(buf),
+        }
+        buf.len()
+    }
 }
 
 impl Inode for ZeroInode {
