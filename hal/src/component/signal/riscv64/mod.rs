@@ -83,14 +83,19 @@ impl SigStack {
 impl UContextHal for UContext {
     #[inline]
     fn save_current_context(&mut self, old_blocked_sigs: usize, cx: &TrapContext) {
-        // The caller clears the complete user frame, including ABI padding.
+        // The caller clears the header and FP area including any ABI
+        // padding. Always initialize the full general register array.
         self.uc_sigmask = old_blocked_sigs;
         self.uc_mcontext.user_x = cx.x;
         self.uc_mcontext.user_x[0] = cx.sepc;
         let fx = &cx.user_fx;
         if fx.signal_dirty != 0 {
             let state = &mut self.uc_mcontext.fpstate;
-            state[..32].copy_from_slice(&fx.fx.map(|f| f.to_bits() as usize));
+            // Register images are 64-bit words on both targets. Preserve
+            // every bit, including NaN payloads, without a temporary array.
+            state[..32].copy_from_slice(unsafe {
+                &*core::ptr::from_ref(&fx.fx).cast::<[usize; 32]>()
+            });
             state[32] = fx.fcsr as usize;
         }
     }
@@ -99,7 +104,11 @@ impl UContextHal for UContext {
         cx.x = self.uc_mcontext.user_x;
         let state = &self.uc_mcontext.fpstate;
         let fx = &mut cx.user_fx;
-        fx.fx = core::array::from_fn(|i| f64::from_bits(state[i] as u64));
+        // f64 accepts every bit pattern. Both arrays have the
+        // same alignment and length as the saved 32-register image.
+        fx.fx.copy_from_slice(unsafe {
+            &*state.as_ptr().add(0).cast::<[f64; 32]>()
+        });
         fx.fcsr = state[32] as u32;
         fx.need_save = 0;
         fx.need_restore = 1;

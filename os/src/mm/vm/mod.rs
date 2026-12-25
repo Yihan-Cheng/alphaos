@@ -154,7 +154,7 @@ pub struct UserVmArea {
     pub range_va: Range<VirtAddr>,
     pub vma_type: UserVmAreaType,
     pub map_perm: MapPerm,
-    frames: BTreeMap<VirtPageNum, StrongArc<FrameTracker>>,
+    frames: Resident,
     /// for mmap usage
     pub file: UserVmFile,
     memfd_mapping: Option<Arc<crate::fs::tmpfs::inode::MemfdMapping>>,
@@ -227,7 +227,7 @@ impl UserVmArea {
             range_va,
             vma_type,
             map_perm,
-            frames: BTreeMap::new(),
+            frames: if vma_type == UserVmAreaType::Heap { Resident::linear() } else { Resident::default() },
             file: UserVmFile::None,
             memfd_mapping: None,
             map_flags: MapFlags::empty(),
@@ -248,7 +248,11 @@ impl UserVmArea {
             range_va,
             vma_type: UserVmAreaType::Mmap,
             map_perm,
-            frames: BTreeMap::new(),
+            frames: if flags.contains(MmapFlags::MAP_PRIVATE) && !file.is_shm()
+                || file.is_file() && !map_perm.contains(MapPerm::W)
+            {
+                Resident::linear()
+            } else { Resident::default() },
             file,
             memfd_mapping: None,
             map_flags: flags.into(),
@@ -421,6 +425,8 @@ pub trait UserVmSpaceHal: Sized {
     }
 }
 
+mod resident;
+use resident::Resident;
 mod uvm;
 pub use uvm::*;
 

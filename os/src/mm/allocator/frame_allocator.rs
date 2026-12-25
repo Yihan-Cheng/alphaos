@@ -142,6 +142,14 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
             self.last += 1;
             return;
         }
+        if (2..=4).contains(&size) && self.cache_len + size <= FRAME_CACHE_CAP {
+            for n in (range_ppn.start.0..range_ppn.end.0).rev() {
+                self.free_cache[self.cache_len] = n;
+                self.cache_len += 1;
+            }
+            self.last += size;
+            return;
+        }
         self.return_to_bitmap(range_ppn.start, size);
     }
 }
@@ -272,6 +280,67 @@ pub(crate) fn reserve_fault_frames(slots: &mut [Option<FrameTracker>]) {
 pub fn frame_counts() -> (usize, usize) {
     let allocator = FRAME_ALLOCATOR.lock();
     (allocator.total, allocator.last)
+}
+
+/// No reclaim, no page table allocation and no use of the demand
+/// reserve. Check the watermark and take the page under the same lock.
+#[inline]
+pub(crate) fn try_private_frame() -> Option<FrameTracker> {
+    let mut a = FRAME_ALLOCATOR.lock();
+    if a.last <= 16384 { return None; }
+    let n = a.take_one()?;
+    Some(FrameTracker::new_in(PhysPageNum(n)..PhysPageNum(n + 1), FrameAllocator))
+}
+
+// A fragment of the free stack can contain adjacent pages returned
+// either individually or as a range. Accept both orders. Move only
+// the few unrelated pages at the top, without searching the bitmap.
+impl BitMapFrameAllocator {
+    #[inline]
+    fn cached_run(&mut self, pages: usize, skip: usize) -> Option<usize> {
+        let end = self.cache_len.checked_sub(skip)?;
+        let start = end.checked_sub(pages)?;
+        let lo = self.free_cache[start].min(self.free_cache[end - 1]);
+        let seq = &self.free_cache[start..end];
+        if !seq.iter().copied().eq(lo..lo + pages)
+            && !seq.iter().rev().copied().eq(lo..lo + pages) {
+            return None;
+        }
+        if skip > 0 {
+            self.free_cache.copy_within(end..self.cache_len, start);
+        }
+        self.cache_len -= pages;
+        Some(lo)
+    }
+
+    #[inline(never)]
+    fn find_short_run(&mut self, pages: usize) -> Option<usize> {
+        (1..=8).find_map(|skip| self.cached_run(pages, skip))
+    }
+}
+
+// Optional storage for short writes. Avoid reclaim and leave at least
+// 64 MiB available. A miss uses the ordinary page-at-a-time path.
+#[inline]
+pub(crate) fn try_short_run(pages: usize) -> Option<FrameTracker> {
+    let mut a = FRAME_ALLOCATOR.lock();
+    if !(1..=4).contains(&pages) || a.last < 16384 + pages { return None; }
+    let start = if pages == 1 {
+        // A single page does not have to be adjacent to anything.
+        if a.cache_len == 0 && a.next == a.range.end.0 { return None; }
+        let n = a.take_one()?;
+        return Some(FrameTracker::new_in(PhysPageNum(n)..PhysPageNum(n+1), FrameAllocator));
+    } else if let Some(n) = a.cached_run(pages, 0) {
+        n
+    } else if a.next + pages <= a.range.end.0 {
+        let n = a.next;
+        a.next += pages;
+        n
+    } else {
+        a.find_short_run(pages)?
+    };
+    a.last -= pages;
+    Some(FrameTracker::new_in(PhysPageNum(start)..PhysPageNum(start + pages), FrameAllocator))
 }
 
 /// allocate frames

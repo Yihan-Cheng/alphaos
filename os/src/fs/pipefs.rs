@@ -7,7 +7,7 @@ use alloc::{vec::Vec, string::ToString, sync::Arc};
 use alloc::boxed::Box;
 use async_trait::async_trait;
 
-use crate::{fs::StatxTimestamp, sync::mutex::SpinLock, syscall::{io::EPollEvents, SysError}, utils::{get_waker, RingBuffer}};
+use crate::{fs::StatxTimestamp, sync::mutex::SpinLock, syscall::{io::EPollEvents, SysError}, utils::{get_waker, page_stream::PageStream}};
 
 use super::{vfs::{file::PollEvents, inode::InodeMode, Dentry, DentryInner, File, FileInner, Inode, InodeInner}, Kstat, OpenFlags, Xstat, XstatMask};
 
@@ -52,7 +52,7 @@ impl PipeWaiters {
 pub struct PipeMeta {
     is_write_closed: bool,
     is_read_closed: bool,
-    ring_buffer: RingBuffer,
+    ring_buffer: PageStream,
     read_waker: PipeWaiters,
     write_waker: PipeWaiters,
 }
@@ -63,7 +63,7 @@ impl PipeInode {
         let pipe_meta = SpinLock::new(PipeMeta {
             is_write_closed: false,
             is_read_closed: false,
-            ring_buffer: RingBuffer::stream(len, 4096),
+            ring_buffer: PageStream::new(len, 4096),
             read_waker: PipeWaiters::default(),
             write_waker: PipeWaiters::default(),
         });
@@ -164,6 +164,23 @@ pub struct PipeFile {
 }
 
 impl PipeFile {
+    // Validate and protect the source before publishing pages. The usual
+    // byte path handles short/unaligned buffers and blocked operations.
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn transfer_pages(&self, vm: &mut crate::mm::UserVmSpace, addr: usize,
+        len: usize, write: bool) -> Option<usize>
+    {
+        if write == self.operate { return None; }
+        let mut meta = self.pipe.pipe_meta.lock();
+        if write && meta.is_read_closed { return None; }
+        let n = meta.ring_buffer.transfer(vm, addr, len, write)?;
+        let peer = if write { &mut meta.read_waker } else { &mut meta.write_waker };
+        let wake = core::mem::take(peer);
+        drop(meta);
+        wake.wake();
+        Some(n)
+    }
+
     fn new(dentry: Arc<dyn Dentry>, is_reader: bool, pipe: Arc<PipeInode>) -> Arc<Self> {
         let inner = FileInner {
             offset: 0.into(),

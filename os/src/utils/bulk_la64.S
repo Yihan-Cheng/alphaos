@@ -87,6 +87,7 @@ alpha_bulk_la64:
 .global memcpy
 .type memcpy, @function
 memcpy:
+.Lmc_start:
     beqz $a2, .Lmc_done
     move $a3, $a0
     or $t0, $a0, $a1
@@ -134,7 +135,7 @@ memcpy:
 .Lmc_misaligned:
     xor $t0, $a1, $a3
     andi $t0, $t0, 7
-    bnez $t0, .Lmc_bytes
+    bnez $t0, .Lmc_shift
 .Lmc_peel:
     ld.bu $t1, $a1, 0
     st.b $t1, $a3, 0
@@ -145,4 +146,129 @@ memcpy:
     andi $t0, $a3, 7
     bnez $t0, .Lmc_peel
     b .Lmc_aligned
+# Different alignment. Peel 8..15 bytes so rounding the source down
+# stays within the input. A 32-byte group reads at most 39 bytes, all
+# within the remaining range. Nothing is read beyond either end.
+.Lmc_shift:
+    ori $t0, $zero, 64
+    bltu $a2, $t0, .Lmc_bytes
+    sub.d $t0, $zero, $a3
+    andi $t0, $t0, 7
+    addi.d $t0, $t0, 8
+    sub.d $a2, $a2, $t0
+.Lmc_begin:
+    ld.bu $t1, $a1, 0
+    st.b $t1, $a3, 0
+    addi.d $a1, $a1, 1
+    addi.d $a3, $a3, 1
+    addi.d $t0, $t0, -1
+    bnez $t0, .Lmc_begin
+    andi $t0, $a1, 7
+    sub.d $a1, $a1, $t0
+    slli.d $t2, $t0, 3
+    sub.d $t3, $zero, $t2
+    ld.d $t1, $a1, 0
+    ori $a4, $zero, 40
+    ori $a5, $zero, 16
+.Lmc_shift32:
+    bltu $a2, $a4, .Lmc_shift8
+    ld.d $t4, $a1, 8
+    srl.d $t1, $t1, $t2
+    sll.d $t5, $t4, $t3
+    or $t1, $t1, $t5
+    st.d $t1, $a3, 0
+    ld.d $t1, $a1, 16
+    srl.d $t4, $t4, $t2
+    sll.d $t5, $t1, $t3
+    or $t4, $t4, $t5
+    st.d $t4, $a3, 8
+    ld.d $t4, $a1, 24
+    srl.d $t1, $t1, $t2
+    sll.d $t5, $t4, $t3
+    or $t1, $t1, $t5
+    st.d $t1, $a3, 16
+    ld.d $t1, $a1, 32
+    srl.d $t4, $t4, $t2
+    sll.d $t5, $t1, $t3
+    or $t4, $t4, $t5
+    st.d $t4, $a3, 24
+    addi.d $a1, $a1, 32
+    addi.d $a3, $a3, 32
+    addi.d $a2, $a2, -32
+    b .Lmc_shift32
+.Lmc_shift8:
+    bltu $a2, $a5, .Lmc_shift_tail
+    ld.d $t4, $a1, 8
+    srl.d $t1, $t1, $t2
+    sll.d $t5, $t4, $t3
+    or $t1, $t1, $t5
+    st.d $t1, $a3, 0
+    move $t1, $t4
+    addi.d $a1, $a1, 8
+    addi.d $a3, $a3, 8
+    addi.d $a2, $a2, -8
+    b .Lmc_shift8
+.Lmc_shift_tail:
+    add.d $a1, $a1, $t0
+    b .Lmc_bytes
 .size memcpy, .-memcpy
+
+# C ABI memmove for overlapping kernel structures. The existing forward
+# loop copies low addresses first. Reverse only for dst inside src above it.
+.balign 16
+.global memmove
+.type memmove, @function
+memmove:
+    beq $a0, $a1, .Lmm_done
+    sub.d $t0, $a0, $a1
+    bgeu $t0, $a2, .Lmc_start
+    add.d $a3, $a0, $a2
+    add.d $a4, $a1, $a2
+    andi $t0, $t0, 7
+    bnez $t0, .Lmm_bytes
+.Lmm_align:
+    andi $t0, $a3, 7
+    beqz $t0, .Lmm_blocks
+    ld.bu $t1, $a4, -1
+    st.b $t1, $a3, -1
+    addi.d $a3, $a3, -1
+    addi.d $a4, $a4, -1
+    addi.d $a2, $a2, -1
+    bnez $a2, .Lmm_align
+    jr $ra
+.Lmm_blocks:
+    ori $t0, $zero, 64
+    bltu $a2, $t0, .Lmm_tail
+.Lmm_large:
+    .set mm_off, -8
+    .rept 8
+    ld.d $t1, $a4, mm_off
+    st.d $t1, $a3, mm_off
+    .set mm_off, mm_off-8
+    .endr
+    addi.d $a3, $a3, -64
+    addi.d $a4, $a4, -64
+    addi.d $a2, $a2, -64
+    bgeu $a2, $t0, .Lmm_large
+.Lmm_tail:
+    ori $t0, $zero, 8
+    bltu $a2, $t0, .Lmm_partial
+.Lmm_word:
+    ld.d $t1, $a4, -8
+    st.d $t1, $a3, -8
+    addi.d $a3, $a3, -8
+    addi.d $a4, $a4, -8
+    addi.d $a2, $a2, -8
+    bgeu $a2, $t0, .Lmm_word
+.Lmm_partial:
+    beqz $a2, .Lmm_done
+.Lmm_bytes:
+    ld.bu $t1, $a4, -1
+    st.b $t1, $a3, -1
+    addi.d $a3, $a3, -1
+    addi.d $a4, $a4, -1
+    addi.d $a2, $a2, -1
+    bnez $a2, .Lmm_bytes
+.Lmm_done:
+    jr $ra
+.size memmove, .-memmove

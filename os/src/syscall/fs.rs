@@ -116,39 +116,53 @@ impl StreamIo {
                 return Ok(*bytes as isize);
             }
             Self::Read(file, user, already_polled) => {
-                let buf = user.to_mut();
+                let file = &*file;
                 if let Some(io) = file.poll_io() {
                     // On single-core, start_stream() just registered this task's real
                     // waker and saw Pending; skip the redundant immediate second poll.
                     let mut skip_first = !cfg!(feature = "smp") && *already_polled;
-                    read_with_signals(poll_fn(|cx| {
+                    read_with_signals(poll_fn(move |cx| {
                         if skip_first {
                             skip_first = false;
                             return Poll::Pending;
                         }
-                        io.poll_read(cx, buf)
+                        // A peer may have filled or drained the queue while
+                        // we slept. Recheck eligibility with the original open
+                        // file, before borrowing any part of the user buffer.
+                        #[cfg(not(feature = "smp"))]
+                        if let Some(n) = resume_pages(file.as_ref(), user.raw, false) {
+                            return Poll::Ready(Ok(n));
+                        }
+                        io.poll_read(cx, user.to_mut())
                     })).await
                 } else if let Some(udp) = udp_file(file.as_ref()) {
-                    read_with_signals(udp.recv(buf)).await.map(|r| r.0)
+                    read_with_signals(udp.recv(user.to_mut())).await.map(|r| r.0)
                 } else {
-                    read_with_signals(file.read(buf)).await
+                    read_with_signals(file.read(user.to_mut())).await
                 }
             }
             Self::Write(file, user, already_polled) => {
-                let buf = user.to_ref();
+                let file = &*file;
                 if let Some(io) = file.poll_io() {
                     let mut skip_first = !cfg!(feature = "smp") && *already_polled;
-                    read_with_signals(poll_fn(|cx| {
+                    read_with_signals(poll_fn(move |cx| {
                         if skip_first {
                             skip_first = false;
                             return Poll::Pending;
                         }
-                        io.poll_write(cx, buf)
+                        // A peer may have filled or drained the queue while
+                        // we slept. Recheck eligibility with the original open
+                        // file, before borrowing any part of the user buffer.
+                        #[cfg(not(feature = "smp"))]
+                        if let Some(n) = resume_pages(file.as_ref(), user.raw, true) {
+                            return Poll::Ready(Ok(n));
+                        }
+                        io.poll_write(cx, user.to_ref())
                     })).await
                 } else if let Some(udp) = udp_file(file.as_ref()) {
-                    read_with_signals(udp.send(buf)).await
+                    read_with_signals(udp.send(user.to_ref())).await
                 } else {
-                    read_with_signals(file.write(buf)).await
+                    read_with_signals(file.write(user.to_ref())).await
                 }
             }
         };
@@ -157,16 +171,27 @@ impl StreamIo {
 }
 
 #[cfg(not(feature = "smp"))]
+#[inline]
+fn resume_pages(file: &dyn File, raw: UserSliceRaw<u8>, write: bool) -> Option<usize> {
+    let (addr, len) = raw.range();
+    if len < 4 * PAGE_SIZE || (addr | len) & (PAGE_SIZE - 1) != 0 { return None; }
+    try_large_stream(current_task()?, file, addr, len, write)
+}
+
+#[cfg(not(feature = "smp"))]
 #[inline(never)]
 fn try_large_stream(task: &TaskControlBlock, file: &dyn File, ptr: usize, len: usize, write: bool)
     -> Option<usize>
 {
     use crate::net::socket::{Sock, Socket};
-    let Socket { sk: Sock::TCP(tcp), .. } = file.downcast_ref::<Socket>()? else { return None; };
     if ptr >= Constant::USER_ADDR_SPACE.end || len > Constant::USER_ADDR_SPACE.end - ptr
         || Arc::strong_count(task.get_vm_space()) != 1 {
         return None;
     }
+    if let Some(pipe) = file.downcast_ref::<crate::fs::pipefs::PipeFile>() {
+        return pipe.transfer_pages(&mut task.get_vm_space().lock(), ptr, len, write);
+    }
+    let Socket { sk: Sock::TCP(tcp), .. } = file.downcast_ref::<Socket>()? else { return None; };
     tcp.try_stream_pages(&mut task.get_vm_space().lock(), ptr, len, write)
 }
 
@@ -192,6 +217,15 @@ pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: 
                 if len >= 4 * PAGE_SIZE && (ptr | len) & (PAGE_SIZE - 1) == 0 {
                     if let Some(n) = try_large_stream(task, file.as_ref(), ptr, len, write) {
                         return Ok(Break(n as isize));
+                    }
+                }
+                #[cfg(not(feature = "smp"))]
+                if len >= 5 * PAGE_SIZE && ptr & (PAGE_SIZE - 1) == 0 {
+                    if let Some(udp) = udp_file(file.as_ref()) {
+                        if let Some((n, must_yield)) = udp.transfer_datagram(task, ptr, len, write) {
+                            if must_yield { return Ok(Continue(StreamIo::Sent(n))); }
+                            return Ok(Break(n as isize));
+                        }
                     }
                 }
                 let raw = UserSliceRaw::new(ptr as *mut u8, len);
@@ -405,45 +439,85 @@ pub fn sys_memfd_create(name: *const u8, flags: u32) -> SysResult {
 fn create_resident_file(
     task: &TaskControlBlock, path: &str, flags: OpenFlags, mode: u32,
 ) -> Result<Option<Arc<dyn File>>, SysError> {
-    use crate::fs::tmpfs::dentry::TmpDentry;
-    use hashbrown::hash_map::RawEntryMut;
-
     let Some((prefix, name)) = split_parent(path) else { return Ok(None); };
     if !prefix.starts_with('/') || prefix.len() > 128 || name.is_empty()
         || name == "." || name == ".." {
         return Ok(None);
     }
     let Some(parent) = dentry::resident_parent(prefix) else { return Ok(None); };
+    create_in_parent(task, &parent, name, flags, mode)
+}
+
+#[cfg(not(feature = "smp"))]
+fn create_in_parent(
+    task: &TaskControlBlock, parent: &Arc<dyn Dentry>, name: &str, flags: OpenFlags, mode: u32,
+) -> Result<Option<Arc<dyn File>>, SysError> {
+    use hashbrown::hash_map::RawEntryMut;
     let mut slot = parent.dentry_inner().children.lock();
-    // Keep first insert and growth on the same fallible creation path.
-    // An existing name must not fail with ENOMEM on a full directory.
-    if slot.as_ref().is_none_or(|map| map.len() == map.capacity()) {
-        if slot.as_ref().is_some_and(|map| map.contains_key(name)) {
-            return Ok(None);
-        }
-        drop(slot);
-        parent.reserve_child()?;
-        slot = parent.dentry_inner().children.lock();
+    if slot.is_none() {
+        *slot = Some(alloc::boxed::Box::try_new(dentry::ChildMap::default())
+            .map_err(|_| SysError::ENOMEM)?);
     }
-    let Some(map) = slot.as_mut() else { return Ok(None); };
-    let hash = dentry::name_hash(name.as_bytes());
-    let RawEntryMut::Vacant(entry) = map.raw_entry_mut().from_hash(hash, |key| key.matches_name(name))
-        else { return Ok(None); };
+    let map = slot.as_mut().unwrap();
+    let number = map.prepare_number(name);
+    let vacant = if let Some(i) = number {
+        if map.occupied(i) { return Ok(None); }
+        None
+    } else {
+        let names = &mut map.names;
+        if names.len() == names.capacity() {
+            if names.contains_key(name) { return Ok(None); }
+            names.try_reserve(1).map_err(|_| SysError::ENOMEM)?;
+        }
+        let hash = dentry::name_hash(name.as_bytes());
+        let RawEntryMut::Vacant(entry) = names.raw_entry_mut().from_hash(hash, |key| key.matches_name(name))
+            else { return Ok(None); };
+        Some((entry, hash))
+    };
     if !crate::mm::allocator::heap_allocator::metadata_headroom() {
         return Err(SysError::ENOMEM);
     }
     let parent_inode = parent.inode().ok_or(SysError::ENOENT)?;
     let Some(dir) = parent_inode.downcast_ref::<TmpInode>() else { return Ok(None); };
     let (mode, gid) = creation_attrs(task, mode, InodeMode::FILE, dir);
-    let (inode, mount) = dir.create_open(mode)?;
+    let key = dentry::EntryName::from(name);
+    let (child, inode, mount) = dir.create_open(mode, key.clone(), parent)?;
     inode.inode_inner().set_uid(task.euid() as u32);
     inode.inode_inner().set_gid(gid);
-    let key = dentry::EntryName::from(name);
-    let child = TmpDentry::new_child(key.clone(), &parent, inode.clone())?;
     let file = crate::fs::tmpfs::file::TmpFile::on_mount(child.clone(), flags, Some(inode), Some(mount));
     let file = Arc::try_new(file).map_err(|_| SysError::ENOMEM)?;
-    entry.insert_hashed_nocheck(hash, key, child);
+    if let Some((entry, hash)) = vacant {
+        entry.insert_hashed_nocheck(hash, key, child);
+    } else {
+        map.publish_number(number.unwrap(), child);
+    }
     Ok(Some(file))
+}
+
+/// Snapshot only fully accessible, aligned windows. Both callers retain
+/// the complete fallback for a long path, an unaligned or cross-page
+/// address, or a change in directory, mount or notification state.
+#[cfg(not(feature = "smp"))]
+#[inline(always)]
+fn cached_child<'a>(task: &TaskControlBlock, pathname: *const u8, storage: &'a mut core::mem::MaybeUninit<PathBuffer>)
+    -> Result<Option<(Arc<dyn Dentry>, &'a str)>, SysError>
+{
+    let addr = pathname as usize;
+    if addr == 0 || addr & 7 != 0 || (addr & (PAGE_SIZE - 1)) > PAGE_SIZE - 64 {
+        return Ok(None);
+    }
+    let mut vm = task.get_vm_space().lock();
+    vm.ensure_read_page(addr).map_err(|_| SysError::EFAULT)?;
+    let _sum = SumGuard::new();
+    // Both pointers are word aligned. The complete 64-byte snapshot
+    // is initialized before it is borrowed, never on a rejected lookup.
+    let window = unsafe {
+        core::ptr::copy_nonoverlapping(pathname.cast::<u64>(),
+            storage.as_mut_ptr().cast::<u64>(), 8);
+        storage.assume_init_ref()
+    };
+    drop(vm);
+    Ok(dentry::short_child(window))
 }
 
 /// syscall: openat
@@ -456,22 +530,39 @@ fn create_resident_file(
 /// If pathname is absolute, then dirfd is ignored.
 pub fn sys_openat(dirfd: isize, pathname: *const u8, flags: i32, mode: u32) -> SysResult {
     let open_flags = OpenFlags::from_bits_truncate(flags as i32);
-    let at_flags = AtFlags::from_bits_truncate(flags as i32);
     let task = current_task().unwrap();
+    #[cfg(not(feature = "smp"))]
+    let create = open_flags.contains(OpenFlags::O_CREAT)
+        && !open_flags.intersects(OpenFlags::O_DIRECTORY | OpenFlags::O_TMPFILE | OpenFlags::O_PATH)
+        && !fanotify::has_groups();
+    #[cfg(not(feature = "smp"))]
+    if create {
+        let mut storage = core::mem::MaybeUninit::uninit();
+        if let Some((parent, name)) = cached_child(task, pathname, &mut storage)? {
+            if let Some(file) = create_in_parent(task, &parent, name, open_flags, mode)? {
+                return publish_open_file(task, file, open_flags);
+            }
+        }
+    }
     let mut storage = PathBuffer([0; 64]);
     let path = user_path_to_stack(&mut storage,
-            UserPtrRaw::new(pathname), 
+            UserPtrRaw::new(pathname),
             &mut task.get_vm_space().lock()
     )?;
     let path_str = path.as_str();
     #[cfg(not(feature = "smp"))]
-    if open_flags.contains(OpenFlags::O_CREAT)
-        && !open_flags.intersects(OpenFlags::O_DIRECTORY | OpenFlags::O_TMPFILE | OpenFlags::O_PATH)
-        && !fanotify::has_groups() {
+    if create {
         if let Some(file) = create_resident_file(task, path_str, open_flags, mode)? {
             return publish_open_file(task, file, open_flags);
         }
     }
+    open_resolved(task, dirfd, path_str, open_flags, AtFlags::from_bits_truncate(flags), mode)
+}
+
+#[inline(never)]
+fn open_resolved(task: &Arc<TaskControlBlock>, dirfd: isize, path_str: &str, open_flags: OpenFlags,
+    at_flags: AtFlags, mode: u32) -> SysResult
+{
     let dentry = lookup_path(task, dirfd, path_str, at_flags)?;
     let mut created = false;
     if open_flags.contains(OpenFlags::O_CREAT) {
@@ -865,11 +956,44 @@ pub fn sys_getdents64(fd: usize, buf: usize, len: usize) -> SysResult {
 /// is removed but processes which have the object open may continue to use it.
 /// (todo): now only remove, but not check for remaining referred.
 pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult {
+    unlink_from(current_task().unwrap(), dirfd, pathname, flags)
+}
+
+/// Keep the short, resident lookup separate from the arbitrary-length
+/// fallback. The synchronous trap already has a stable task reference.
+#[inline(always)]
+pub(crate) fn unlink_from(
+    task: &Arc<TaskControlBlock>, dirfd: isize, pathname: *const u8, flags: i32,
+) -> SysResult {
     const AT_REMOVEDIR: i32 = 0x200;
     if flags & !AT_REMOVEDIR != 0 {
         return Err(SysError::EINVAL);
     }
-    let task = current_task().unwrap();
+    #[cfg(not(feature = "smp"))]
+    if flags == 0 && !fanotify::has_groups() {
+        if let Some(result) = unlink_snapshot(task, pathname) {
+            return result;
+        }
+    }
+    unlink_path(task, dirfd, pathname, flags)
+}
+
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+fn unlink_snapshot(task: &TaskControlBlock, pathname: *const u8) -> Option<SysResult> {
+    let mut window = core::mem::MaybeUninit::uninit();
+    let (parent, name) = match cached_child(task, pathname, &mut window) {
+        Ok(value) => value?,
+        Err(err) => return Some(Err(err)),
+    };
+    let _topology = MOUNT_TOPOLOGY.lock();
+    dentry::unlink_child(&parent, name)
+}
+
+#[inline(never)]
+fn unlink_path(
+    task: &Arc<TaskControlBlock>, dirfd: isize, pathname: *const u8, flags: i32,
+) -> SysResult {
     let mut storage = PathBuffer([0; 64]);
     let path = user_path_to_stack(&mut storage,
             UserPtrRaw::new(pathname), 
@@ -886,6 +1010,13 @@ pub fn sys_unlinkat(dirfd: isize, pathname: *const u8, flags: i32) -> SysResult 
             return result;
         }
     }
+    unlink_resolved(task, dirfd, path_str, flags)
+}
+
+// The caller keeps the mount topology stable across both paths.
+#[inline(never)]
+fn unlink_resolved(task: &Arc<TaskControlBlock>, dirfd: isize, path_str: &str, flags: i32) -> SysResult {
+    const AT_REMOVEDIR: i32 = 0x200;
     log::debug!("[sys_unlinkat]: task {} unlink {}", task.tid(), path_str);
     let dentry = lookup_path(task, dirfd, path_str, AtFlags::AT_SYMLINK_NOFOLLOW)?;
     if dentry.is_mount_root() {

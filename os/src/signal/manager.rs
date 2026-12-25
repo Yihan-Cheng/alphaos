@@ -183,6 +183,9 @@ impl SigManager {
             if (sigaction.sa.sa_flags as u32 & super::SigActionFlag::SA_RESTORER.bits()) != 0 {
                 self.uses_sa_restorer = true;
             }
+            // Installing the same action after fork should not clone
+            // the entire shared table. Keep restorer ABI tracking above.
+            if self.sig_handler[signo] == sigaction { return; }
             if signo != 0 {
                 if Self::is_ignored(signo, &sigaction) {
                     self.ignored.add_sig(signo);

@@ -1,6 +1,7 @@
 use core::ops::{Deref, DerefMut, Range};
 
-use alloc::{collections::btree_map::BTreeMap, format, string::{String, ToString}, sync::Arc, vec::Vec};
+use super::Resident;
+use alloc::{format, string::{String, ToString}, sync::Arc, vec::Vec};
 use hal::{addr::{PhysAddr, PhysAddrHal, PhysPageNum, PhysPageNumHal, RangePPNHal, VirtAddr, VirtAddrHal, VirtPageNum, VirtPageNumHal}, allocator::{FrameAllocatorHal, FrameAllocatorTrackerExt}, constant::{Constant, ConstantsHal}, instruction::{Instruction, InstructionHal}, pagetable::{MapPerm, PageLevel, PageTableEntry, PageTableEntryHal, PageTableHal, VpnPageRangeIter}, println, util::smart_point::StrongArc};
 use log::info;
 use range_map::RangeMap;
@@ -75,7 +76,7 @@ impl UserVmSpace {
         self.verified_write = [0..0, 0..0];
     }
 
-    /// Share only fully resident, privately owned mmap pages with local
+    /// Share only fully resident, privately owned pages with local
     /// streams. The caller holds the VM lock, has a single VM user, and
     /// reserves the queue before entry. No access fault or sleep here.
     #[cfg(not(feature = "smp"))]
@@ -87,33 +88,55 @@ impl UserVmSpace {
         let end = start + count;
         let area = self.areas.get_mut(start)?;
         let required = MapPerm::U | MapPerm::R | MapPerm::W;
-        if area.vma_type != UserVmAreaType::Mmap || area.map_flags.contains(MapFlags::SHARED)
+        if !matches!(area.vma_type, UserVmAreaType::Mmap | UserVmAreaType::Heap)
+            || (area.vma_type == UserVmAreaType::Heap
+                && (addr < self.brk.start.0 || end.start_addr() > self.brk.end))
+            || area.map_flags.contains(MapFlags::SHARED)
             || !area.map_perm.contains(required) || area.map_perm.contains(MapPerm::X)
             || matches!(area.file, UserVmFile::Shm(_)) || end > area.range_vpn().end
         {
             return None;
         }
-        // Ordinary private file reads can still alias the file cache.
-        // Accept only detached writable pages or our own prior snapshots.
-        // Prove the whole range before modifying any entry.
+        // A private mapping can still point to the file cache. Only
+        // accept writable exclusive frames, or read-only frames marked
+        // by this transport. Fork alone never sets that marker.
+        // Check all PTEs before publishing references or changing a PTE.
+        let mut frames = area.frames.range(start..end);
         let mut next = start;
-        for (&vpn, frame) in area.frames.range(start..end) {
-            if vpn != next { return None; }
-            let (pte, _) = self.page_table.find_pte(vpn)?;
-            if !pte.is_valid() || !pte.is_user() || !pte.is_readable()
-                || pte.ppn() != frame.range_ppn.start
-                || (!pte.is_cow() && (!pte.is_writable() || frame.get_owners() != 1))
-            {
-                return None;
+        let mut protect = false;
+        let mut same = !send;
+        while next < end {
+            let entries = self.page_table.small_entries_from(next)?;
+            for pte in entries.iter().take(end.0 - next.0) {
+                let (vpn, frame) = frames.next()?;
+                if vpn != next || !pte.is_valid() || !pte.is_user() || !pte.is_readable()
+                    || pte.ppn() != frame.range_ppn.start
+                {
+                    return None;
+                }
+                if pte.is_writable() {
+                    if frame.get_owners() != 1 { return None; }
+                    protect = true;
+                    same = false;
+                } else if !pte.is_cow() {
+                    return None;
+                }
+                if same && queue.get(vpn.0 - start.0)?.range_ppn.start != frame.range_ppn.start {
+                    same = false;
+                }
+                next += 1;
             }
-            next += 1;
         }
-        if next != end { return None; }
+        drop(frames);
+        // A repeated receive of exactly the mapped, still protected
+        // frames only consumes the queued references. No stale TLB entry.
+        if same { return Some(()); }
         let mut changed = false;
         if send {
             for (_, frame) in area.frames.range(start..end) {
                 queue.push_back(frame.clone());
             }
+            if !protect { return Some(()); }
             self.page_table.visit_small_pages(start..end, |pte| {
                 if pte.is_writable() {
                     changed = true;
@@ -322,6 +345,28 @@ impl UserVmSpace {
         {
             return self.brk.end;
         }
+        let old_end = self.brk.end.ceil();
+        let new_end = new_brk.ceil();
+        if new_end > old_end && self.brk.start < self.brk.end {
+            if let Some(heap) = self.areas.grow_tail(old_end, new_end,
+                |area| area.vma_type == UserVmAreaType::Heap)
+            {
+                heap.range_va.end = new_brk;
+                self.brk.end = new_brk;
+                // After at least two populated heap pages, prefill at
+                // most three further pages before requiring real demand.
+                // An untouched brk loop stays sparse, even after fork.
+                #[cfg(not(feature = "smp"))]
+                if new_end == old_end + 1 && heap.frames.len() >= 2
+                    && heap.frames.len() & 3 != 3
+                    && heap.map_perm.contains(MapPerm::R | MapPerm::W | MapPerm::U)
+                    && heap.frames.ends_at(old_end)
+                {
+                    try_private_write(heap, &mut self.page_table, old_end);
+                }
+                return new_brk;
+            }
+        }
         let range = match self.find_heap() {
             Some(heap) => heap.range_vpn(),
             None => {
@@ -410,10 +455,10 @@ impl UserVmSpace {
             // count for every page. MAP_SHARED keeps its original access.
             let private = !new_area.map_flags.contains(MapFlags::SHARED);
             ret.page_table.map_small_pages(
-                new_area.frames.iter().map(|(&vpn, frame)| (vpn, frame.range_ppn.start, private)),
+                new_area.frames.iter().map(|(vpn, frame)| (vpn, frame.range_ppn.start, private)),
                 new_area.map_perm,
             );
-            if ret.areas.try_insert(new_area.range_vpn(), new_area).is_err() {
+            if ret.areas.insert_disjoint(new_area.range_vpn(), new_area).is_err() {
                 panic!("overlapping VMA during fork");
             }
         }
@@ -501,7 +546,7 @@ impl UserVmSpace {
                 if end <= VirtAddr(Constant::USER_SHARE_END).floor() {
                     let va = start.start_addr();
                     let vma = UserVmArea::new_mmap(va..end.start_addr(), perm, flags, UserVmFile::None, va.0, len);
-                    if self.areas.try_insert(start..end, vma).is_ok() {
+                    if self.areas.insert_disjoint(start..end, vma).is_ok() {
                         self.anon_hint = end;
                         return Ok(va);
                     }
@@ -565,7 +610,7 @@ impl UserVmSpace {
                         // the file write path. Include every resident alias,
                         // even when mprotect has since removed write access.
                         let base = area.range_vpn().start;
-                        for (&vpn, frame) in area.frames.range(start..end) {
+                        for (vpn, frame) in area.frames.range(start..end) {
                             let offset = area.offset.checked_add((vpn.0 - base.0) * PAGE_SIZE)
                                 .ok_or(SysError::EOVERFLOW)?;
                             if let Some(page) = pages.get(&offset) {
@@ -609,10 +654,21 @@ impl UserVmSpace {
                 // One search even for a sparse range. A discarded frame
                 // stays pinned until its stale translation is invalidated.
                 // In particular, a failed unmap leaves that frame in the map.
-                if end == start + 1 {
+                if let Resident::Linear { base, slots, live } = &mut area.frames {
+                    let lo = start.0.saturating_sub(*base).min(slots.len());
+                    let hi = end.0.saturating_sub(*base).min(slots.len());
+                    for (i, slot) in slots[lo..hi].iter_mut().enumerate() {
+                        if slot.is_none() { continue; }
+                        let vpn = VirtPageNum(*base + lo + i);
+                        self.page_table.unmap(vpn).map_err(|_| SysError::EFAULT)?;
+                        unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
+                        slot.take();
+                        *live -= 1;
+                    }
+                } else if end == start + 1 {
                     // Most small heap discards cover one page. Look it
                     // up once, including the already-discarded case.
-                    if let alloc::collections::btree_map::Entry::Occupied(entry) = area.frames.entry(start) {
+                    if let alloc::collections::btree_map::Entry::Occupied(entry) = area.frames.tree().entry(start) {
                         self.page_table.unmap(start).map_err(|_| SysError::EFAULT)?;
                         unsafe { Instruction::tlb_flush_addr(start.start_addr().0); }
                         entry.remove();
@@ -632,7 +688,7 @@ impl UserVmSpace {
     ) -> Result<(), SysError> {
         // Hold removed frames until the matching TLB flush. Traversal
         // continues at the successor, including across B-tree node merges.
-        let mut cursor = area.frames.lower_bound_mut(core::ops::Bound::Included(&range.start));
+        let mut cursor = area.frames.tree().lower_bound_mut(core::ops::Bound::Included(&range.start));
         loop {
             let mut retired = [const { None }; 32];
             let mut count = 0;
@@ -750,6 +806,15 @@ impl UserVmSpace {
         Ok(mid)
     }
 
+    // A restored guard can meet its old mapping on either side. Check
+    // each boundary independently: one mismatch must not mask the other.
+    // try_union requires matching permissions, flags, backing and offset.
+    fn rejoin_private_edge(&mut self, edge: VirtPageNum) {
+        if edge.0 != 0 {
+            let _ = self.try_union(edge - 1, 2);
+        }
+    }
+
     /// Dynamically change protection flags of the memory range [va, va + len)
     pub fn protect(&mut self, va: VirtAddr, len: usize, perm: MapPerm) -> Result<(), SysError> {
         self.invalidate_verified_cache();
@@ -766,6 +831,43 @@ impl UserVmSpace {
 
         let start_vpn = va.floor();
         let end_vpn = VirtAddr::from(end_va).ceil();
+
+        // A newly reserved private stack often has a guard at one
+        // edge. No physical page, PTE, file mapping or permission check
+        // on a shared object can be skipped for an existing mapping.
+        // Keep the prefix in the tree, split at most once, and leave
+        // the ordinary multi-area update untouched on any mismatch.
+        if let Some((range, area)) = self.areas.range_contain_key_value_mut(start_vpn..end_vpn) {
+            if area.vma_type == UserVmAreaType::Mmap && area.file.is_none()
+                && area.map_flags.is_empty() && area.frames.is_empty()
+            {
+                if area.map_perm == perm { return Ok(()); }
+                if range.start == start_vpn && range.end == end_vpn {
+                    area.map_perm = perm;
+                    self.rejoin_private_edge(start_vpn);
+                    self.rejoin_private_edge(end_vpn);
+                    return Ok(());
+                }
+                if range.start == start_vpn || range.end == end_vpn {
+                    let split = if range.start == start_vpn { end_vpn } else { start_vpn };
+                    let mut back = area.split_off(split);
+                    if range.start == start_vpn {
+                        area.map_perm = perm;
+                    } else {
+                        back.map_perm = perm;
+                    }
+                    self.areas.reduce_back(range.start..split).expect("interior VMA split");
+                    // Both parts are nonempty and contained in the old
+                    // interval. The existing exclusive VM lock covers both.
+                    self.areas.insert_disjoint(split..range.end, back)
+                        .unwrap_or_else(|_| unreachable!("disjoint guard range"));
+                    // The new interior edge has different permissions.
+                    let outside = if range.start == start_vpn { start_vpn } else { end_vpn };
+                    self.rejoin_private_edge(outside);
+                    return Ok(());
+                }
+            }
+        }
 
         // 1. Validate complete coverage and permission constraints across [start_vpn, end_vpn)
         let mut check_vpn = start_vpn;
@@ -798,21 +900,21 @@ impl UserVmSpace {
             // If VMA starts before start_vpn, preserve prefix with original permissions
             if vma.range_vpn().start < start_vpn {
                 let mid_and_back = vma.split_off(start_vpn);
-                self.areas.try_insert(vma.range_vpn(), vma).map_err(|_| SysError::EFAULT)?;
+                self.areas.insert_disjoint(vma.range_vpn(), vma).map_err(|_| SysError::EFAULT)?;
                 vma = mid_and_back;
             }
 
             // If VMA extends past end_vpn, preserve suffix with original permissions
             if vma.range_vpn().end > end_vpn {
                 let back = vma.split_off(end_vpn);
-                self.areas.try_insert(back.range_vpn(), back).map_err(|_| SysError::EFAULT)?;
+                self.areas.insert_disjoint(back.range_vpn(), back).map_err(|_| SysError::EFAULT)?;
             }
 
             // Update VMA permissions
             vma.map_perm = perm;
 
             // Synchronize page table entries and flush TLB for all present physical frames
-            for (&vpn, frame) in vma.frames.iter() {
+            for (vpn, frame) in vma.frames.iter() {
                 if let Some((pte, _)) = self.page_table.find_pte(vpn) {
                     if pte.is_valid() {
                         let mut effective = perm;
@@ -830,7 +932,7 @@ impl UserVmSpace {
             }
 
             let next_vpn = vma.range_vpn().end;
-            self.areas.try_insert(vma.range_vpn(), vma).map_err(|_| SysError::EFAULT)?;
+            self.areas.insert_disjoint(vma.range_vpn(), vma).map_err(|_| SysError::EFAULT)?;
             curr_vpn = next_vpn;
         }
 
@@ -844,6 +946,15 @@ impl UserVmSpace {
             }
         } else {
             let _ = self.try_union(start_vpn, end_vpn.0 - start_vpn.0);
+        }
+
+        // A resident guard took the page-table path. Restoring the
+        // first/middle page must also reconnect the untouched suffix.
+        if self.areas.get(end_vpn - 1).is_some_and(|vma| {
+            vma.vma_type == UserVmAreaType::Mmap && vma.file.is_none()
+                && vma.map_flags.is_empty()
+        }) {
+            self.rejoin_private_edge(end_vpn);
         }
 
         Ok(())
@@ -1176,6 +1287,8 @@ impl UserVmArea {
             range_va: p.start_addr()..self.range_va.end,
             frames: if p == self.range_vpn().start {
                 core::mem::take(&mut self.frames)
+            } else if matches!(self.frames, Resident::Linear { live: 0, .. }) {
+                Resident::linear()
             } else {
                 self.frames.split_off(&p)
             },
@@ -1202,7 +1315,7 @@ impl UserVmArea {
     fn map(&mut self, page_table: &mut PageTable) {
         let private = !self.map_flags.contains(MapFlags::SHARED);
         page_table.map_small_pages(
-            self.frames.iter().map(|(&vpn, frame)| {
+            self.frames.iter().map(|(vpn, frame)| {
                 (vpn, frame.range_ppn.start, private && frame.get_owners() > 1)
             }),
             self.map_perm,
@@ -1216,13 +1329,13 @@ impl UserVmArea {
         // Keep frames pinned until all stale translations have been removed.
         let batch = !cfg!(feature = "smp") && self.frames.len() >= 4;
         if !batch {
-            for &vpn in self.frames.keys() {
+            for vpn in self.frames.keys() {
                 let _ = page_table.unmap(vpn);
                 unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
             }
         }
         if batch {
-            page_table.visit_small_pages(self.frames.keys().copied(), |pte| pte.bits = 0);
+            page_table.visit_small_pages(self.frames.keys(), |pte| pte.bits = 0);
             unsafe {
                 if asid != 0 {
                     Instruction::tlb_flush_asid(asid);
@@ -1237,14 +1350,14 @@ impl UserVmArea {
         let mut write_protected = false;
         if !self.map_flags.contains(MapFlags::SHARED) && self.map_perm.contains(MapPerm::W) {
             #[cfg(not(feature = "smp"))]
-            page_table.visit_small_pages(self.frames.keys().copied(), |pte| {
+            page_table.visit_small_pages(self.frames.keys(), |pte| {
                 if pte.is_writable() {
                     pte.set_writable(false).set_dirty(false);
                     write_protected = true;
                 }
             });
             #[cfg(feature = "smp")]
-            for &vpn in self.frames.keys() {
+            for vpn in self.frames.keys() {
                 let (pte, _) = page_table.find_pte(vpn).unwrap();
                 pte.set_writable(false).set_dirty(false);
                 write_protected = true;
@@ -1274,7 +1387,7 @@ impl UserVmArea {
     pub fn move_frames_to(&mut self, other: &mut Self) {
         let self_start =  self.range_va.start.floor();
         let other_start = other.range_va.start.floor();
-        for (vpn, frame) in core::mem::take(&mut self.frames) {
+        for (vpn, frame) in core::mem::take(&mut self.frames).into_entries() {
             let new_vpn = other_start + (vpn.0 - self_start.0);
             other.frames.insert(new_vpn, frame);
         }
@@ -1291,6 +1404,17 @@ impl UserVmArea {
                 self.map_perm
             );
             return Err(());
+        }
+        // First writes in a private area need no COW lookup when
+        // both the resident slot and the hardware entry are empty.
+        // Keep fault-around for a sequential run in a wider mapping.
+        if access_type == PageFaultAccessType::WRITE && self.file.is_none()
+            && !self.map_flags.contains(MapFlags::SHARED)
+            && matches!(self.vma_type, UserVmAreaType::Heap | UserVmAreaType::Mmap)
+            && (self.frames.len() < 3 || vpn + 1 == self.range_va.end.ceil())
+            && try_private_write(self, page_table, vpn)
+        {
+            return Ok(());
         }
         match page_table.find_pte(vpn).map(|(pte, i)| (pte, PageLevel::from(i)) ) {
             Some((pte, _)) if pte.is_valid() => {
@@ -1403,8 +1527,8 @@ impl Clone for UserVmArea {
     fn clone(&self) -> Self {
         let frames;
         if !self.map_flags.contains(MapFlags::SHARED) {
-            let mut new_frames = BTreeMap::new();
-            for (&vpn, frame) in self.frames.iter() {
+            let mut new_frames = Resident::default();
+            for (vpn, frame) in self.frames.iter() {
                 let new_frame = FrameAllocator.alloc_tracker(frame.range_ppn.clone().count()).unwrap();
                 crate::utils::fast_copy(new_frame.range_ppn.get_slice_mut(), frame.range_ppn.get_slice());
                 new_frames.insert(vpn, StrongArc::new(new_frame));
@@ -1464,7 +1588,7 @@ impl PageFaultProcessor {
         vpn: VirtPageNum,
         access_type: PageFaultAccessType,
         perm: MapPerm,
-        frames: &mut BTreeMap<VirtPageNum, StrongArc<FrameTracker>>,
+        frames: &mut Resident,
         flush_tlb: bool,
     ) -> Result<(), ()> {
         if access_type.contains(PageFaultAccessType::WRITE) {
@@ -1503,7 +1627,7 @@ impl PageFaultProcessor {
         offset: usize,
         len: usize,
         perm: MapPerm,
-        frames: &mut BTreeMap<VirtPageNum, StrongArc<FrameTracker>>,
+        frames: &mut Resident,
     ) -> Result<(), ()> {
         let inode = file.inode().map_err(|_| ())?;
         if len < Constant::PAGE_SIZE {
@@ -1571,7 +1695,7 @@ impl PageFaultProcessor {
         file: Arc<dyn File>,
         offset: usize,
         perm: MapPerm,
-        frames: &mut BTreeMap<VirtPageNum, StrongArc<FrameTracker>>,
+        frames: &mut Resident,
     ) -> Result<(), ()> {
         let inode = file.inode().map_err(|_|())?;
         // share file mapping
@@ -1603,7 +1727,7 @@ impl PageFaultProcessor {
         shm: Arc<sysv::ShmObj>,
         offset: usize,
         perm: MapPerm,
-        frames: &mut BTreeMap<VirtPageNum, StrongArc<FrameTracker>>
+        frames: &mut Resident
     ) -> Result<(), ()> {
         // share file mapping
         let page = match shm.read_page_at(offset) {
@@ -1712,6 +1836,52 @@ fn invalidate_installed_pairs(start: VirtPageNum, count: usize) {
     unsafe { Instruction::invalidate_pairs(start.0, start.0 + count); }
 }
 
+// Do not publish a writable translation until a fully zeroed frame
+// has an owning reference. Slow faults handle absent tables, scattered
+// regions and memory pressure. There is no user page access here.
+#[inline]
+fn try_private_write(vma: &mut UserVmArea, table: &mut PageTable, vpn: VirtPageNum) -> bool {
+    if !vma.frames.prepare(vpn, 1) { return false; }
+    let Resident::Linear { base, slots, live } = &mut vma.frames else { return false; };
+    let slot = &mut slots[vpn.0 - *base];
+    if slot.is_some() { return false; }
+    if !table.try_fill_private(vpn, vma.map_perm, || {
+        let frame = crate::mm::allocator::try_private_frame()?;
+        crate::utils::fast_zero(frame.range_ppn.get_slice_mut::<u8>());
+        let ppn = frame.range_ppn.start;
+        *slot = Some(StrongArc::new(frame));
+        Some(ppn)
+    }) { return false; }
+    *live += 1;
+    #[cfg(target_arch = "loongarch64")]
+    invalidate_installed_pairs(vpn, 1);
+    true
+}
+
+#[inline(never)]
+fn fill_anonymous_run(table: &mut PageTable, vpn: VirtPageNum, perm: MapPerm, write: bool,
+    slots: &mut [Option<StrongArc<FrameTracker>>]) -> usize
+{
+    let mut batch = [const { None }; 32];
+    if write { crate::mm::allocator::reserve_fault_frames(&mut batch[..slots.len()]); }
+    table.map_vacant_run(vpn, slots.len(), perm, write, |page| {
+        let i = page.0 - vpn.0;
+        if slots[i].is_some() { return None; }
+        let frame = if write {
+            let frame = match batch[i].take() {
+                Some(frame) => frame,
+                None if i == 0 => FrameAllocator.alloc_tracker(1)?,
+                None => return None,
+            };
+            crate::utils::fast_zero(frame.range_ppn.get_slice_mut::<u8>());
+            StrongArc::new(frame)
+        } else { ZERO_PAGE_ARC.clone() };
+        let ppn = frame.range_ppn.start;
+        slots[i] = Some(frame);
+        Some(ppn)
+    })
+}
+
 // First touches stay lazy. A sequential run stops at a mapped page,
 // a VMA boundary or a hardware leaf boundary.
 fn map_anon_fault(
@@ -1720,50 +1890,64 @@ fn map_anon_fault(
     vpn: VirtPageNum,
     access: PageFaultAccessType,
 ) -> Result<(), ()> {
-    // Sparse allocators often write a pair of pages at each allocation
-    // boundary. Require three consecutive predecessors before prefetching.
-    // A tree's total population does not establish sequential access.
+    // A sparse allocation often touches just its boundaries. Keep the
+    // insertion position while looking back, avoiding a second tree
+    // descent for the overwhelmingly common isolated page.
     const MAX_RUN: usize = 32;
     let available = (vma.range_va.end.ceil().0 - vpn.0).min(512 - (vpn.0 & 511));
-    // A growing heap often faults on the very last page every time
-    // brk advances. Append via the rightmost cursor without searching
-    // all keys. Interior holes and existing translations fall back.
-    if available == 1 && vma.vma_type == UserVmAreaType::Heap
-        && access.contains(PageFaultAccessType::WRITE)
-        && vma.frames.last_key_value().is_none_or(|(&last, _)| last < vpn)
-    {
-        let frame = FrameAllocator.alloc_tracker(1).ok_or(())?;
-        crate::utils::fast_zero(frame.range_ppn.get_slice_mut::<u8>());
-        let ppn = frame.range_ppn.start;
-        let mut cursor = vma.frames.upper_bound_mut(core::ops::Bound::Unbounded);
-        cursor.insert_before(vpn, StrongArc::new(frame)).map_err(|_| ())?;
-        let mapped = table.map(vpn, ppn, vma.map_perm, PageLevel::Small);
-        let Ok(entry) = mapped else {
-            cursor.remove_prev();
-            return Err(());
+    let population = vma.frames.len();
+    if vma.frames.prepare(vpn, 1) {
+        let linear = available > 1 && population >= 3 && vpn.0 >= 3
+            && (1..=3).all(|i| vma.frames.get(&VirtPageNum(vpn.0 - i)).is_some());
+        let count = if linear {
+            let wanted = available.min(if population >= 16 { MAX_RUN } else { 8 });
+            if vma.frames.prepare(vpn, wanted) { wanted } else { 1 }
+        } else { 1 };
+        let Resident::Linear { base, slots, live } = &mut vma.frames else { unreachable!() };
+        let write = access.contains(PageFaultAccessType::WRITE);
+        let mut perm = vma.map_perm;
+        if !write { perm.remove(MapPerm::W); }
+        let offset = vpn.0 - *base;
+        let dest = &mut slots[offset..offset + count];
+        let installed = if count == 1 {
+            // No speculative array, frame reservation or cleanup for a
+            // single touch. map_vacant_run checks the PTE before allocating.
+            if dest[0].is_some() { return Err(()); }
+            table.map_vacant_run(vpn, 1, perm, write, |_| {
+                let frame = if write {
+                    let frame = FrameAllocator.alloc_tracker(1)?;
+                    crate::utils::fast_zero(frame.range_ppn.get_slice_mut::<u8>());
+                    StrongArc::new(frame)
+                } else { ZERO_PAGE_ARC.clone() };
+                let ppn = frame.range_ppn.start;
+                dest[0] = Some(frame);
+                Some(ppn)
+            })
+        } else {
+            fill_anonymous_run(table, vpn, perm, write, dest)
         };
-        entry.set_dirty(true);
+        if installed == 0 { return Err(()); }
+        *live += installed;
         #[cfg(target_arch = "loongarch64")]
-        invalidate_installed_pairs(vpn, 1);
+        invalidate_installed_pairs(vpn, installed);
         return Ok(());
     }
-    if available > 1 && vma.frames.len() >= 3 && vpn.0 >= vma.range_va.start.floor().0 + 3
-        && !vma.map_flags.contains(MapFlags::SHARED)
-        && vma.frames.range(..vpn).rev().nth(2).is_some_and(|(first, _)| first.0 + 3 == vpn.0)
-    {
-        let count = available.min(if vma.frames.len() >= 16 { MAX_RUN } else { 8 });
-        let mut perm = vma.map_perm;
-        let write = access.contains(PageFaultAccessType::WRITE);
+    let mut cursor = vma.frames.tree().lower_bound_mut(core::ops::Bound::Included(&vpn));
+    let sequential = if available > 1 && population >= 3 && !vma.map_flags.contains(MapFlags::SHARED) {
+        let mut before = cursor.as_cursor();
+        (1..=3).all(|distance| before.prev().is_some_and(|(&page, _)| page + distance == vpn))
+    } else {
+        false
+    };
+    let write = access.contains(PageFaultAccessType::WRITE);
+    let mut perm = vma.map_perm;
+    if !write { perm.remove(MapPerm::W); }
+    if sequential {
+        let count = available.min(if population >= 16 { MAX_RUN } else { 8 });
         let mut slots = [const { None }; MAX_RUN];
         if write {
             crate::mm::allocator::reserve_fault_frames(&mut slots[..count]);
-        } else {
-            perm.remove(MapPerm::W);
         }
-        // The table supplies monotonically increasing VPNs. Keep one
-        // cursor per run and refuse to replace an existing frame, even
-        // if the corresponding hardware PTE happens to be invalid.
-        let mut cursor = vma.frames.lower_bound_mut(core::ops::Bound::Included(&vpn));
         let installed = table.map_vacant_run(vpn, count, perm, write, |page| {
             let frame = if write {
                 let frame = slots[page.0 - vpn.0].take()?;
@@ -1782,7 +1966,24 @@ fn map_anon_fault(
             return Ok(());
         }
     }
-    PageFaultProcessor::map_zero_page(table, vpn, access, vma.map_perm, &mut vma.frames, true)
+    // Publish only after securing the VPN in the frame map. Do not
+    // overwrite an existing mapping even on a speculative heap fault.
+    let frame = if write {
+        let frame = FrameAllocator.alloc_tracker(1).ok_or(())?;
+        crate::utils::fast_zero(frame.range_ppn.get_slice_mut::<u8>());
+        StrongArc::new(frame)
+    } else {
+        ZERO_PAGE_ARC.clone()
+    };
+    let ppn = frame.range_ppn.start;
+    cursor.insert_before(vpn, frame).map_err(|_| ())?;
+    if table.map_vacant_run(vpn, 1, perm, write, |_| Some(ppn)) == 0 {
+        cursor.remove_prev();
+        return Err(());
+    }
+    #[cfg(target_arch = "loongarch64")]
+    invalidate_installed_pairs(vpn, 1);
+    Ok(())
 }
 
 impl UserLazyFaultHandler for UserHeapHandler {
@@ -1817,7 +2018,30 @@ fn map_resident_neighbors(
     }
     // Fill vacant consecutive slots, stopping at holes and COW pages.
     let mut resident = pages.range(start..end);
-    let mut cursor = vma.frames.lower_bound_mut(core::ops::Bound::Excluded(&vpn));
+    // A dense page-cache window can reuse the same bounded resident
+    // index as anonymous memory. No new I/O or permission promotion.
+    let first = VirtPageNum(vpn.0 + 1);
+    if vma.frames.prepare(first, end_vpn - first.0) {
+        let Resident::Linear { base, slots, live } = &mut vma.frames else { unreachable!() };
+        let mut at = first;
+        while at.0 < end_vpn {
+            let run = (end_vpn - at.0).min(512 - (at.0 & 511));
+            let n = page_table.map_vacant_run(at, run, perm, false, |v| {
+                let (&off, cached) = resident.next()?;
+                let target = &mut slots[v.0 - *base];
+                if target.is_some() || off != offset + (v.0 - vpn.0) * PAGE_SIZE { return None; }
+                *target = Some(cached.frame());
+                Some(cached.ppn())
+            });
+            *live += n;
+            #[cfg(target_arch = "loongarch64")]
+            invalidate_installed_pairs(at, n);
+            if n < run { break; }
+            at.0 += n;
+        }
+        return;
+    }
+    let mut cursor = vma.frames.tree().lower_bound_mut(core::ops::Bound::Excluded(&vpn));
     let mut next = VirtPageNum(vpn.0 + 1);
     while next.0 < end_vpn {
         let run = (end_vpn - next.0).min(512 - (next.0 & 511));

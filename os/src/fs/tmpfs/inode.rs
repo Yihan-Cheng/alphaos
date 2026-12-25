@@ -37,8 +37,8 @@ pub struct TmpInode {
     // Quota identity is fixed before the root inode is published. Share
     // only that counter, never pin the mount through its own children.
     quota: Option<Arc<crate::fs::vfs::superblock::PageQuota>>,
-    // A small ordinary file needs just the frame. Once a mapping or a
-    // second page needs the cache, transfer that same frame exactly once.
+    // Up to four dense pages in one owned range. A mapping, sparse
+    // extension or truncation promotes it to individually owned pages.
     first: SpinLock<Option<crate::mm::FrameTracker>>,
     cache: spin::Once<Arc<PageCache>>,
     memfd: Option<Box<SpinLock<MemfdState>>>,
@@ -60,17 +60,28 @@ impl TmpInode {
         let mut first = self.first.lock();
         self.cache.call_once(|| {
             let cache = Arc::new(PageCache::new());
-            if let Some(frame) = first.take() {
-                // A mapped last page can expose bytes past EOF. Clear them
-                // under the first-page lock before publishing any cache entry.
+            if let Some(mut run) = first.take() {
                 let size = self.inner.size();
-                if size < PAGE_SIZE {
-                    crate::utils::fast_zero(&mut frame.range_ppn.get_slice_mut::<u8>()[size..]);
+                let data = run.range_ppn.get_slice_mut::<u8>();
+                if size < data.len() {
+                    crate::utils::fast_zero(&mut data[size..]);
                 }
-                let page = Page::from_frame(0, frame);
+                // Shorten the range before moving each page. At every
+                // allocation boundary there is exactly one owner per page.
+                let mut offset = 0;
+                while run.range_ppn.start + 1 < run.range_ppn.end {
+                    let start = run.range_ppn.start;
+                    run.range_ppn.start = start + 1;
+                    let frame = crate::mm::FrameTracker::new_in(start..start+1, crate::mm::allocator::FrameAllocator);
+                    let page = Page::from_frame(offset, frame);
+                    page.set_dirty();
+                    cache.insert_page(offset, page);
+                    offset += PAGE_SIZE;
+                }
+                let page = Page::from_frame(offset, run);
                 page.set_dirty();
-                cache.insert_page(0, page);
-                cache.update_end(self.inner.size());
+                cache.insert_page(offset, page);
+                cache.update_end(size);
             }
             cache
         })
@@ -81,7 +92,8 @@ impl TmpInode {
             return cache.get_pages().rlock().len();
         }
         let first = self.first.lock();
-        self.cache.get().map_or_else(|| usize::from(first.is_some()),
+        self.cache.get().map_or_else(|| first.as_ref().map_or(0, |run|
+            run.range_ppn.end.0 - run.range_ppn.start.0),
             |cache| cache.get_pages().rlock().len())
     }
 
@@ -110,19 +122,58 @@ impl TmpInode {
         }
     }
 
+    // The unique inode borrow excludes other readers and writers.
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    pub(crate) fn detach_link(&mut self) -> bool {
+        let links = self.inner.nlink.get_mut();
+        *links = links.saturating_sub(1);
+        *links == 0
+    }
+
+    // Called only with unique ownership of both the entry and inode. Do
+    // not pin a frame, quota, mapping, xattrs or the old mount in the pool.
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    pub(crate) fn retire_leaf(&mut self) -> bool {
+        if self.quota.is_some() || self.cache.get().is_some() || self.memfd.is_some()
+            || self.extras.get().is_some() || *self.inner.nlink.get_mut() != 0 {
+            return false;
+        }
+        self.first.get_mut().take();
+        self.inner.super_block = None;
+        true
+    }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(crate) fn reset_leaf(&mut self, mount: &Arc<dyn SuperBlock>, mode: InodeMode) {
+        // All optional storage is empty by retire_leaf's contract. Replace
+        // the complete identity, timestamps, owner, length and permissions.
+        self.inner = InodeInner::new(Some(Arc::downgrade(mount)), mode, 0);
+    }
+
     /// Check the live mount flags and transfer the same mount reference
     /// into the new open file. No second downgrade/upgrade on this path.
-    pub(crate) fn create_open(&self, mode: InodeMode)
-        -> Result<(Arc<Self>, Arc<dyn SuperBlock>), SysError>
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn create_open(&self, mode: InodeMode, key: crate::fs::vfs::dentry::EntryName,
+        parent: &Arc<dyn crate::fs::vfs::Dentry>)
+        -> Result<(Arc<dyn crate::fs::vfs::Dentry>, Arc<dyn Inode>, Arc<dyn SuperBlock>), SysError>
     {
         let weak = self.inner.super_block.as_ref().ok_or(SysError::ENOENT)?;
         let mount = weak.upgrade().ok_or(SysError::ENOENT)?;
         if mount.inner().mount_flags().contains(crate::fs::vfs::fstype::MountFlags::MS_RDONLY) {
             return Err(SysError::EROFS);
         }
+        if self.quota.is_none() {
+            if let Some((child, inode)) = crate::fs::vfs::dentry::reuse_leaf(&key, parent, &mount, mode) {
+                return Ok((child, inode, mount));
+            }
+        }
         let inode = Arc::try_new(Self::with_seals(weak.clone(), mode, None, self.quota.clone()))
             .map_err(|_| SysError::ENOMEM)?;
-        Ok((inode, mount))
+        let child = super::dentry::TmpDentry::new_child(key, parent, inode.clone())?;
+        Ok((child, inode, mount))
     }
 
     fn extras(&self) -> &TmpExtras {
@@ -337,7 +388,7 @@ impl TmpInode {
         let max_read = cmp::min(buf.len(), size - offset);
         let end_pos = offset + max_read;
         let start_page = offset & !(PAGE_SIZE - 1);
-        if end_pos <= PAGE_SIZE && self.cache.get().is_none() {
+        if end_pos <= 4 * PAGE_SIZE && self.cache.get().is_none() {
             let first = self.first.lock();
             if let Some(frame) = first.as_ref() {
                 let src = frame.range_ppn.get_slice::<u8>();
@@ -409,6 +460,21 @@ impl TmpInode {
         }
         let quota = self.quota.as_deref();
         let end = offset + buf.len();
+        // Only optimize a *dense first write*. Fragmentation, seals and
+        // quotas retain page-at-a-time allocation and short-write semantics.
+        if end <= 4 * PAGE_SIZE && offset == 0 && quota.is_none()
+            && self.memfd.is_none() && self.cache.get().is_none()
+        {
+            let mut first = self.first.lock();
+            if self.cache.get().is_none() && first.is_none() && self.inner.size() == 0 {
+                if let Some(run) = crate::mm::allocator::try_short_run(end.div_ceil(PAGE_SIZE)) {
+                    crate::utils::fast_copy(&mut run.range_ppn.get_slice_mut::<u8>()[..end], buf);
+                    *first = Some(run);
+                    self.inner.set_size(end);
+                    return Ok(end);
+                }
+            }
+        }
         if end <= PAGE_SIZE && self.cache.get().is_none() {
             let mut first = self.first.lock();
             if self.cache.get().is_none() {

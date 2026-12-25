@@ -22,7 +22,7 @@ pub fn user_path_to_string(cpath: UserPtrRaw<u8>, vm: &mut crate::mm::vm::UserVm
 
 /// The snapshot belongs to the syscall, so returning a short name never
 /// moves the whole buffer through a Result or extends the VM lock lifetime.
-#[repr(align(8))]
+#[repr(C, align(8))]
 pub struct PathBuffer(pub [u8; 64]);
 
 pub enum StackPath<'a> {
@@ -48,7 +48,7 @@ impl core::ops::Deref for StackPath<'_> {
     }
 }
 
-#[inline]
+#[inline(always)]
 pub fn user_path_to_stack<'a>(
     storage: &'a mut PathBuffer, cpath: UserPtrRaw<u8>, vm: &mut crate::mm::vm::UserVmSpace,
 ) -> Result<StackPath<'a>, SysError> {
@@ -83,10 +83,11 @@ fn long_path<'a>(
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(crate) fn split_parent(path: &str) -> Option<(&str, &str)> {
     let i = path.as_bytes().iter().rposition(|&b| b == b'/')?;
-    Some((&path[..i], &path[i + 1..]))
+    // ASCII '/' can only begin a code point, and is exactly one byte.
+    Some(unsafe { (path.get_unchecked(..i), path.get_unchecked(i + 1..)) })
 }
 
 /// Zero-allocation basename extraction

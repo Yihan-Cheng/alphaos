@@ -150,9 +150,39 @@ impl UdpSocket {
     #[inline]
     fn deliver_local(&self, local: IpListenEndpoint, peer: IpEndpoint, data: &[u8]) -> Option<bool> {
         let queued = udp_loopback::deliver_cached(local, peer, data, &self.peer_cache)?;
-        Some(queued >= 256 * 1024 ||
+        Some(self.yield_after_queue(queued))
+    }
+
+    #[inline]
+    fn yield_after_queue(&self, queued: usize) -> bool {
+        queued >= 256 * 1024 ||
             self.loopback_datagrams.fetch_add(1, Ordering::Relaxed) % LOOPBACK_SEND_BURST
-                == LOOPBACK_SEND_BURST - 1)
+                == LOOPBACK_SEND_BURST - 1
+    }
+
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn transfer_datagram(&self, task: &crate::task::task::TaskControlBlock,
+        ptr: usize, len: usize, send: bool) -> Option<(usize, bool)>
+    {
+        use crate::config::PAGE_SIZE;
+        use hal::constant::{Constant, ConstantsHal};
+        if len < 5 * PAGE_SIZE || ptr & (PAGE_SIZE - 1) != 0 || ptr == 0
+            || ptr >= Constant::USER_ADDR_SPACE.end || len > Constant::USER_ADDR_SPACE.end - ptr
+            || Arc::strong_count(task.get_vm_space()) != 1
+        {
+            return None;
+        }
+        let local = (*self.local_endpoint.read())?;
+        let vm = &mut task.get_vm_space().lock();
+        if send {
+            let queued = udp_loopback::deliver_pages(local, self.peer_addr().ok()?,
+                &self.peer_cache, vm, ptr, len)?;
+            Some((len, self.yield_after_queue(queued)))
+        } else {
+            let n = self.loopback.receive_pages(vm, ptr, len)?;
+            self.received_local.store(true, Ordering::Relaxed);
+            Some((n, false))
+        }
     }
 
     #[inline]

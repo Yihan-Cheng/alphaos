@@ -215,7 +215,15 @@ impl TaskControlBlock {
                             core::ptr::from_mut(frame).cast::<u8>(), size_of::<UContext>(),
                         )
                     };
-                    crate::utils::fast_zero(bytes);
+                    // Both architectures write all 32 GPR slots. Clear
+                    // the ABI header, padding and FP area, leaving only
+                    // this completely overwritten span out of the clear.
+                    #[cfg(target_arch = "riscv64")]
+                    const GP: usize = core::mem::offset_of!(UContext, uc_mcontext.user_x);
+                    #[cfg(target_arch = "loongarch64")]
+                    const GP: usize = core::mem::offset_of!(UContext, uc_mcontext.user_r);
+                    crate::utils::fast_zero(&mut bytes[..GP]);
+                    crate::utils::fast_zero(&mut bytes[GP + size_of::<[usize; 32]>()..]);
                     frame.save_current_context(old_blocked_sigs.bits(), trap_cx);
                     frame.uc_link = sig_manager.top_ucontext();
                     let stack = alt_stack.unwrap_or_else(SigStack::new);
