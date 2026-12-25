@@ -366,6 +366,11 @@ impl<T> UserSliceRaw<T> {
         }
     }
 
+    // The transport must not materialize a slice while changing a PTE.
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(crate) fn range(&self) -> (usize, usize) { (self.ptr as usize, self.len) }
+
     /// get the raw pointer unchecked
     pub unsafe fn to_raw_ptr_unchecked(&self) -> *mut [T] {
         core::slice::from_raw_parts_mut(self.ptr, self.len)

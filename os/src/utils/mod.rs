@@ -45,35 +45,6 @@ fn bulk_la64(dst: &mut [u8], src: Option<&[u8]>) -> usize {
     len
 }
 
-/// RV64GC does not guarantee fast unaligned loads. For different source
-/// and destination alignments, assemble each destination word from two
-/// adjacent, naturally aligned source words. Keep both loads inside src.
-#[cfg(target_arch = "riscv64")]
-#[inline(never)]
-fn copy_shifted(dst: &mut [u8], src: &[u8]) {
-    let prefix = 8 + (dst.as_ptr() as usize).wrapping_neg() % 8;
-    dst[..prefix].copy_from_slice(&src[..prefix]);
-    let skip = (src[prefix..].as_ptr() as usize) & 7;
-    debug_assert!(skip != 0 && src.len() == dst.len() && src.len() >= 128);
-    let shift = skip * 8;
-    let input = &src[prefix - skip..];
-    let words = input.len() / 8 - 1;
-    // prefix >= 8 prevents under-read. The last load ends at the last
-    // whole word of input; the final partial word uses a byte copy.
-    unsafe {
-        let src64 = input.as_ptr().cast::<u64>();
-        let dst64 = dst[prefix..].as_mut_ptr().cast::<u64>();
-        let mut lo = *src64;
-        for i in 0..words {
-            let hi = *src64.add(i + 1);
-            *dst64.add(i) = (lo >> shift) | (hi << (64 - shift));
-            lo = hi;
-        }
-    }
-    let tail = prefix + words * 8;
-    dst[tail..].copy_from_slice(&src[tail..]);
-}
-
 /// 16x-unrolled 128-byte word copy optimized for QEMU TCG (minimizes branch overhead).
 #[inline]
 pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
@@ -94,10 +65,6 @@ pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
             if n != len { dst[n..].copy_from_slice(&src[n..]); }
             return;
         }
-    }
-    #[cfg(target_arch = "riscv64")]
-    if len >= 128 && ((d as usize ^ s as usize) & 7) != 0 {
-        return copy_shifted(dst, src);
     }
     if len >= 72 && ((d as usize) & 7) == ((s as usize) & 7) {
         let prefix = (8 - ((d as usize) & 7)) & 7;
@@ -198,6 +165,8 @@ pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
             }
         }
     } else {
+        // The ABI memcpy assembles differently aligned words from
+        // two in-bounds loads, also for a partial vector tail.
         dst.copy_from_slice(src);
     }
 }

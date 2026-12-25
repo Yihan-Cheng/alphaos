@@ -3,6 +3,7 @@
 #![no_std]
 #![no_main]
 #![feature(map_try_insert)]
+#![feature(btree_cursors)]
 #![feature(allocator_api)]
 #![feature(btreemap_alloc)]
 
@@ -50,6 +51,21 @@ impl<U: Ord + Copy + Add<usize, Output = U>, V, A: Allocator + Clone> RangeMap<U
         let end = range.end;
         let node = self.0.try_insert(start, Node { end, value }).ok().unwrap();
         Ok(&mut node.value)
+    }
+
+    /// Check both neighbours and insert at the same gap. Use this when
+    /// the caller needs only success, not a reference to the new value.
+    pub fn insert_disjoint(&mut self, range: Range<U>, value: V) -> Result<(), V> {
+        if range.start >= range.end { return Err(value); }
+        let mut gap = self.0.lower_bound_mut(core::ops::Bound::Included(&range.start));
+        if gap.peek_prev().is_some_and(|(_, node)| node.end > range.start)
+            || gap.peek_next().is_some_and(|(&next, _)| next < range.end) {
+            return Err(value);
+        }
+        // The predecessor is strictly before start, the successor is
+        // at or beyond end. BTreeMap independently checks this order.
+        gap.insert_before(range.start, Node { end: range.end, value }).unwrap();
+        Ok(())
     }
 
     /// Find range which satisfies that `key` is in [start, end).

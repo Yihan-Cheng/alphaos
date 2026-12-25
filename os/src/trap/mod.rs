@@ -89,6 +89,11 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTra
         cx.set_ret_nth(0, task.pid());
         return None;
     }
+    if syscall_id == SYSCALL_GETPPID as usize {
+        let pid = crate::syscall::sys_getppid();
+        cx.set_ret_nth(0, pid.unwrap_or_else(|e| -e.code()) as usize);
+        return None;
+    }
     if syscall_id == SYSCALL_READ as usize || syscall_id == SYSCALL_WRITE as usize {
         let _sum = SumGuard::new();
         use core::ops::ControlFlow;
@@ -125,12 +130,25 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTra
             let path = cx.syscall_arg_nth(1) as *const u8;
             let flags = cx.syscall_arg_nth(2) as i32;
             if syscall_id == SYSCALL_UNLINKAT as usize {
-                crate::syscall::sys_unlinkat(fd as isize, path, flags)
+                crate::syscall::fs::unlink_from(task, fd as isize, path, flags)
             } else {
                 crate::syscall::sys_openat(fd as isize, path, flags, cx.syscall_arg_nth(3) as u32)
             }
         };
         task.get_trap_cx().set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
+        return None;
+    }
+    if syscall_id == SYSCALL_MMAP as usize || syscall_id == SYSCALL_MUNMAP as usize {
+        let _sum = SumGuard::new();
+        let addr = VirtAddr::from(cx.syscall_arg_nth(0));
+        let len = cx.syscall_arg_nth(1);
+        let result = if syscall_id == SYSCALL_MUNMAP as usize {
+            crate::syscall::mm::sys_munmap(addr, len)
+        } else {
+            crate::syscall::mm::sys_mmap(addr, len, cx.syscall_arg_nth(2) as i32,
+                cx.syscall_arg_nth(3) as i32, cx.syscall_arg_nth(4), cx.syscall_arg_nth(5))
+        };
+        cx.set_ret_nth(0, result.unwrap_or_else(|e| -e.code()) as usize);
         return None;
     }
     // All these calls complete synchronously. Reuse the same handlers
@@ -165,6 +183,19 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>) -> Option<PendingTra
         let result = crate::syscall::sys_rt_sigreturn();
         task.get_trap_cx().set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
         return None;
+    }
+    #[cfg(not(feature = "smp"))]
+    if (syscall_id == SYSCALL_SENDTO as usize || syscall_id == SYSCALL_RECVFROM as usize)
+        && cx.syscall_arg_nth(4) == 0 {
+        let flags = cx.syscall_arg_nth(3);
+        let send = syscall_id == SYSCALL_SENDTO as usize;
+        if flags == 0 || (send && flags == 0x4000) {
+            let [fd, ptr, len] = core::array::from_fn(|i| cx.syscall_arg_nth(i));
+            if let Some(result) = crate::syscall::net::local_socket_io(task, fd, ptr, len, send) {
+                cx.set_ret_nth(0, result.unwrap_or_else(|e| -e.code()) as usize);
+                return None;
+            }
+        }
     }
     let Some(id) = crate::syscall::SyscallId::from_repr(syscall_id) else {
         log::warn!("Syscall number not included: {syscall_id}");
@@ -314,11 +345,8 @@ pub(crate) async fn handle_pending_trap(work: PendingTrap) -> bool {
     // println!("before trap_return");
 }
 
-#[no_mangle]
-/// set the new addr of __restore asm function in TRAMPOLINE page,
-/// set the reg a0 = trap_cx_ptr, reg a1 = phy addr of usr page table,
-/// finally, jump to new addr of __restore asm function
-#[inline]
+/// Preserve the current task and trap frame across the assembly round trip.
+#[inline(always)]
 pub fn trap_return(task: &Arc<TaskControlBlock>, _is_intr: bool) {
     unsafe {
         Instruction::disable_interrupt();  

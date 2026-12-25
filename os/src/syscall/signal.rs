@@ -189,8 +189,14 @@ pub fn sys_rt_sigaction(
     };
 
     if old_action != 0 {
+        // One locked snapshot of both the action and the restorer ABI.
+        // In a single-thread group an identical user installation
+        // requires no table publication. Still validate and write oldact.
         let sig_manager = task.sig_manager.lock();
         let k_sig_hand = &sig_manager.sig_handler[signo as usize];
+        let unchanged = k_sig_hand.is_user && parsed_new_action == Some(k_sig_hand.sa)
+            && (sig_manager.uses_sa_restorer
+                || k_sig_hand.sa.sa_flags as u32 & SigActionFlag::SA_RESTORER.bits() == 0);
         let uses_sa_restorer = sig_manager.uses_sa_restorer
             || parsed_new_action.map_or(false, |a| {
                 (a.sa_flags as u32 & SigActionFlag::SA_RESTORER.bits()) != 0
@@ -234,6 +240,13 @@ pub fn sys_rt_sigaction(
                 .ensure_write(&mut vm)
                 .ok_or(SysError::EFAULT)?
                 .write(out);
+        }
+        drop(vm);
+        #[cfg(not(feature = "smp"))]
+        if unchanged && task.with_mut_thread_group(|tg|
+            tg.len() == 1 && tg.iter_tid().next() == Some(&task.tid()))
+        {
+            return Ok(0);
         }
     }
 

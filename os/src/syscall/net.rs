@@ -345,6 +345,11 @@ pub(crate) fn try_local_datagram(
             return None;
         }
         let Sock::UDP(udp) = &socket.sk else { return None; };
+        if addr == 0 && len >= 5 * PAGE_SIZE {
+            if let Some((_, must_yield)) = udp.transfer_datagram(task, buf, len, true) {
+                return Some(must_yield);
+            }
+        }
         let mut vm = task.get_vm_space().lock();
         let src = UserSliceRaw::new(buf as *mut u8, len).ensure_read(&mut vm)?;
         if addr == 0 {
@@ -523,6 +528,66 @@ pub async fn sys_sendto(
     let result = socket_file.sk.send(buf_slice, remote).await;
     task.set_running();
     result.map(|bytes| bytes as isize)
+}
+
+/// Single-core, no peer address requested. A None result must not have
+/// consumed or enqueued anything. Never substitute a second fd lookup
+/// after a successful partial transfer. Waits keep the async path.
+#[cfg(not(feature = "smp"))]
+pub(crate) fn local_socket_io(task: &TaskControlBlock, fd: usize, ptr: usize, len: usize,
+    send: bool) -> Option<SysResult>
+{
+    use hal::constant::ConstantsHal;
+    if ptr == 0 || len == 0 { return None; }
+    task.with_fd_table(|table| {
+        let f = table.get_file_ref(fd).ok()?.downcast_ref::<socket::Socket>()?;
+        if f.domain != SaFamily::AfInet { return None; }
+        if let Sock::UDP(udp) = &f.sk {
+            if send || f.sk_type != SocketType::DGRAM { return None; }
+            let cap = len.min(256 * 1024);
+            if cap >= 5 * PAGE_SIZE {
+                if let Some((n, _)) = udp.transfer_datagram(task, ptr, cap, false) {
+                    return Some(Ok(n as isize));
+                }
+            }
+            let size = udp.loopback_datagram_len()?.min(cap);
+            if size == 0 { return None; }
+            let Some(dst) = UserSliceRaw::new(ptr as *mut u8, size)
+                .ensure_write(&mut task.get_vm_space().lock()) else {
+                return Some(Err(SysError::EFAULT));
+            };
+            let (bytes, _) = udp.try_loopback_recv(dst.to_mut(), cap)?;
+            return Some(Ok(bytes as isize));
+        }
+        let Sock::TCP(tcp) = &f.sk else { return None; };
+        if f.sk_type != SocketType::STREAM || !tcp.is_loopback() { return None; }
+        let size = if send { len } else {
+            let (avail, _) = tcp.poll_loopback_readable()?.ok()?;
+            if avail == 0 { return Some(Ok(0)); }
+            avail.min(len).min(256 * 1024)
+        };
+        if size >= 4 * PAGE_SIZE && (ptr | size) & (PAGE_SIZE - 1) == 0
+            && ptr < hal::constant::Constant::USER_ADDR_SPACE.end
+            && size <= hal::constant::Constant::USER_ADDR_SPACE.end - ptr
+            && Arc::strong_count(task.get_vm_space()) == 1
+        {
+            if let Some(n) = tcp.try_stream_pages(&mut task.get_vm_space().lock(), ptr, size, send) {
+                return Some(Ok(n as isize));
+            }
+        }
+        let raw = UserSliceRaw::new(ptr as *mut u8, size);
+        let result = if send {
+            let src = raw.ensure_read(&mut task.get_vm_space().lock())?;
+            tcp.try_loopback_send(src.to_ref())?
+        } else {
+            let dst = raw.ensure_write(&mut task.get_vm_space().lock())?;
+            tcp.try_loopback_recv(dst.to_mut())?.map(|(n, _)| n)
+        };
+        match result {
+            Err(SysError::EAGAIN) if !tcp.nonblock() => None,
+            r => Some(r.map(|n| n as isize)),
+        }
+    })
 }
 
 /// The recvfrom() function shall receive a message from a connection-

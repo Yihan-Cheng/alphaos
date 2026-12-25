@@ -38,6 +38,9 @@ impl TmpDentry {
 }
 
 impl Dentry for TmpDentry {
+    #[cfg(not(feature = "smp"))]
+    fn spare_leaf(&mut self) -> Option<&mut DentryInner> { Some(&mut self.inner) }
+
     fn stable_children(&self) -> bool { true }
     fn dentry_inner(&self) -> &DentryInner {
         &self.inner

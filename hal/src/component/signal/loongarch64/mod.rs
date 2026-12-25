@@ -90,7 +90,8 @@ const FPU_HEADER: usize = (288usize << 32) | 0x46505501;
 impl UContextHal for UContext {
     #[inline]
     fn save_current_context(&mut self, old_blocked_sigs: usize, cx: &TrapContext) {
-        // The caller clears the complete user frame, including ABI padding.
+        // The caller clears the header and FP area including any ABI
+        // padding. Always initialize the full general register array.
         self.uc_sigmask = old_blocked_sigs;
         self.uc_mcontext.sc_pc = cx.era;
         self.uc_mcontext.user_r = cx.r;
@@ -99,7 +100,11 @@ impl UContextHal for UContext {
             self.uc_mcontext.sc_flags = 1;
             let state = &mut self.uc_mcontext.fpstate;
             state[0] = FPU_HEADER;
-            state[2..34].copy_from_slice(&fx.f.map(|f| f.to_bits() as usize));
+            // Register images are 64-bit words on both targets. Preserve
+            // every bit, including NaN payloads, without a temporary array.
+            state[2..34].copy_from_slice(unsafe {
+                &*core::ptr::from_ref(&fx.f).cast::<[usize; 32]>()
+            });
             state[34] = fx.fcc as usize;
             state[35] = fx.fcsr as usize;
         }
@@ -110,7 +115,11 @@ impl UContextHal for UContext {
         let state = &self.uc_mcontext.fpstate;
         let fx = &mut cx.user_fx;
         if self.uc_mcontext.sc_flags & 1 != 0 && state[0] == FPU_HEADER {
-            fx.f = core::array::from_fn(|i| f64::from_bits(state[i+2] as u64));
+            // f64 accepts every bit pattern. Both arrays have the
+            // same alignment and length as the saved 32-register image.
+            fx.f.copy_from_slice(unsafe {
+                &*state.as_ptr().add(2).cast::<[f64; 32]>()
+            });
             fx.fcc = state[34] as u64;
             fx.fcsr = state[35] as u32;
             fx.signal_dirty = 1;

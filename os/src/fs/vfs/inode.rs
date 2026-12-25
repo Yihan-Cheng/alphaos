@@ -102,6 +102,7 @@ pub trait Inode: DowncastSync {
     fn magic_link(&self) -> Option<Arc<dyn super::Dentry>> {
         None
     }
+    #[inline(always)]
     fn check_write_mount(&self) -> Result<(), SysError> {
         let read_only = self.inode_inner().super_block.as_ref().and_then(Weak::upgrade)
             .is_some_and(|sb| sb.inner().mount_flags().contains(super::fstype::MountFlags::MS_RDONLY));

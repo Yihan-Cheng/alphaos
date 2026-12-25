@@ -16,6 +16,9 @@ pub type PGid = Tid;
 pub struct TidAllocator {
     current: usize,
     recycled: Vec<usize>,
+    // One membership bit per issued ID. Provisioned on first issue,
+    // so the duplicate check in Drop never grows or scans a list.
+    free_bits: Vec<usize>,
 }
 
 impl TidAllocator {
@@ -24,25 +27,38 @@ impl TidAllocator {
         TidAllocator {
             current: INITPROC_PID,
             recycled: Vec::new(),
+            free_bits: Vec::new(),
         }
     }
     ///Allocate a tid
     pub fn alloc(&mut self) -> TidHandle {
         if let Some(tid) = self.recycled.pop() {
-            TidHandle(tid)  
+            let (word, bit) = Self::slot(tid);
+            debug_assert_ne!(self.free_bits[word] & bit, 0);
+            self.free_bits[word] &= !bit;
+            TidHandle(tid)
         } else {
+            let tid = self.current;
+            if Self::slot(tid).0 == self.free_bits.len() {
+                self.free_bits.push(0);
+            }
             self.current += 1;
-            TidHandle(self.current - 1)
+            TidHandle(tid)
         }
     }
-    ///Recycle a pid
+
+    #[inline]
+    fn slot(tid: Tid) -> (usize, usize) {
+        let width = usize::BITS as usize;
+        (tid / width, 1usize << (tid % width))
+    }
+
+    /// Return each ID exactly once, retaining the existing reuse order.
     pub fn dealloc(&mut self, pid: usize) {
-        assert!(pid < self.current);
-        assert!(
-            !self.recycled.iter().any(|ppid| *ppid == pid),
-            "pid {} has been deallocated!",
-            pid
-        );
+        assert!((INITPROC_PID..self.current).contains(&pid));
+        let (word, bit) = Self::slot(pid);
+        assert_eq!(self.free_bits[word] & bit, 0, "pid {} has been deallocated!", pid);
+        self.free_bits[word] |= bit;
         self.recycled.push(pid);
     }
 }

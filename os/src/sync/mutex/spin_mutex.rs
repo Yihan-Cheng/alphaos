@@ -40,6 +40,10 @@ impl<T, S: MutexSupport> SpinMutex<T, S> {
         }
     }
 
+    /// Unique access to the lock already excludes every guard.
+    #[inline]
+    pub fn get_mut(&mut self) -> &mut T { self.data.get_mut() }
+
     /// Wait until the lock looks unlocked before retrying
     #[inline(always)]
     fn wait_unlock(&self) {
