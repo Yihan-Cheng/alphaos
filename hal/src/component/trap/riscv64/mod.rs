@@ -7,7 +7,15 @@ use crate::instruction::{Instruction, InstructionHal};
 
 use super::{FloatContextHal, TrapContextHal, TrapType, TrapTypeHal};
 
-core::arch::global_asm!(include_str!("trap.S"));
+core::arch::global_asm!(include_str!("trap.S"),
+    recipe = const core::mem::offset_of!(TrapContext, repeat),
+    discard = const super::Repeat::DISCARD,
+    zero_fill = const super::Repeat::ZERO,
+    attr = const super::Repeat::ATTR,
+    action = const super::Repeat::ACTION,
+    direct = const super::Repeat::DIRECT_ATTR,
+    extended = const super::Repeat::EXTENDED_ATTR,
+);
 
 
 impl TrapTypeHal for TrapType {
@@ -54,6 +62,7 @@ pub struct TrapContext {
     /// float registers
     pub(crate) user_fx: FloatContext, 
     /// used in multi_core
+    pub repeat: super::Repeat,
     pub(crate) stored: usize,
     // /// used for signal, when using SA_RESTART flag, need to restore last user arg0
     // pub(crate) last_user_arg0: usize,
@@ -127,6 +136,7 @@ impl TrapContextHal for TrapContext {
             kernel_fp: 0,
             kernel_tp: 0,
             user_fx: FloatContext::new(),
+            repeat: super::Repeat::EMPTY,
             stored: 0,
             // last_user_arg0: 0,
         };
@@ -377,6 +387,24 @@ pub unsafe fn set_repeat_identity_entry() {
     unsafe { stvec::write(__trap_repeat_identity as usize, TrapMode::Direct); }
 }
 
+/// # Safety
+/// Arm only after validating the operation and all referenced memory.
+/// Caller must discard the hint at any scheduling or signal boundary.
+#[inline(always)]
+pub unsafe fn set_repeat_checked_entry() {
+    unsafe extern "C" { fn __trap_repeat_checked(); }
+    unsafe { stvec::write(__trap_repeat_checked as usize, TrapMode::Direct); }
+}
+
+/// # Safety
+/// UP only. The current task must own the kernel stack saved by __restore
+/// and remain current until a complete trap or interrupt.
+#[inline(always)]
+pub unsafe fn set_resident_entry() {
+    unsafe extern "C" { fn __trap_resident(); }
+    unsafe { stvec::write(__trap_resident as usize, TrapMode::Direct); }
+}
+
 fn set_user_rw_trap_entry() {
     unsafe extern "C" {
         fn __user_rw_trap_vector();
@@ -490,12 +518,12 @@ fn get_trap_type() -> TrapType {
     }
 }
 
-#[inline]
-pub fn restore(cx: &mut TrapContext) {
+/// Re-enter userspace and return the trapped a0 for restart handling.
+/// The entry vector saves it to the trap frame without clobbering it.
+#[inline(always)]
+pub fn restore(cx: &mut TrapContext) -> usize {
     unsafe extern "C" {
-        fn __restore(cx: usize);
+        fn __restore(cx: usize) -> usize;
     }
-    unsafe { 
-        __restore(cx as *mut _ as _);
-    }
+    unsafe { __restore(cx as *mut _ as _) }
 }

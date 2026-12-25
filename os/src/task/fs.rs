@@ -182,19 +182,37 @@ impl FdTable {
         self.fd_table.clear();
     }
 
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    pub(crate) fn ready_slot(&self) -> bool {
+        matches!(self.fd_table.get(self.first_free), Some(None))
+    }
+
     // Fresh opens always target an empty slot. Publish a file and its
     // poll bit with one lookup, retaining put_file for replacements.
     #[inline]
     pub(crate) fn install(&mut self, info: FdInfo) -> Result<usize, SysError> {
+        // Reuse the first hole without re-indexing the vector after a
+        // possible growth. Only the cold path can allocate or scan.
+        let fd = self.first_free;
+        if let Some(slot @ None) = self.fd_table.get_mut(fd) {
+            if fd < MAX_FDS {
+                let mask = 1 << (fd % 64);
+                let word = &mut self.default_poll[fd / 64];
+                if info.file.uses_default_poll() { *word |= mask; } else { *word &= !mask; }
+            }
+            *slot = Some(info);
+            self.first_free += 1;
+            return Ok(fd);
+        }
+        self.install_after_scan(info)
+    }
+
+    #[inline(never)]
+    fn install_after_scan(&mut self, info: FdInfo) -> Result<usize, SysError> {
         let fd = self.alloc_fd()?;
         debug_assert!(self.fd_table[fd].is_none());
-        if fd < MAX_FDS {
-            let bit = 1 << (fd % 64);
-            let word = &mut self.default_poll[fd / 64];
-            if info.file.uses_default_poll() { *word |= bit; } else { *word &= !bit; }
-        }
-        self.fd_table[fd] = Some(info);
-        self.first_free = fd + 1;
+        self.put_file(fd, info)?;
         Ok(fd)
     }
 

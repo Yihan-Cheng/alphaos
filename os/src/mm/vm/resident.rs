@@ -3,7 +3,7 @@
 //! moves the owning references to the ordinary ordered map exactly once.
 //! Reserving a large virtual range never allocates a corresponding array.
 use super::{FrameTracker, StrongArc, VirtPageNum as Vpn};
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use core::ops::Range;
 
 type Frame = StrongArc<FrameTracker>;
@@ -14,6 +14,9 @@ const MAX_SLOTS: usize = 32768;
 pub(super) enum Resident {
     Linear { base: usize, slots: Vec<Option<Frame>>, live: usize },
     Tree(Tree),
+    // Only for private read-only ELF areas. The inner resident map is
+    // always Linear or Tree. Hardware page tables remain per process.
+    Frozen(Arc<Resident>),
 }
 
 impl Default for Resident {
@@ -25,11 +28,38 @@ impl Resident {
         Self::Linear { base: 0, slots: Vec::new(), live: 0 }
     }
 
+    // Share the slot array / sparse tree as one owner across descendants.
+    // Individual references must be restored before granting write access,
+    // because the COW fault handler tests each frame's strong count.
+    #[cfg(not(feature = "smp"))]
+    pub(super) fn freeze(&mut self) {
+        if !matches!(self, Self::Frozen(_)) && self.len() >= 4 {
+            *self = Self::Frozen(Arc::new(core::mem::take(self)));
+        }
+    }
+
+    #[inline]
+    pub(super) fn view(&self) -> &Self {
+        if let Self::Frozen(map) = self { map.as_ref() } else { self }
+    }
+
+    #[inline]
+    pub(super) fn detach(&mut self) {
+        if matches!(self, Self::Frozen(_)) { self.detach_slow(); }
+    }
+
+    #[inline(never)]
+    fn detach_slow(&mut self) {
+        let Self::Frozen(map) = core::mem::take(self) else { unreachable!() };
+        *self = Arc::unwrap_or_clone(map);
+    }
+
     #[inline]
     pub(super) fn len(&self) -> usize {
-        match self {
+        match self.view() {
             Self::Linear { live, .. } => *live,
             Self::Tree(t) => t.len(),
+            Self::Frozen(_) => unreachable!(),
         }
     }
 
@@ -56,30 +86,35 @@ impl Resident {
                 *live = 0;
             }
             Self::Tree(t) => t.clear(),
+            Self::Frozen(_) => *self = Self::linear(),
         }
     }
 
     #[inline]
     pub(super) fn get(&self, vpn: &Vpn) -> Option<&Frame> {
-        match self {
+        match self.view() {
             Self::Linear { base, slots, .. } => slots.get(vpn.0.wrapping_sub(*base))?.as_ref(),
             Self::Tree(t) => t.get(vpn),
+            Self::Frozen(_) => unreachable!(),
         }
     }
 
     #[inline]
     pub(super) fn get_mut(&mut self, vpn: &Vpn) -> Option<&mut Frame> {
+        self.detach();
         match self {
             Self::Linear { base, slots, .. } => slots.get_mut(vpn.0.wrapping_sub(*base))?.as_mut(),
             Self::Tree(t) => t.get_mut(vpn),
+            Self::Frozen(_) => unreachable!(),
         }
     }
 
     #[inline]
     pub(super) fn ends_at(&self, end: Vpn) -> bool {
-        match self {
+        match self.view() {
             Self::Linear { base, slots, .. } =>
                 *base + slots.len() == end.0 && slots.last().is_some_and(Option::is_some),
+            Self::Frozen(_) => unreachable!(),
             Self::Tree(t) => t.last_key_value().is_some_and(|(&vpn, _)| vpn + 1 == end),
         }
     }
@@ -106,15 +141,20 @@ impl Resident {
             {
                 return false;
             }
-            // Capacity is already reserved. Initialize a sparse gap in
-            // one pass, without a capacity check on every empty slot.
-            slots.resize_with(n, || None);
+            // Contiguous growth needs a single empty slot. Keep a
+            // bulk resize for holes and multi-page fault-around.
+            if n == slots.len() + 1 {
+                slots.push(None);
+            } else {
+                slots.resize_with(n, || None);
+            }
         }
         true
     }
 
     #[inline]
     pub(super) fn insert(&mut self, vpn: Vpn, f: Frame) {
+        self.detach();
         if self.prepare(vpn, 1) || self.prepend(vpn) {
             if let Self::Linear { base, slots, live } = self {
                 *live += usize::from(slots[vpn.0 - *base].replace(f).is_none());
@@ -154,12 +194,14 @@ impl Resident {
 
     #[inline]
     pub(super) fn tree(&mut self) -> &mut Tree {
+        self.detach();
         if matches!(self, Self::Linear { .. }) { self.promote(); }
         let Self::Tree(t) = self else { unreachable!() };
         t
     }
 
     pub(super) fn split_off(&mut self, vpn: &Vpn) -> Self {
+        self.detach();
         if let Self::Linear { base, slots, live } = self {
             if *live == 0 || vpn.0 >= *base + slots.len() { return Self::linear(); }
             if vpn.0 <= *base { return core::mem::replace(self, Self::linear()); }
@@ -183,6 +225,8 @@ impl Resident {
             core::mem::swap(self, other);
             return;
         }
+        self.detach();
+        other.detach();
         // Rejoining adjacent protections should move page owners once.
         // Only append disjoint arrays. Large gaps, overlap or allocation
         // pressure keep the tree's normal merge and replacement semantics.
@@ -203,6 +247,7 @@ impl Resident {
     }
 
     pub(super) fn into_entries(mut self) -> Tree {
+        self.detach();
         if matches!(self, Self::Linear { .. }) { self.promote(); }
         let Self::Tree(tree) = self else { unreachable!() };
         tree
@@ -210,13 +255,14 @@ impl Resident {
 
     #[inline]
     pub(super) fn range(&self, r: Range<Vpn>) -> impl Iterator<Item = (Vpn, &Frame)> {
-        let (start, slice, tree) = match self {
+        let (start, slice, tree) = match self.view() {
             Self::Linear { base, slots, .. } => {
                 let lo = r.start.0.saturating_sub(*base).min(slots.len());
                 let hi = r.end.0.saturating_sub(*base).min(slots.len());
                 (base + lo, &slots[lo..hi], None)
             }
             Self::Tree(t) => (0, &[][..], Some(t.range(r))),
+            Self::Frozen(_) => unreachable!(),
         };
         slice.iter().enumerate().filter_map(move |(i, f)| Some((Vpn(start + i), f.as_ref()?)))
             .chain(tree.into_iter().flatten().map(|(&v, f)| (v, f)))
@@ -224,6 +270,7 @@ impl Resident {
 
     #[inline]
     pub(super) fn range_mut(&mut self, r: Range<Vpn>) -> impl Iterator<Item = (Vpn, &mut Frame)> {
+        self.detach();
         let (start, slice, tree) = match self {
             Self::Linear { base, slots, .. } => {
                 let lo = r.start.0.saturating_sub(*base).min(slots.len());
@@ -231,6 +278,7 @@ impl Resident {
                 (*base + lo, &mut slots[lo..hi], None)
             }
             Self::Tree(t) => (0, &mut [][..], Some(t.range_mut(r))),
+            Self::Frozen(_) => unreachable!(),
         };
         slice.iter_mut().enumerate().filter_map(move |(i, f)| Some((Vpn(start + i), f.as_mut()?)))
             .chain(tree.into_iter().flatten().map(|(&v, f)| (v, f)))
@@ -243,9 +291,10 @@ impl Resident {
 
     #[inline]
     pub(super) fn keys(&self) -> impl Iterator<Item = Vpn> + '_ {
-        let (base, slots, keys) = match self {
+        let (base, slots, keys) = match self.view() {
             Self::Linear { base, slots, .. } => (*base, slots.as_slice(), None),
             Self::Tree(t) => (0, &[][..], Some(t.keys())),
+            Self::Frozen(_) => unreachable!(),
         };
         slots.iter().enumerate().filter_map(move |(i, f)| f.as_ref().map(|_| Vpn(base + i)))
             .chain(keys.into_iter().flatten().copied())

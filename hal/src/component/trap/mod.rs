@@ -107,12 +107,38 @@ mod loongarch64;
 pub use loongarch64::*;
 
 
+/// A verified operation can outlive one synchronous return only on UP.
+/// No user register ever supplies a kernel pointer. A miss discards the
+/// entire recipe before executing another syscall, interrupt or fault.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub struct Repeat {
+    pub fd_or_signo: usize,
+    pub kind: usize,
+    pub address: usize,
+    pub extra: usize,
+    pub data: [usize; 16],
+}
+
+impl Repeat {
+    pub const EMPTY: Self = Self {
+        fd_or_signo: 0, kind: 0, address: 0, extra: 0, data: [0; 16],
+    };
+    pub const DISCARD: usize = 1;
+    pub const ZERO: usize = 2;
+    pub const ATTR: usize = 3;
+    pub const ACTION: usize = 4;
+    pub const DIRECT_ATTR: usize = 5;
+    pub const EXTENDED_ATTR: usize = 6;
+}
+
 impl TrapContext {
     /// The running thread may have newer registers than its saved image.
     /// The child must load its snapshot, never save the previous occupant.
     pub fn fork_context(&mut self) -> Self {
         self.user_fx.save();
         let mut child = *self;
+        child.repeat = Repeat::EMPTY;
         child.user_fx.need_restore = 1;
         child
     }

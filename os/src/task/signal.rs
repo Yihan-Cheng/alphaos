@@ -98,6 +98,10 @@ impl TaskControlBlock {
     pub fn notify_parent(self: &Arc<Self>) {
         
         let status = self.thread_group.lock().group_exit_code;
+        self.notify_parent_exit(status);
+    }
+
+    pub(super) fn notify_parent_exit(self: &Arc<Self>, status: usize) {
         let code = match status & 0x7f {
             0 => SigInfo::CLD_EXITED,
             _ if status & 0x80 != 0 => SigInfo::CLD_DUMPED,
@@ -107,27 +111,22 @@ impl TaskControlBlock {
     }
 
     pub fn notify_parent_event(self: &Arc<Self>, code: i32) {
-        if let Some(parent) = self.parent() {
-            if let Some(parent) = parent.upgrade() {
-                let waiters = core::mem::take(&mut *parent.child_waiters.lock());
-                for waker in waiters.into_values() {
-                    waker.wake();
-                }
-                let no_stop_signal = parent.get_leader().with_sig_manager(|manager| {
-                    manager.sig_handler[SIGCHLD].sa.sa_flags & SigActionFlag::SA_NOCLDSTOP.bits() as usize != 0
-                });
-                if no_stop_signal && matches!(code, SigInfo::CLD_STOPPED | SigInfo::CLD_CONTINUED) {
-                    return;
-                }
-                parent.recv_sigs_process_level(
-                    SigInfo { si_signo: SIGCHLD, si_code: code, si_pid: Some(self.pid()) }
-                );
-            }else {
-                log::error!("no parent !");
-            }
+        let Some(parent) = self.parent_task() else { return };
+        super::task::ChildWaiters::wake_all(&parent.child_waiters);
+        // SA_NOCLDSTOP applies only to job control. Never acquire a
+        // second leader reference and signal lock on an exit notification.
+        if matches!(code, SigInfo::CLD_STOPPED | SigInfo::CLD_CONTINUED)
+            && parent.get_leader().with_sig_manager(|manager| {
+                manager.sig_handler[SIGCHLD].sa.sa_flags & SigActionFlag::SA_NOCLDSTOP.bits() as usize != 0
+            })
+        {
+            return;
         }
+        parent.recv_sigs_process_level(
+            SigInfo { si_signo: SIGCHLD, si_code: code, si_pid: Some(self.pid()) }
+        );
     }
-    
+
     /// signal manager should check the signal queue
     /// before a task return form kernel to user
     /// and make correspond handle action

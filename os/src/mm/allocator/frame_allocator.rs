@@ -29,23 +29,27 @@ trait FrameAllocatorTrait {
 // are pinned: a failed contiguous request drains the cache to the bitmap.
 const FRAME_CACHE_CAP: usize = 32768;
 // Keep returned short extents intact. Entries are free, not a reservation.
-const RUN_CAP: usize = 1024;
+// A burst of short-file unlinks can otherwise overflow into the single
+// stack, where unrelated frees break up the range on the next allocation.
+// 96 KiB of page numbers in total. The runs remain splittable/drainable.
+const RUN_CAP: usize = 4096;
 
 /// Bitmap Frame Allocator, the supported maximum memory space is 64GiB
+#[repr(C)]
 struct BitMapFrameAllocator {
     range: Range<PhysPageNum>,
-    align_log2: usize,
-    inner: bitmap_allocator::BitAlloc16M,
-    total: usize,
     last: usize,
     // [next, range.end) is free and never appears in the bitmap or cache.
     // The bitmap holds returned frames and alignment gaps below next.
     next: usize,
+    cache_len: usize,
+    run_len: [usize; 3],
+    total: usize,
+    align_log2: usize,
     /// O(1) hot LIFO cache for single-page allocations/frees
     free_cache: [usize; FRAME_CACHE_CAP],
-    cache_len: usize,
     runs: [[usize; RUN_CAP]; 3],
-    run_len: [usize; 3],
+    inner: bitmap_allocator::BitAlloc16M,
 }
 
 impl FrameAllocatorTrait for BitMapFrameAllocator {
@@ -141,35 +145,47 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
     #[inline(always)]
     fn dealloc_contiguous(&mut self, range_ppn: Range<PhysPageNum>) {
         let size = range_ppn.end.0 - range_ppn.start.0;
-        if size == 0 {
-            return;
-        }
-        if size == 1 && self.cache_len < FRAME_CACHE_CAP {
-            self.free_cache[self.cache_len] = range_ppn.start.0;
-            self.cache_len += 1;
-            self.last += 1;
-            return;
-        }
-        if (2..=4).contains(&size) && self.run_len[size - 2] < RUN_CAP {
+        // Capture each stack cursor before writing a slot. These arrays
+        // are much larger than the hot counters and only the stack top
+        // is needed for an immediate reuse.
+        if size == 1 {
+            let top = self.cache_len;
+            if top < FRAME_CACHE_CAP {
+                self.free_cache[top] = range_ppn.start.0;
+                self.cache_len = top + 1;
+                self.last += 1;
+                return;
+            }
+        } else if (2..=4).contains(&size) {
             let i = size - 2;
-            self.runs[i][self.run_len[i]] = range_ppn.start.0;
-            self.run_len[i] += 1;
-            self.last += size;
-            return;
+            let top = self.run_len[i];
+            if top < RUN_CAP {
+                self.runs[i][top] = range_ppn.start.0;
+                self.run_len[i] = top + 1;
+                self.last += size;
+                return;
+            }
         }
+        self.return_overflow(range_ppn.start, size);
+    }
+}
+
+impl BitMapFrameAllocator {
+    // Keep range splitting and the bitmap off the final-unlink stack.
+    #[inline(never)]
+    fn return_overflow(&mut self, page: PhysPageNum, size: usize) {
+        if size == 0 { return; }
         if (2..=4).contains(&size) && self.cache_len + size <= FRAME_CACHE_CAP {
-            for n in (range_ppn.start.0..range_ppn.end.0).rev() {
+            for n in (page.0..page.0 + size).rev() {
                 self.free_cache[self.cache_len] = n;
                 self.cache_len += 1;
             }
             self.last += size;
             return;
         }
-        self.return_to_bitmap(range_ppn.start, size);
+        self.return_to_bitmap(page, size);
     }
-}
 
-impl BitMapFrameAllocator {
     #[inline(never)]
     fn return_to_bitmap(&mut self, page: PhysPageNum, size: usize) {
         let start = page.0 - self.range.start.0;
@@ -383,6 +399,12 @@ impl BitMapFrameAllocator {
 
     #[inline(never)]
     fn find_short_run(&mut self, pages: usize) -> Option<usize> {
+        if let Some(n) = self.cached_run(pages, 0) { return Some(n); }
+        if self.next + pages <= self.range.end.0 {
+            let n = self.next;
+            self.next += pages;
+            return Some(n);
+        }
         (1..=8).find_map(|skip| self.cached_run(pages, skip))
     }
 
@@ -419,25 +441,27 @@ impl BitMapFrameAllocator {
 
 // Optional storage for short writes. Avoid reclaim and leave at least
 // 64 MiB available. A miss uses the ordinary page-at-a-time path.
-#[inline]
+#[inline(always)]
 pub(crate) fn try_short_run(pages: usize) -> Option<FrameTracker> {
     let mut a = FRAME_ALLOCATOR.lock();
     if !(1..=4).contains(&pages) || a.last < 16384 + pages { return None; }
     let start = if pages == 1 {
-        // A single page does not have to be adjacent to anything.
-        if a.cache_len == 0 && a.next == a.range.end.0 && a.run_len == [0; 3] { return None; }
-        let n = a.take_one()?;
-        return Some(FrameTracker::new_in(PhysPageNum(n)..PhysPageNum(n+1), FrameAllocator));
+        // Never search the bitmap here. Short allocations all debit last
+        // once below, including a fragment split off a longer free run.
+        if a.cache_len != 0 {
+            a.cache_len -= 1;
+            a.free_cache[a.cache_len]
+        } else if a.next < a.range.end.0 {
+            let n = a.next;
+            a.next += 1;
+            n
+        } else {
+            a.split_run()?
+        }
     } else if a.run_len[pages - 2] != 0 {
         let i = pages - 2;
         a.run_len[i] -= 1;
         a.runs[i][a.run_len[i]]
-    } else if let Some(n) = a.cached_run(pages, 0) {
-        n
-    } else if a.next + pages <= a.range.end.0 {
-        let n = a.next;
-        a.next += pages;
-        n
     } else {
         a.find_short_run(pages)?
     };

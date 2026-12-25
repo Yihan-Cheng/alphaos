@@ -41,7 +41,7 @@ impl File for NullFile {
     #[inline]
     fn checked_stream(&self, write: bool) -> Result<StreamTarget<'_>, SysError> {
         if !self.allows_stream(write) { return Err(SysError::EBADF); }
-        Ok(StreamTarget::Immediate(self))
+        Ok(StreamTarget::Null(self))
     }
 
 

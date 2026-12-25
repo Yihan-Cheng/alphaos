@@ -44,7 +44,13 @@ use core::sync::atomic::Ordering;
 
 hal::define_user_trap_handler!(user_trap_handler);
 
+// Keep parked stream and syscall payloads word aligned, including
+// across the async state machine's match on the trap kind.
+#[repr(usize)]
 pub(crate) enum PendingTrap {
+    // Completed synchronously. Only the current uninterrupted UP slice
+    // can use this hint, after the ordinary signal and scheduling checks.
+    Identity,
     Syscall(crate::syscall::SyscallId),
     Stream(crate::syscall::StreamIo),
     Interrupted,
@@ -85,8 +91,10 @@ mod fast_nr {
 /// Synchronous traps return to the scheduler without constructing or
 /// polling the asynchronous I/O dispatcher. Decode and advance the PC once.
 #[inline(always)]
-pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>, repeat_identity: &mut bool) -> Option<PendingTrap> {
+pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>, a0: usize) -> Option<PendingTrap> {
     set_kernel_trap_entry();
+    #[cfg(not(feature = "smp"))]
+    { task.get_trap_cx().repeat.kind = 0; }
     let trap_type = TrapType::get();
     unsafe { Instruction::enable_interrupt() };
     if !matches!(trap_type, TrapType::Syscall) {
@@ -111,64 +119,67 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>, repeat_identity: &mu
     let result = match syscall_id {
         nr::SYSCALL_READ | nr::SYSCALL_WRITE => {
             let write = syscall_id == nr::SYSCALL_WRITE;
-            let value = match sc::start_stream(task, cx.syscall_arg_nth(0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), write) {
+            let value = match sc::start_stream(task, a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), write) {
                 Ok(ControlFlow::Continue(op)) => return Some(PendingTrap::Stream(op)),
                 Ok(ControlFlow::Break(n)) => n,
                 Err(e) => -e.code(),
             };
-            cx.set_ret_nth(0, value as usize);
+            task.get_trap_cx().set_ret_nth(0, value as usize);
             return (value == -SysError::EINTR.code()).then_some(PendingTrap::Interrupted);
         }
-        nr::SYSCALL_LSEEK => sc::sys_lseek(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1) as isize, cx.syscall_arg_nth(2)),
+        nr::SYSCALL_LSEEK => sc::fs::seek_from(task, a0, cx.syscall_arg_nth(1) as isize, cx.syscall_arg_nth(2)),
         nr::SYSCALL_GETPID => {
-            *repeat_identity = true;
             cx.set_ret_nth(0, task.pid());
-            return None;
+            return Some(PendingTrap::Identity);
         }
         nr::SYSCALL_GETPPID => {
-            let pid = sc::sys_getppid();
-            *repeat_identity = pid.is_ok();
-            pid
+            match sc::sys_getppid() {
+                Ok(pid) => {
+                    cx.set_ret_nth(0, pid as usize);
+                    return Some(PendingTrap::Identity);
+                }
+                Err(err) => Err(err),
+            }
         }
-        nr::SYSCALL_OPENAT => sc::fs::open_from(task, cx.syscall_arg_nth(0) as isize, cx.syscall_arg_nth(1) as *const u8, cx.syscall_arg_nth(2) as i32, cx.syscall_arg_nth(3) as u32),
-        nr::SYSCALL_UNLINKAT => sc::fs::unlink_from(task, cx.syscall_arg_nth(0) as isize, cx.syscall_arg_nth(1) as *const u8, cx.syscall_arg_nth(2) as i32),
-        nr::SYSCALL_CLOSE => sc::fs::close_from(task, cx.syscall_arg_nth(0)),
-        nr::SYSCALL_FSTAT => sc::fs::fstat_from(task, cx.syscall_arg_nth(0), cx.syscall_arg_nth(1)),
-        nr::SYSCALL_FSTATAT => sc::sys_fstatat(cx.syscall_arg_nth(0) as isize, cx.syscall_arg_nth(1) as *const u8, cx.syscall_arg_nth(2), cx.syscall_arg_nth(3) as i32),
-        nr::SYSCALL_BRK => sc::brk_from(task, VirtAddr::from(cx.syscall_arg_nth(0))),
-        nr::SYSCALL_MADVISE => sc::mm::sys_madvise(VirtAddr::from(cx.syscall_arg_nth(0)), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2) as i32),
-        nr::SYSCALL_MUNMAP => sc::mm::sys_munmap(VirtAddr::from(cx.syscall_arg_nth(0)), cx.syscall_arg_nth(1)),
-        nr::SYSCALL_MPROTECT => sc::mm::sys_mprotect(VirtAddr::from(cx.syscall_arg_nth(0)), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2) as i32),
-        nr::SYSCALL_MMAP => sc::mm::sys_mmap(VirtAddr::from(cx.syscall_arg_nth(0)), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2) as i32, cx.syscall_arg_nth(3) as i32,
+        nr::SYSCALL_OPENAT => sc::fs::open_from(task, a0 as isize, cx.syscall_arg_nth(1) as *const u8, cx.syscall_arg_nth(2) as i32, cx.syscall_arg_nth(3) as u32),
+        nr::SYSCALL_UNLINKAT => sc::fs::unlink_from(task, a0 as isize, cx.syscall_arg_nth(1) as *const u8, cx.syscall_arg_nth(2) as i32),
+        nr::SYSCALL_CLOSE => sc::fs::close_from(task, a0),
+        nr::SYSCALL_FSTAT => sc::fs::fstat_from(task, a0, cx.syscall_arg_nth(1)),
+        nr::SYSCALL_FSTATAT => sc::sys_fstatat(a0 as isize, cx.syscall_arg_nth(1) as *const u8, cx.syscall_arg_nth(2), cx.syscall_arg_nth(3) as i32),
+        nr::SYSCALL_BRK => sc::brk_from(task, VirtAddr::from(a0)),
+        nr::SYSCALL_MADVISE => sc::mm::sys_madvise(VirtAddr::from(a0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2) as i32),
+        nr::SYSCALL_MUNMAP => sc::mm::sys_munmap(VirtAddr::from(a0), cx.syscall_arg_nth(1)),
+        nr::SYSCALL_MPROTECT => sc::mm::sys_mprotect(VirtAddr::from(a0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2) as i32),
+        nr::SYSCALL_MMAP => sc::mm::sys_mmap(VirtAddr::from(a0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2) as i32, cx.syscall_arg_nth(3) as i32,
             cx.syscall_arg_nth(4), cx.syscall_arg_nth(5)),
-        nr::SYSCALL_CLOCK_GETTIME => sc::sys_clock_gettime(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1)),
-        nr::SYSCALL_GETTIMEOFDAY => sc::sys_gettimeofday(cx.syscall_arg_nth(0)),
-        nr::SYSCALL_KILL => sc::kill_from(task, cx.syscall_arg_nth(0) as isize, cx.syscall_arg_nth(1) as i32),
-        nr::SYSCALL_RT_SIGACTION => sc::rt_sigaction_from(task, cx.syscall_arg_nth(0) as i32, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3)),
-        nr::SYSCALL_RT_SIGPROCMASK => sc::rt_sigprocmask_from(task, cx.syscall_arg_nth(0) as i32, cx.syscall_arg_nth(1) as *const _, cx.syscall_arg_nth(2) as *mut _, cx.syscall_arg_nth(3)),
+        nr::SYSCALL_CLOCK_GETTIME => sc::sys_clock_gettime(a0, cx.syscall_arg_nth(1)),
+        nr::SYSCALL_GETTIMEOFDAY => sc::sys_gettimeofday(a0),
+        nr::SYSCALL_KILL => sc::kill_from(task, a0 as isize, cx.syscall_arg_nth(1) as i32),
+        nr::SYSCALL_RT_SIGACTION => sc::rt_sigaction_from(task, a0 as i32, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3)),
+        nr::SYSCALL_RT_SIGPROCMASK => sc::rt_sigprocmask_from(task, a0 as i32, cx.syscall_arg_nth(1) as *const _, cx.syscall_arg_nth(2) as *mut _, cx.syscall_arg_nth(3)),
         nr::SYSCALL_RT_SIGRETURN => sc::rt_sigreturn_from(task),
         #[cfg(not(feature = "smp"))]
-        nr::SYSCALL_PPOLL => match sc::io::try_poll_ready(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3)) {
+        nr::SYSCALL_PPOLL => match sc::io::try_poll_ready(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3)) {
             Some(res) => res,
             None => return Some(PendingTrap::Syscall(SYSCALL_PPOLL)),
         },
-        nr::SYSCALL_PSELECT6 => match sc::io::try_sync_pselect6(cx.syscall_arg_nth(0) as i32, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3),
+        nr::SYSCALL_PSELECT6 => match sc::io::try_sync_pselect6(a0 as i32, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3),
             cx.syscall_arg_nth(4), cx.syscall_arg_nth(5)) {
             Some(res) => res,
             None => return Some(PendingTrap::Syscall(SYSCALL_PSELECT6)),
         },
         nr::SYSCALL_READV..=nr::SYSCALL_PWRITEV => {
             let (id, ret) = match syscall_id {
-                nr::SYSCALL_READV => (SYSCALL_READV, sc::try_sync_readv(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2))),
-                nr::SYSCALL_WRITEV => (SYSCALL_WRITEV, sc::try_sync_writev(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2))),
-                nr::SYSCALL_PREAD => (SYSCALL_PREAD, sc::try_sync_pread(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3))),
-                nr::SYSCALL_PWRITE => (SYSCALL_PWRITE, sc::try_sync_pwrite(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3))),
-                nr::SYSCALL_PREADV => (SYSCALL_PREADV, sc::try_sync_preadv(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3))),
-                _ => (SYSCALL_PWRITEV, sc::try_sync_pwritev(cx.syscall_arg_nth(0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3))),
+                nr::SYSCALL_READV => (SYSCALL_READV, sc::try_sync_readv(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2))),
+                nr::SYSCALL_WRITEV => (SYSCALL_WRITEV, sc::try_sync_writev(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2))),
+                nr::SYSCALL_PREAD => (SYSCALL_PREAD, sc::try_sync_pread(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3))),
+                nr::SYSCALL_PWRITE => (SYSCALL_PWRITE, sc::try_sync_pwrite(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3))),
+                nr::SYSCALL_PREADV => (SYSCALL_PREADV, sc::try_sync_preadv(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3))),
+                _ => (SYSCALL_PWRITEV, sc::try_sync_pwritev(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3))),
             };
             let Some(ret) = ret else { return Some(PendingTrap::Syscall(id)); };
             let value = ret.unwrap_or_else(|e| -e.code());
-            cx.set_ret_nth(0, value as usize);
+            task.get_trap_cx().set_ret_nth(0, value as usize);
             return (value == -SysError::EINTR.code()).then_some(PendingTrap::Interrupted);
         }
         #[cfg(not(feature = "smp"))]
@@ -176,13 +187,13 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>, repeat_identity: &mu
             && (cx.syscall_arg_nth(3) == 0 || syscall_id == nr::SYSCALL_SENDTO && cx.syscall_arg_nth(3) == 0x4000) =>
         {
             let send = syscall_id == nr::SYSCALL_SENDTO;
-            match sc::net::local_socket_io(task, cx.syscall_arg_nth(0), cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), send) {
+            match sc::net::local_socket_io(task, a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), send) {
                 Some(ControlFlow::Continue(op)) => return Some(PendingTrap::Stream(op)),
                 Some(ControlFlow::Break(result)) => result,
-                None => return dispatch_other(task, syscall_id, repeat_identity),
+                None => return dispatch_other(task, syscall_id),
             }
         }
-        _ => return dispatch_other(task, syscall_id, repeat_identity),
+        _ => return dispatch_other(task, syscall_id),
     };
     // sigreturn may have replaced the entire frame, including a0.
     task.get_trap_cx().set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
@@ -190,7 +201,7 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>, repeat_identity: &mu
 }
 
 #[inline(never)]
-fn dispatch_other(task: &Arc<TaskControlBlock>, syscall_id: usize, repeat_identity: &mut bool)
+fn dispatch_other(task: &Arc<TaskControlBlock>, syscall_id: usize)
     -> Option<PendingTrap>
 {
     use crate::syscall::SyscallId::*;
@@ -201,9 +212,9 @@ fn dispatch_other(task: &Arc<TaskControlBlock>, syscall_id: usize, repeat_identi
         return None;
     };
     if let Some(result) = crate::syscall::identity_call(id) {
-        *repeat_identity = result.is_ok();
+        let success = result.is_ok();
         cx.set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
-        return None;
+        return success.then_some(PendingTrap::Identity);
     }
     let _sum = SumGuard::new();
     #[cfg(not(feature = "smp"))]
@@ -228,14 +239,18 @@ fn dispatch_other(task: &Arc<TaskControlBlock>, syscall_id: usize, repeat_identi
 }
 
 pub async fn user_trap_handler() -> bool {
-    match enter_user_trap(current_task().unwrap(), &mut false) {
+    let task = current_task().unwrap();
+    let a0 = task.get_trap_cx().ret_nth(0);
+    match enter_user_trap(task, a0) {
         None => false,
         Some(work) => handle_pending_trap(work).await,
     }
 }
 
+#[inline(always)]
 pub(crate) async fn handle_pending_trap(work: PendingTrap) -> bool {
     let trap_type = match work {
+        PendingTrap::Identity => return false,
         PendingTrap::Interrupted => return true,
         #[cfg(not(feature = "smp"))]
         PendingTrap::Delivered => return false,
@@ -348,41 +363,68 @@ pub(crate) async fn handle_pending_trap(work: PendingTrap) -> bool {
 
 /// Preserve the current task and trap frame across the assembly round trip.
 #[inline(always)]
-pub fn trap_return(task: &TaskControlBlock, repeat_identity: bool) {
+pub fn trap_return(task: &TaskControlBlock, repeat_identity: bool, allow_checked: bool) -> usize {
     unsafe {
         Instruction::disable_interrupt();  
     }
     // No task switch can change the parent or credentials in this
     // uniprocessor slice. Check deferred work again with IRQs masked.
     // Interrupts and faults always use the complete saved context.
-    if !cfg!(feature = "smp") && repeat_identity
-        && !task.signal_work.load(Ordering::Acquire)
-        && !executor::higher_priority_ready(task) && !executor::time_slice_elapsed(task)
+    #[cfg(not(feature = "smp"))]
     {
-        unsafe { hal::trap::set_repeat_identity_entry(); }
-    } else {
-        set_user_trap_entry();
+        use hal::trap::Repeat;
+        let cx = task.get_trap_cx();
+        let hint = &cx.repeat;
+        // A helper reused from another syscall must not arm a shortcut
+        // whose register layout differs from the original request.
+        let checked = allow_checked && hint.kind != 0 && cx.syscall_id() == match hint.kind {
+            Repeat::ZERO => fast_nr::SYSCALL_READ,
+            Repeat::DISCARD => fast_nr::SYSCALL_WRITE,
+            Repeat::ATTR => fast_nr::SYSCALL_FSTATAT,
+            Repeat::DIRECT_ATTR => fast_nr::SYSCALL_FSTAT,
+            Repeat::EXTENDED_ATTR => crate::syscall::SyscallId::SYSCALL_STATX as usize,
+            Repeat::ACTION => fast_nr::SYSCALL_RT_SIGACTION,
+            _ => usize::MAX,
+        }
+            && (hint.kind != hal::trap::Repeat::ZERO
+                || hint.data[0] == crate::timer::get_coarse_time_ticks());
+        // An arbitrary write is usually part of a longer stream.
+        // Only arm during a directory operation or after closing a file.
+        // A write hit can still lead directly to a close in the same slice.
+        let resident = allow_checked && hint.kind == 0 && match cx.syscall_id() {
+            fast_nr::SYSCALL_UNLINKAT | fast_nr::SYSCALL_CLOSE => cx.ret_nth(0) == 0,
+            fast_nr::SYSCALL_OPENAT => (cx.ret_nth(0) as isize) >= 0
+                && cx.syscall_arg_nth(2) & crate::fs::OpenFlags::O_CREAT.bits() as usize != 0,
+            _ => false,
+        } && !crate::fs::fanotify::has_groups();
+        if (checked || repeat_identity || resident) && !task.signal_work.load(Ordering::Acquire)
+            && !executor::needs_preemption(task)
+        {
+            if resident {
+                unsafe { hal::trap::set_resident_entry(); }
+            } else if repeat_identity {
+                unsafe { hal::trap::set_repeat_identity_entry(); }
+            } else {
+                unsafe { hal::trap::set_repeat_checked_entry(); }
+            }
+        } else {
+            set_user_trap_entry();
+        }
     }
+    #[cfg(feature = "smp")]
+    set_user_trap_entry();
 
     task.time_recorder().record_trap_return();
 
     let trap_cx = task.get_trap_cx();
-
-    // handler the signal before return
-    // task.check_and_handle(is_intr);
-
-    // restore float pointer and set status
     trap_cx.fx_restore();
-    
     Instruction::set_float_status_clean();
-    // restore
-    hal::trap::restore(trap_cx);
-    
+    // Both trap vectors preserve the trapped a0 in the ABI return
+    // register as well as the saved frame. Keep it for syscall restart.
+    let old_a0 = hal::trap::restore(trap_cx);
     trap_cx.mark_fx_save();
-
-    // set up time recorder for trap
     task.time_recorder().record_trap();
-    // info!("[in record trap] task id: {}kernel_time:{:?}",task.tid(),task.time_recorder().kernel_time());
+    old_a0
 }
 
 hal::define_kernel_trap_handler!(kernel_trap_handler);

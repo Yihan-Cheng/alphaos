@@ -16,7 +16,16 @@ pub(crate) struct UserSchedule {
     last_cpu: AtomicUsize,
 }
 
-type Runnable = async_task::Runnable<Option<UserSchedule>>;
+type AsyncRunnable = async_task::Runnable<Option<UserSchedule>>;
+#[cfg(feature = "smp")]
+type Runnable = AsyncRunnable;
+
+#[cfg(not(feature = "smp"))]
+mod local_user;
+#[cfg(not(feature = "smp"))]
+use local_user::Runnable;
+#[cfg(not(feature = "smp"))]
+pub(crate) use local_user::spawn_detached;
 type Task<T> = async_task::Task<T, Option<UserSchedule>>;
 
 struct ReadyTask {
@@ -71,6 +80,9 @@ impl ReadyQueues {
     }
 
     fn remove_thread(&mut self, tid: usize) -> Option<Runnable> {
+        #[cfg(not(feature = "smp"))]
+        let matches = |r: &Runnable| matches!(r, Runnable::User(user) if user.tid == tid);
+        #[cfg(feature = "smp")]
         let matches = |r: &Runnable| r.metadata().as_ref().is_some_and(|m| m.tid == tid);
         if self.wakeup.as_ref().is_some_and(matches) {
             return self.wakeup.take();
@@ -120,7 +132,7 @@ impl RunQueue {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn fetch(&self) -> Option<Runnable> {
         // Avoid masking IRQs on every pass around an idle CPU. Both normal
         // and realtime producers publish while holding the queue lock.
@@ -136,8 +148,15 @@ impl RunQueue {
             self.ready_hint.store(false, Ordering::Release);
             return next;
         }
+        self.fetch_queued(&mut ready)
+    }
+
+    // Keep RT and FIFO dequeue logic (including VecDeque index arithmetic)
+    // out of the single-peer handoff in the executor loop.
+    #[inline(never)]
+    fn fetch_queued(&self, ready: &mut ReadyQueues) -> Option<Runnable> {
         let next = if let Some(task) = ready.realtime.pop_front() {
-            self.update_highest(&ready);
+            self.update_highest(ready);
             Some(task.runnable)
         } else {
             ready.fetch_normal()
@@ -177,6 +196,17 @@ pub fn time_slice_elapsed(task: &TaskControlBlock) -> bool {
     local_queue().deferred_tick.load(Ordering::Relaxed) && has_runnable_task() && !task.is_fifo()
 }
 
+// Every queued RT task and every runnable peer is published via
+// ready_hint. With no peer, neither RT nor timeslice preemption applies.
+#[cfg(not(feature = "smp"))]
+#[inline(always)]
+pub(crate) fn needs_preemption(task: &TaskControlBlock) -> bool {
+    let queue = local_queue();
+    if !queue.ready_hint.load(Ordering::Acquire) { return false; }
+    higher_priority_ready(task)
+        || (queue.deferred_tick.load(Ordering::Relaxed) && !task.is_fifo())
+}
+
 #[inline]
 pub fn higher_priority_ready(task: &TaskControlBlock) -> bool {
     let highest = local_queue().highest_rt.load(Ordering::Acquire);
@@ -214,20 +244,9 @@ pub fn reprioritize(task: &TaskControlBlock) {
     }
 }
 
-// This function item captures nothing. In async-task an owned wake can
-// transfer its reference to the runnable directly; no extra waker ref is
-// needed to keep a captured scheduler alive. The library still arbitrates
-// cancelled, already queued and currently running tasks.
+#[cfg(feature = "smp")]
 fn schedule_user(runnable: Runnable, info: ScheduleInfo) {
     let meta = runnable.metadata().as_ref().expect("user task metadata");
-    #[cfg(not(feature = "smp"))]
-    if NEED_RT_LOOKUP.get(meta.tid).is_some_and(|hint| !hint.load(Ordering::Acquire)) {
-        let queue = local_queue();
-        let mut ready = queue.ready.lock();
-        ready.insert_normal(runnable, !info.woken_while_running);
-        queue.ready_hint.store(true, Ordering::Release);
-        return;
-    }
     let task = meta.task.upgrade();
     #[cfg(feature = "smp")]
     let queue = {
@@ -242,18 +261,15 @@ fn schedule_user(runnable: Runnable, info: ScheduleInfo) {
         };
         &RUN_QUEUES[cpu]
     };
-    #[cfg(not(feature = "smp"))]
-    let queue = local_queue();
     queue.enqueue(runnable, task.as_deref(), !info.woken_while_running);
 }
 
+#[cfg(feature = "smp")]
 pub fn spawn<F>(future: UserTaskFuture<F>) -> (Runnable, Task<F::Output>)
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    #[cfg(not(feature = "smp"))]
-    refresh_policy_hint(&future.task);
     let meta = UserSchedule {
         tid: future.task.tid(),
         task: Arc::downgrade(&future.task),
@@ -263,12 +279,16 @@ where
     Builder::new().metadata(Some(meta)).spawn(move |_| future, WithInfo(schedule_user))
 }
 
-pub fn kernel_spawn<F>(future: F) -> (Runnable, Task<F::Output>)
+pub fn kernel_spawn<F>(future: F) -> (AsyncRunnable, Task<F::Output>)
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    let schedule = |runnable| local_queue().enqueue(runnable, None, false);
+    let schedule = |runnable: AsyncRunnable| {
+        #[cfg(not(feature = "smp"))]
+        let runnable = Runnable::Kernel(runnable);
+        local_queue().enqueue(runnable, None, false)
+    };
     Builder::new().metadata(None::<UserSchedule>).spawn(move |_| future, schedule)
 }
 

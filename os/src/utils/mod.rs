@@ -69,7 +69,7 @@ pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
     // Do this before alignment peeling. The assembly only performs
     // scalar loads/stores and accesses exactly the specified byte range.
     #[cfg(target_arch = "riscv64")]
-    if len >= 512 {
+    if len >= 128 {
         let aligned = (d as usize | s as usize) & 7 == 0;
         #[cfg(not(feature = "smp"))]
         let aligned = aligned || zero_rv64::unaligned_ram();
@@ -77,7 +77,7 @@ pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
             unsafe extern "C" {
                 fn alpha_copy_rv64(dst: *mut u8, src: *const u8, size: usize);
             }
-            let bytes = len & !511;
+            let bytes = len & !7;
             unsafe { alpha_copy_rv64(d, s, bytes); }
             if bytes != len { dst[bytes..].copy_from_slice(&src[bytes..]); }
             return;

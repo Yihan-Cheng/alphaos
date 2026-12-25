@@ -113,6 +113,11 @@ impl<T: ImmediateIo> PollIo for T {
 /// Borrowed only for the initial operation while the descriptor is stable.
 pub enum StreamTarget<'a> {
     Immediate(&'a dyn ImmediateIo),
+    // Already validated and safe for an initial synchronous poll.
+    Null(&'a crate::fs::devfs::null::NullFile),
+    ZeroRead(&'a crate::fs::tmpfs::file::TmpFile, &'a crate::fs::devfs::zero::ZeroInode),
+    /// Pipes can register the task's waker directly on the first poll.
+    Pipe(&'a crate::fs::pipefs::PipeFile),
     Deferred(Option<&'a dyn PollIo>),
 }
 
@@ -120,6 +125,11 @@ pub enum StreamTarget<'a> {
 /// File trait
 pub trait File: Send + Sync + DowncastSync {
     fn poll_io(&self) -> Option<&dyn PollIo> { None }
+    /// An ordinary tmpfs description. The caller still checks the
+    /// backing inode and open flags for the requested operation.
+    #[cfg(not(feature = "smp"))]
+    fn as_tmp_file(&self) -> Option<&crate::fs::tmpfs::file::TmpFile> { None }
+
     /// Narrow the owning reference before testing for exclusive access.
     /// This conversion alone never authorizes closing or recycling.
     #[cfg(not(feature = "smp"))]
@@ -168,6 +178,9 @@ pub trait File: Send + Sync + DowncastSync {
     fn inode(&self) -> Result<Arc<dyn Inode>, SysError> {
         Ok(self.dentry().ok_or(SysError::EINVAL)?.inode().ok_or(SysError::EINVAL)?)
     }
+    /// The inode is stable under a borrow of the open description. Only
+    /// non-reentrant implementations of getattr may opt into this route.
+    fn borrowed_stat_inode(&self) -> Option<&dyn Inode> { None }
     /// Read attributes using the open description's own inode when available.
     fn stat(&self) -> Result<crate::fs::Kstat, SysError> {
         Ok(self.inode()?.getattr())

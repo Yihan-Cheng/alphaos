@@ -15,12 +15,25 @@ pub struct RingBuffer {
 // Keep short synchronous transfers out of the general bulk-copy frame.
 // Both slices have length n. Use byte copies even on unaligned user VAs.
 #[inline(always)]
-fn copy_segment(dst: &mut [u8], src: &[u8]) {
+pub(crate) fn copy_segment(dst: &mut [u8], src: &[u8]) {
     match src.len() {
         1 => dst[0] = src[0],
         2 => dst[..2].copy_from_slice(&src[..2]),
         4 => dst[..4].copy_from_slice(&src[..4]),
         8 => dst[..8].copy_from_slice(&src[..8]),
+        // A cache line or less. The aligned, disjoint slices permit
+        // native word transfers even on strict-alignment machines.
+        n if n >= 16 && n <= 64 && (n | dst.as_ptr() as usize | src.as_ptr() as usize) & 7 == 0 => {
+            assert_eq!(dst.len(), n);
+            // SAFETY: each slice spans exactly n bytes. Both pointers
+            // are word aligned and the loop only visits complete words.
+            let src = src.as_ptr().cast::<u64>();
+            let dst = dst.as_mut_ptr().cast::<u64>();
+            for i in 0..8 {
+                if i * 8 == n { break; }
+                unsafe { dst.add(i).write(src.add(i).read()); }
+            }
+        }
         _ => fast_copy(dst, src),
     }
 }
@@ -85,6 +98,15 @@ impl RingBuffer {
             self.used = 0;
             return n;
         }
+        // Streams often contain several complete adjacent messages.
+        // Keep both full and partial contiguous reads out of the wrap path.
+        let end = self.head + n;
+        if end <= self.arr.len() {
+            copy_segment(&mut buf[..n], &self.arr[self.head..end]);
+            self.used -= n;
+            self.head = if self.used == 0 || end == self.arr.len() { 0 } else { end };
+            return n;
+        }
         self.read_partial(buf, n)
     }
 
@@ -124,6 +146,14 @@ impl RingBuffer {
             copy_segment(&mut self.arr[..buf.len()], buf);
             self.used = buf.len();
             return self.used;
+        }
+        // Bytes before head are available only after wrapping. A
+        // contiguous append here fits the allocated and logical limits.
+        let end = self.head + self.used;
+        if end <= self.arr.len() && buf.len() <= self.arr.len() - end {
+            copy_segment(&mut self.arr[end..end + buf.len()], buf);
+            self.used += buf.len();
+            return buf.len();
         }
         self.write_tail(buf, atomic)
     }

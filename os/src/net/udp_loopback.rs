@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use core::task::Waker;
 use smoltcp::wire::{IpEndpoint, IpListenEndpoint};
 
-use crate::{sync::mutex::SpinLock, syscall::SysError};
+use crate::{sync::mutex::SpinLock, syscall::SysError, utils::ring_buffer::copy_segment};
 
 use super::{addr::LOCAL_IPV4, raw, socket::SocketWaiters, RCV_SHUTDOWN, SEND_SHUTDOWN, SHUTDOWN_MASK};
 
@@ -129,7 +129,7 @@ impl DatagramData {
             crate::utils::fast_copy(&mut buf.0[..src.len()], src);
             Self::Inline { len: src.len() as u8, buf }
         } else {
-            let mut v = if src.len() <= BULK_SIZE {
+            let mut v = if src.len() > RECYCLE_SIZE && src.len() <= BULK_SIZE {
                 spare.pop().unwrap_or_default()
             } else {
                 Vec::new()
@@ -175,16 +175,63 @@ struct Datagram {
     data: DatagramData,
 }
 
+// Keep commonly sized packet buffers in their queue slots. Only the
+// head/count move on dequeue. At most RECYCLE_COUNT buffers are allocated
+// lazily, each with at most RECYCLE_SIZE bytes of reusable capacity.
+struct PacketSlot {
+    source: IpEndpoint,
+    bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+struct PacketRing {
+    slots: Vec<PacketSlot>,
+    head: usize,
+    used: usize,
+}
+
+impl PacketRing {
+    #[inline]
+    fn push(&mut self, source: IpEndpoint, data: &[u8]) {
+        debug_assert!(self.used < RECYCLE_COUNT && data.len() <= RECYCLE_SIZE);
+        let tail = (self.head + self.used) % RECYCLE_COUNT;
+        if tail == self.slots.len() {
+            self.slots.push(PacketSlot { source, bytes: Vec::new() });
+        }
+        let slot = &mut self.slots[tail];
+        if slot.bytes.len() == data.len() {
+            crate::utils::fast_copy(&mut slot.bytes, data);
+        } else {
+            slot.bytes.clear();
+            slot.bytes.reserve_exact(data.len());
+            slot.bytes.extend_from_slice(data);
+        }
+        slot.source = source;
+        self.used += 1;
+    }
+
+    #[inline]
+    fn pop(&mut self, dst: &mut [u8], cap: usize) -> Option<(usize, IpEndpoint, usize)> {
+        let slot = &self.slots[self.head];
+        let len = slot.bytes.len();
+        let n = len.min(cap);
+        if n > dst.len() { return None; }
+        crate::utils::fast_copy(&mut dst[..n], &slot.bytes[..n]);
+        self.used -= 1;
+        self.head = if self.used == 0 { 0 } else { (self.head + 1) % RECYCLE_COUNT };
+        Some((n, slot.source, len))
+    }
+}
+
 #[derive(Default)]
 struct InboxState {
-    // A short datagram arriving to an empty inbox can be consumed in
-    // place. Subsequent packets (including short ones) stay in FIFO order
-    // behind it. The source marks occupancy, even for a zero-byte message.
+    // The source marks occupancy, even for a zero-byte message.
+    // Always drain the inline head, then ring, then datagrams.
     first_source: Option<IpEndpoint>,
     first_len: u8,
     first_data: InlineBytes,
     datagrams: VecDeque<Datagram>,
-    spare: Vec<Vec<u8>>,
+    ring: PacketRing,
     bulk: Vec<Vec<u8>>,
     // Never retain a reference to a sender frame after consumption.
     // Up to one burst of empty packet shells, bounded independently
@@ -204,8 +251,16 @@ impl InboxState {
     #[inline]
     fn full(&self, len: usize) -> bool {
         self.shutdown & RCV_SHUTDOWN != 0
-            || self.datagrams.len() + usize::from(self.first_source.is_some()) >= RX_DATAGRAMS
+            || self.datagrams.len() + self.ring.used + usize::from(self.first_source.is_some()) >= RX_DATAGRAMS
             || len > RX_BYTES - self.bytes
+    }
+
+    // Keep the variable-size payload and deque growth off the inline
+    // and short-packet paths.
+    #[inline(never)]
+    fn enqueue_general(&mut self, source: IpEndpoint, data: &[u8]) {
+        let payload = DatagramData::from_slice(data, &mut self.bulk);
+        self.datagrams.push_back(Datagram { source, data: payload });
     }
 
     #[inline]
@@ -406,6 +461,8 @@ impl Inbox {
         let state = self.state.lock();
         if state.first_source.is_some() {
             Some(state.first_len as usize)
+        } else if state.ring.used != 0 {
+            Some(state.ring.slots[state.ring.head].bytes.len())
         } else {
             state.datagrams.front().map(|packet| packet.data.len())
         }
@@ -415,7 +472,7 @@ impl Inbox {
     pub(super) fn receive_pages(&self, vm: &mut UserVmSpace, ptr: usize, cap: usize) -> Option<usize> {
         let len = {
             let state = self.state.lock();
-            if state.first_source.is_some() { return None; }
+            if state.first_source.is_some() || state.ring.used != 0 { return None; }
             let pending = &state.datagrams.front()?.data;
             if !matches!(pending, DatagramData::Pages(_)) || pending.len() > cap {
                 return None;
@@ -431,7 +488,7 @@ impl Inbox {
             Some(UserSliceRaw::new((ptr + len - tail) as *mut u8, tail).ensure_write(vm)?)
         };
         let mut state = self.state.lock();
-        if state.first_source.is_some() { return None; }
+        if state.first_source.is_some() || state.ring.used != 0 { return None; }
         let pending = &mut state.datagrams.front_mut()?.data;
         if pending.len() != len { return None; }
         let DatagramData::Pages(packet) = pending else { return None; };
@@ -470,8 +527,13 @@ impl Inbox {
             let len = state.first_len as usize;
             let n = len.min(cap);
             if n > dst.len() { return None; }
-            crate::utils::fast_copy(&mut dst[..n], &state.first_data.0[..n]);
+            copy_segment(&mut dst[..n], &state.first_data.0[..n]);
             state.first_source = None;
+            state.bytes -= len;
+            return Some((n, source));
+        }
+        if state.ring.used != 0 {
+            let (n, source, len) = state.ring.pop(dst, cap)?;
             state.bytes -= len;
             return Some((n, source));
         }
@@ -484,23 +546,11 @@ impl Inbox {
         if front.data.len().min(cap) > dst.len() {
             return None;
         }
-        // Pop the owned buffer without moving a datagram-sized enum
-        // through the general page packet and bulk recycling paths.
-        if let DatagramData::Heap(data) = &front.data {
-            if data.capacity() <= RECYCLE_SIZE && state.spare.len() < RECYCLE_COUNT {
-                let Datagram { source, data: DatagramData::Heap(data) } =
-                    state.datagrams.pop_front().unwrap() else { unreachable!() };
-                let n = data.len().min(cap);
-                crate::utils::fast_copy(&mut dst[..n], &data[..n]);
-                state.bytes -= data.len();
-                state.spare.push(data);
-                return Some((n, source));
-            }
-        }
         let datagram = state.datagrams.pop_front().unwrap();
         state.bytes -= datagram.data.len();
         drop(state);
-        self.finish_pop(datagram, dst)
+        let n = dst.len().min(cap);
+        self.finish_pop(datagram, &mut dst[..n])
     }
 
     #[inline(never)]
@@ -517,22 +567,28 @@ impl Inbox {
         Some((size, datagram.source))
     }
 
+    #[inline]
     fn enqueue(&self, source: IpEndpoint, data: &[u8]) -> usize {
         let (queued, reader) = {
             let mut state = self.state.lock();
             if state.full(data.len()) {
                 return RX_BYTES;
             }
+            // The in-place header, reusable ring and general FIFO are
+            // ordered prefixes. Once the tail is in the general FIFO,
+            // every new packet must follow it until it drains.
             if data.len() <= INLINE_DGRAM_CAP && state.first_source.is_none()
-                && state.datagrams.is_empty()
+                && state.ring.used == 0 && state.datagrams.is_empty()
             {
-                crate::utils::fast_copy(&mut state.first_data.0[..data.len()], data);
+                copy_segment(&mut state.first_data.0[..data.len()], data);
                 state.first_source = Some(source);
                 state.first_len = data.len() as u8;
+            } else if data.len() > INLINE_DGRAM_CAP && data.len() <= RECYCLE_SIZE
+                && state.ring.used < RECYCLE_COUNT && state.datagrams.is_empty()
+            {
+                state.ring.push(source, data);
             } else {
-                let spare = if data.len() <= RECYCLE_SIZE { &mut state.spare } else { &mut state.bulk };
-                let payload = DatagramData::from_slice(data, spare);
-                state.datagrams.push_back(Datagram { source, data: payload });
+                state.enqueue_general(source, data);
             }
             state.bytes += data.len();
             (state.bytes, state.reader.take())
@@ -549,7 +605,7 @@ impl Inbox {
 
     pub(super) fn readable(&self, reader: &Waker) -> bool {
         let mut state = self.state.lock();
-        if state.shutdown & RCV_SHUTDOWN == 0 && state.first_source.is_none() && state.datagrams.is_empty() {
+        if state.shutdown & RCV_SHUTDOWN == 0 && state.first_source.is_none() && state.ring.used == 0 && state.datagrams.is_empty() {
             state.register_reader(reader);
             false
         } else {
@@ -589,7 +645,7 @@ impl Inbox {
             let mut state = self.state.lock();
             state.first_source = None;
             state.datagrams.clear();
-            state.spare.clear();
+            state.ring = PacketRing::default();
             state.bulk.clear();
             #[cfg(not(feature = "smp"))]
             {

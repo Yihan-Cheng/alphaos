@@ -43,6 +43,210 @@ __trap_repeat_identity:
     csrwr $sp, KSAVE_CTX
     b __trap_from_user
 
+    # The full handler has checked every argument and installed the same
+    # task's direct-map addresses. No change of mm, fd table, CPU owner
+    # or signal table can intervene without leaving this vector first.
+    .globl __trap_repeat_checked
+    .align 12
+__trap_repeat_checked:
+    csrwr $sp, KSAVE_CTX
+    st.d $t0, $sp, 12*8
+    st.d $t1, $sp, 13*8
+    csrrd $t0, ESTAT
+    bstrpick.d $t0, $t0, 21, 16
+    ori $t1, $zero, 11
+    bne $t0, $t1, .Lidentity_miss
+    ld.d $t0, $sp, 11*8
+    bne $t0, $a7, .Lidentity_miss
+    addi.d $t1, $sp, {recipe}
+    ld.d $t0, $t1, 0
+    bne $a0, $t0, .Lidentity_miss
+    ld.d $t0, $sp, 5*8
+    bne $a1, $t0, .Lidentity_miss
+    ld.d $t0, $t1, 8
+    addi.d $t0, $t0, -{direct}
+    beqz $t0, .Lcopy_attr
+    ld.d $t0, $sp, 6*8
+    bne $a2, $t0, .Lidentity_miss
+    ld.d $t0, $t1, 8
+    addi.d $t0, $t0, -{discard}
+    beqz $t0, .Lchecked_done
+    addi.d $t0, $t0, {discard}-{zero_fill}
+    bnez $t0, .Lchecked_record
+    # Zero-fill one scalar, retaining the shared open-file position.
+    ld.d $t0, $t1, 16
+    st.b $zero, $t0, 0
+    ld.d $t1, $t1, 24
+    ld.d $t0, $t1, 0
+    addi.d $t0, $t0, 1
+    st.d $t0, $t1, 0
+    b .Lchecked_done
+.Lchecked_record:
+    ld.d $t0, $sp, 7*8
+    bne $a3, $t0, .Lidentity_miss
+    ld.d $t0, $t1, 8
+    addi.d $t0, $t0, -{attr}
+    beqz $t0, .Lattr_name
+    addi.d $t0, $t0, {attr}-{extended}
+    bnez $t0, .Lchecked_action
+    ld.d $t0, $sp, 8*8
+    bne $a4, $t0, .Lidentity_miss
+    ld.d $t0, $t1, 24
+    ld.bu $t0, $t0, 0
+    bnez $t0, .Lidentity_miss
+    ld.d $t0, $t1, 16
+    .set rep_off, 128
+    .rept 16
+        st.d $zero, $t0, rep_off
+        .set rep_off, rep_off+8
+    .endr
+    b .Lcopy_attr
+.Lattr_name:
+    ld.d $t0, $t1, 24
+    ld.bu $t0, $t0, 0
+    bnez $t0, .Lidentity_miss
+.Lcopy_attr:
+    ld.d $t0, $t1, 16
+    .set rep_off, 0
+    .rept 16
+        ld.d $t1, $sp, {recipe}+32+rep_off
+        st.d $t1, $t0, rep_off
+        .set rep_off, rep_off+8
+    .endr
+    b .Lchecked_done
+.Lchecked_action:
+    ld.d $t0, $t1, 8
+    addi.d $t0, $t0, -{action}
+    bnez $t0, .Lidentity_miss
+    st.d $t2, $sp, 14*8
+    ld.d $t0, $t1, 24
+    .set rep_off, 0
+    .rept 3
+        ld.d $t2, $t0, rep_off
+        ld.d $t1, $sp, {recipe}+32+rep_off
+        bne $t2, $t1, .Laction_miss
+        .set rep_off, rep_off+8
+    .endr
+    ld.d $t1, $sp, {recipe}+64
+    beqz $t1, .Laction_copy
+    ld.d $t2, $t0, 24
+    ld.d $t1, $sp, {recipe}+56
+    bne $t2, $t1, .Laction_miss
+    ld.d $t0, $sp, {recipe}+16
+    st.d $t1, $t0, 24
+.Laction_copy:
+    ld.d $t0, $sp, {recipe}+16
+    .set rep_off, 0
+    .rept 3
+        ld.d $t1, $sp, {recipe}+32+rep_off
+        st.d $t1, $t0, rep_off
+        .set rep_off, rep_off+8
+    .endr
+    ld.d $t2, $sp, 14*8
+.Lchecked_done:
+    ld.d $a0, $sp, 4*8
+    csrrd $t0, ERA
+    addi.d $t0, $t0, 4
+    csrwr $t0, ERA
+    ld.d $t0, $sp, 12*8
+    ld.d $t1, $sp, 13*8
+    csrwr $sp, KSAVE_CTX
+    ertn
+.Laction_miss:
+    ld.d $t2, $sp, 14*8
+    b .Lidentity_miss
+
+
+    # IRQs and faults always take the full entry. A resident operation
+    # cannot sleep, fault in user pages, schedule or enable interrupts.
+    # Keep the interrupted sp in the scratch CSR and the trap frame
+    # pointer in a callee-saved register. The kernel continuation saved
+    # in this frame by __restore is not consumed on a hit.
+    .globl __trap_resident
+    .align 12
+__trap_resident:
+    csrwr $sp, KSAVE_CTX
+    st.d $t0, $sp, 12*8
+    st.d $t1, $sp, 13*8
+    csrrd $t0, ESTAT
+    bstrpick.d $t0, $t0, 21, 16
+    ori $t1, $zero, 11
+    bne $t0, $t1, .Lidentity_miss
+    ori $t0, $zero, 35
+    beq $a7, $t0, .Lresident_call
+    ori $t0, $zero, 64
+    beq $a7, $t0, .Lresident_call
+    srli.d $t0, $a7, 1
+    ori $t1, $zero, 28
+    bne $t0, $t1, .Lidentity_miss
+.Lresident_call:
+    st.d $s0, $sp, 23*8
+    st.d $r1, $sp, 1*8
+    st.d $r2, $sp, 2*8
+    st.d $r4, $sp, 4*8
+    st.d $r5, $sp, 5*8
+    st.d $r6, $sp, 6*8
+    st.d $r7, $sp, 7*8
+    st.d $r8, $sp, 8*8
+    st.d $r9, $sp, 9*8
+    st.d $r10, $sp, 10*8
+    st.d $r11, $sp, 11*8
+    st.d $r14, $sp, 14*8
+    st.d $r15, $sp, 15*8
+    st.d $r16, $sp, 16*8
+    st.d $r17, $sp, 17*8
+    st.d $r18, $sp, 18*8
+    st.d $r19, $sp, 19*8
+    st.d $r20, $sp, 20*8
+    move $s0, $sp
+    ld.d $tp, $sp, 46*8
+    ld.d $sp, $sp, 34*8
+    move $a4, $a7
+    # Keep the outer exception state independent of the kernel
+    # vector throughout the bounded Rust callback.
+    la.pcrel $t0, __trap_from_kernel
+    csrwr $t0, 0xc
+    csrrd $t0, ERA
+    st.d $t0, $s0, 33*8
+    csrrd $t0, PRMD
+    st.d $t0, $s0, 32*8
+    bl __alpha_resident_io
+    ld.d $t0, $s0, 32*8
+    csrwr $t0, PRMD
+    ld.d $t0, $s0, 33*8
+    csrwr $t0, ERA
+    la.pcrel $t0, __trap_resident
+    csrwr $t0, 0xc
+    move $sp, $s0
+    ld.d $s0, $sp, 23*8
+    ld.d $r1, $sp, 1*8
+    ld.d $r2, $sp, 2*8
+    ld.d $r5, $sp, 5*8
+    ld.d $r6, $sp, 6*8
+    ld.d $r7, $sp, 7*8
+    ld.d $r8, $sp, 8*8
+    ld.d $r9, $sp, 9*8
+    ld.d $r10, $sp, 10*8
+    ld.d $r11, $sp, 11*8
+    ld.d $r14, $sp, 14*8
+    ld.d $r15, $sp, 15*8
+    ld.d $r16, $sp, 16*8
+    ld.d $r17, $sp, 17*8
+    ld.d $r18, $sp, 18*8
+    ld.d $r19, $sp, 19*8
+    ld.d $r20, $sp, 20*8
+    bltz $a0, .Lresident_miss
+    csrrd $t0, ERA
+    addi.d $t0, $t0, 4
+    csrwr $t0, ERA
+    ld.d $t0, $sp, 12*8
+    ld.d $t1, $sp, 13*8
+    csrwr $sp, KSAVE_CTX
+    ertn
+.Lresident_miss:
+    ld.d $a0, $sp, 4*8
+    b .Lidentity_miss
+
     .globl __trap_from_user
     .globl __restore
     .globl __trap_from_kernel
@@ -95,6 +299,8 @@ __trap_from_user:
     # set kernel_sp
     ld.d $sp, $sp, 34*8
     # jump to trap_handler
+    # a0 is still the trapped argument, also saved in the frame above.
+    # It is the return value of the kernel call to __restore.
     ret
 
 __restore:

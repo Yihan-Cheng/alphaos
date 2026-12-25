@@ -129,30 +129,23 @@ impl PageCache {
         }
         let to_read = cmp::min(buf.len(), avail);
         let first_idx = offset / PAGE_SIZE;
-        let last_idx = (offset + to_read - 1) / PAGE_SIZE;
+        let mut within = offset & (PAGE_SIZE - 1);
         let direct = self.direct.rlock();
-        if last_idx >= direct.len() {
-            return None;
-        }
-        if first_idx == last_idx {
-            let page = direct[first_idx].as_ref()?;
-            if to_read == PAGE_SIZE {
-                page.read_full((&mut buf[..PAGE_SIZE]).try_into().unwrap());
-                return Some(PAGE_SIZE);
-            }
-            return Some(page.read_at(offset & (PAGE_SIZE - 1), &mut buf[..to_read]));
+        if to_read <= PAGE_SIZE - within {
+            let page = direct.get(first_idx)?.as_ref()?;
+            page.read_fragment(within, &mut buf[..to_read]);
+            return Some(to_read);
         }
         // Verify the whole request before mutating the destination.
-        // A missing page used to leave a partial copy before fallback.
-        let pages = &direct[first_idx..=last_idx];
+        let last_idx = (offset + to_read - 1) / PAGE_SIZE;
+        let pages = direct.get(first_idx..=last_idx)?;
         if pages.iter().any(Option::is_none) { return None; }
         let mut copied = 0;
-        let mut within = offset & (PAGE_SIZE - 1);
         for page in pages {
             let page = page.as_ref().unwrap();
             let remaining = &mut buf[copied..to_read];
             if within == 0 && remaining.len() >= PAGE_SIZE {
-                page.read_full((&mut remaining[..PAGE_SIZE]).try_into().unwrap());
+                page.read_fragment(0, &mut remaining[..PAGE_SIZE]);
                 copied += PAGE_SIZE;
             } else {
                 copied += page.read_at(within, remaining);
@@ -169,36 +162,23 @@ impl PageCache {
         }
         let requested_end = offset.checked_add(buf.len())?;
         let first_idx = offset / PAGE_SIZE;
-        let last_idx = (requested_end - 1) / PAGE_SIZE;
+        let mut within = offset & (PAGE_SIZE - 1);
         let direct = self.direct.rlock();
-        if last_idx >= direct.len() {
-            return None;
-        }
-        let written = if first_idx == last_idx {
-            let page = direct[first_idx].as_ref()?;
-            if buf.len() == PAGE_SIZE {
-                page.write_full(buf.try_into().unwrap());
-                PAGE_SIZE
-            } else {
-                let n = page.write_at(offset & (PAGE_SIZE - 1), buf);
-                page.set_dirty();
-                n
-            }
+        let written = if buf.len() <= PAGE_SIZE - within {
+            let page = direct.get(first_idx)?.as_ref()?;
+            page.write_fragment(within, buf);
+            buf.len()
         } else {
             // Verify all target pages are present before writing any bytes.
-            for idx in first_idx..=last_idx {
-                if direct[idx].is_none() {
-                    return None;
-                }
-            }
-            let mut copied = 0usize;
-            let mut cur_off = offset;
-            for idx in first_idx..=last_idx {
-                let page = direct[idx].as_ref().unwrap();
-                let n = page.write_at(cur_off & (PAGE_SIZE - 1), &buf[copied..]);
-                page.set_dirty();
+            let last_idx = (requested_end - 1) / PAGE_SIZE;
+            let pages = direct.get(first_idx..=last_idx)?;
+            if pages.iter().any(Option::is_none) { return None; }
+            let mut copied = 0;
+            for page in pages {
+                let n = cmp::min(PAGE_SIZE - within, buf.len() - copied);
+                page.as_ref().unwrap().write_fragment(within, &buf[copied..copied + n]);
                 copied += n;
-                cur_off += n;
+                within = 0;
             }
             copied
         };
@@ -207,6 +187,39 @@ impl PageCache {
         }
         Some(written)
     }
+    // Sequential extension of a cache-only file. The common first write
+    // to a new page used to search the direct index twice and then walk
+    // the ordered map once for lookup and once again for insertion.
+    // An unmapped sparse gap, existing EOF page or a missing direct
+    // prefix is left to the normal write path with no visible changes.
+    #[cfg(not(feature = "smp"))]
+    #[inline(never)]
+    pub(crate) fn append_page(&self, base: usize, buf: &[u8]) -> Option<usize> {
+        if base & (PAGE_SIZE - 1) != 0 || buf.is_empty() || buf.len() > PAGE_SIZE
+            || base >= DIRECT_MAX_PAGES * PAGE_SIZE || self.end() != base {
+            return None;
+        }
+        let idx = base / PAGE_SIZE;
+        if self.direct.rlock().len() != idx { return None; }
+        // Frame allocation may evict other clean pages. Only lock the
+        // cache for publication after the entire new frame is initialized.
+        let new = Page::try_from_write(base, 0, buf)?;
+        let mut direct = self.direct.wlock();
+        if direct.len() != idx || direct.try_reserve(1).is_err() {
+            return None;
+        }
+        let mut tree = self.pages.wlock();
+        if self.end() != base { return None; }
+        // A fallocate or a mapping may own a page even beyond EOF.
+        // Do not replace that frame or split aliases in the cache.
+        let alloc::collections::btree_map::Entry::Vacant(entry) = tree.entry(base)
+            else { return None; };
+        let stored = entry.insert(new);
+        direct.push(Some(stored.clone()));
+        self.end.store(base + buf.len(), Ordering::Release);
+        Some(buf.len())
+    }
+
     pub fn register_disk_cache(self: &Arc<Self>) {
         let mut caches = DISK_CACHES.lock();
         // Compact on growth, not on every inode creation. Keep enough

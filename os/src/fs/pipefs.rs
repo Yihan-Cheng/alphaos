@@ -59,6 +59,8 @@ pub struct PipeMeta {
     is_write_closed: bool,
     is_read_closed: bool,
     ring_buffer: PageStream,
+    #[cfg(not(feature = "smp"))]
+    shifted: crate::utils::page_stream::ShiftedRead,
     read_waker: PipeWaiters,
     write_waker: PipeWaiters,
 }
@@ -70,6 +72,8 @@ impl PipeInode {
             is_write_closed: false,
             is_read_closed: false,
             ring_buffer: PageStream::new(len, 4096),
+            #[cfg(not(feature = "smp"))]
+            shifted: Default::default(),
             read_waker: PipeWaiters::default(),
             write_waker: PipeWaiters::default(),
         });
@@ -179,14 +183,42 @@ impl PipeFile {
         if write == self.operate { return None; }
         let mut meta = self.pipe.pipe_meta.lock();
         if write && meta.is_read_closed { return None; }
-        let n = meta.ring_buffer.transfer(vm, addr, len, write)?;
+        let n = if addr % crate::config::PAGE_SIZE != 0 {
+            if write || meta.is_write_closed { return None; }
+            let PipeMeta { ring_buffer, shifted, .. } = &mut *meta;
+            ring_buffer.read_shifted(vm, addr, len, shifted)?
+        } else {
+            meta.ring_buffer.transfer(vm, addr, len, write)?
+        };
         let peer = if write { &mut meta.read_waker } else { &mut meta.write_waker };
-        if peer.first.is_some() {
+        if peer.more.is_empty() {
+            let first = peer.first.take();
+            drop(meta);
+            if let Some(waker) = first {
+                waker.wake();
+            }
+        } else {
             let wake = core::mem::take(peer);
             drop(meta);
             wake.wake();
         }
         Some(n)
+    }
+
+    // No destination write is needed to park on an empty FIFO. Avoid
+    // forcing COW for a previously protected receive range before data
+    // even arrives. The wake path must revalidate all coordinates.
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn wait_shifted(&self, vm: &crate::mm::UserVmSpace, addr: usize,
+        len: usize, waker: &Waker) -> bool {
+        let mut meta = self.pipe.pipe_meta.lock();
+        if !self.operate || !meta.ring_buffer.is_empty() || meta.is_write_closed
+            || self.flags().contains(OpenFlags::O_NONBLOCK)
+            || !meta.shifted.matches_dst(vm, addr, len) {
+            return false;
+        }
+        meta.read_waker.register(waker);
+        true
     }
 
     fn new(dentry: Arc<dyn Dentry>, is_reader: bool, pipe: Arc<PipeInode>) -> Arc<Self> {
@@ -213,6 +245,27 @@ impl PollIo for PipeFile {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
+        self.read_bytes(cx.waker(), buf)
+    }
+
+    fn poll_write(&self, cx: &mut core::task::Context<'_>, buf: &[u8]) -> core::task::Poll<Result<usize, SysError>> {
+        if self.operate {
+            return Poll::Ready(Err(SysError::EBADF));
+        }
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        self.write_bytes(cx.waker(), buf)
+    }
+}
+
+impl PipeFile {
+    // PollIo checks direction and length for async callers. Scalar syscalls
+    // already checked both at dispatch. Never retain the user slice, and
+    // clone the actual task waker only when the operation has to wait.
+    #[inline]
+    pub(crate) fn read_bytes(&self, waker: &Waker, buf: &mut [u8]) -> Poll<Result<usize, SysError>> {
+        debug_assert!(self.operate && !buf.is_empty());
         // Check readiness and transfer under one lock. A competing reader
         // cannot drain the buffer between checking and copying.
         let mut meta = self.pipe.pipe_meta.lock();
@@ -223,9 +276,13 @@ impl PollIo for PipeFile {
             if self.flags().contains(OpenFlags::O_NONBLOCK) {
                 return Poll::Ready(Err(SysError::EAGAIN));
             }
-            meta.read_waker.register(cx.waker());
+            meta.read_waker.register(waker);
             return Poll::Pending;
         }
+        // A real byte transfer ends the run of whole page snapshots.
+        // Keep it on an empty poll, where it is needed after wakeup.
+        #[cfg(not(feature = "smp"))]
+        meta.shifted.clear();
         let n = meta.ring_buffer.read(buf);
         if meta.write_waker.first.is_some() {
             if meta.write_waker.more.is_empty() {
@@ -243,13 +300,9 @@ impl PollIo for PipeFile {
         Poll::Ready(Ok(n))
     }
 
-    fn poll_write(&self, cx: &mut core::task::Context<'_>, buf: &[u8]) -> core::task::Poll<Result<usize, SysError>> {
-        if self.operate {
-            return Poll::Ready(Err(SysError::EBADF));
-        }
-        if buf.is_empty() {
-            return Poll::Ready(Ok(0));
-        }
+    #[inline]
+    pub(crate) fn write_bytes(&self, waker: &Waker, buf: &[u8]) -> Poll<Result<usize, SysError>> {
+        debug_assert!(!self.operate && !buf.is_empty());
         let mut meta = self.pipe.pipe_meta.lock();
         if meta.is_read_closed {
             return Poll::Ready(Err(SysError::EPIPE));
@@ -265,7 +318,7 @@ impl PollIo for PipeFile {
             if self.flags().contains(OpenFlags::O_NONBLOCK) {
                 return Poll::Ready(Err(SysError::EAGAIN));
             }
-            meta.write_waker.register(cx.waker());
+            meta.write_waker.register(waker);
             return Poll::Pending;
         }
         if meta.read_waker.first.is_some() {
@@ -294,7 +347,7 @@ impl File for PipeFile {
         if write == self.operate || self.inner.flags.load().contains(OpenFlags::O_PATH) {
             return Err(SysError::EBADF);
         }
-        Ok(super::vfs::file::StreamTarget::Deferred(Some(self)))
+        Ok(super::vfs::file::StreamTarget::Pipe(self))
     }
 
     fn file_inner(&self) ->  &FileInner {
@@ -366,6 +419,8 @@ impl File for PipeFile {
 impl Drop for PipeFile {
     fn drop(&mut self) {
         let mut meta = self.pipe.pipe_meta.lock();
+        #[cfg(not(feature = "smp"))]
+        let old = core::mem::take(&mut meta.shifted);
         let wake = if self.operate {
             meta.is_read_closed = true;
             core::mem::take(&mut meta.write_waker)
@@ -374,6 +429,8 @@ impl Drop for PipeFile {
             core::mem::take(&mut meta.read_waker)
         };
         drop(meta);
+        #[cfg(not(feature = "smp"))]
+        drop(old);
         wake.wake();
     }
 }

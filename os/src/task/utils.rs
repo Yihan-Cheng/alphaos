@@ -148,6 +148,8 @@ pub fn user_stack_init(
     new_sp -= rand_bytes.as_bytes().len() + 1;
     // aligned to 16
     new_sp = (new_sp - 1) & !0xf;
+    let mut string_sp = sp;
+    let mut aux_sp = new_sp;
     // auxv vec and a null auxv
     new_sp -= (auxv.len() + 2) * core::mem::size_of::<AuxHeader>();
     // envp
@@ -163,30 +165,32 @@ pub fn user_stack_init(
         let _ = vm_space.handle_page_fault(VirtAddr::from(sp - PAGE_SIZE * i), PageFaultAccessType::WRITE);
     }
 
-    // push the data into stack in the order mention above
-    let mut new_sp = sp;
-    // env arg strings
-    let env_ptrs: Vec<usize> = envp.iter().rev().map(|s| push_str(&mut new_sp, s)).collect();
-    let arg_ptrs: Vec<usize> = argv.iter().rev().map(|s| push_str(&mut new_sp, s)).collect();
-    // platfrom, rand bytes, align bytes
-    new_sp -= rand_size;
-    push_str(&mut new_sp, platfrom);
-    push_str(&mut new_sp, rand_bytes);
-    align16(&mut new_sp);
-    // aux
-    push_aux(&mut new_sp, &AuxHeader::new(AT_NULL, 0));
-    push_aux(&mut new_sp, &AuxHeader::new(AT_EXECFN, program_name_ptr));
-    for aux in auxv.into_iter().rev() {
-        push_aux(&mut new_sp, &aux);
+    // The size pass already located every vector. Fill each pointer
+    // directly when the corresponding string is placed. This preserves
+    // the downward stack layout and avoids two temporary kernel vectors.
+    let mut vector_sp = aux_sp - (auxv.len() + 2) * core::mem::size_of::<AuxHeader>();
+    push_usize(&mut vector_sp, 0);
+    for s in envp.iter().rev() {
+        push_usize(&mut vector_sp, push_str(&mut string_sp, s));
     }
-    // env
-    push_usize(&mut new_sp, 0);
-    env_ptrs.iter().for_each(|ptr| {push_usize(&mut new_sp, *ptr);});
-    let env_ptr = new_sp;
-    // arg
-    push_usize(&mut new_sp, 0);
-    arg_ptrs.iter().for_each(|ptr| {push_usize(&mut new_sp, *ptr);});
-    let arg_ptr = new_sp;
+    let env_ptr = vector_sp;
+    push_usize(&mut vector_sp, 0);
+    for s in argv.iter().rev() {
+        push_usize(&mut vector_sp, push_str(&mut string_sp, s));
+    }
+    let arg_ptr = vector_sp;
+    string_sp -= rand_size;
+    push_str(&mut string_sp, platfrom);
+    push_str(&mut string_sp, rand_bytes);
+    align16(&mut string_sp);
+    debug_assert_eq!(string_sp, aux_sp);
+    push_aux(&mut aux_sp, &AuxHeader::new(AT_NULL, 0));
+    push_aux(&mut aux_sp, &AuxHeader::new(AT_EXECFN, program_name_ptr));
+    for aux in auxv.into_iter().rev() {
+        push_aux(&mut aux_sp, &aux);
+    }
+    debug_assert_eq!(new_sp + core::mem::size_of::<usize>(), vector_sp);
+    let mut new_sp = vector_sp;
     // argc
     let argc = argv.len();
     push_usize(&mut new_sp, argc);

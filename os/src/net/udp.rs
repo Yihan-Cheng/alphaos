@@ -355,18 +355,30 @@ impl UdpSocket {
             return Ok(());
         }
         let waker = get_waker().await;
-        if self.loopback.readable(&waker) { return Ok(()); }
+        if self.register_both(&waker) {
+            wait_for_socket().await?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn arm_loopback_wait(&self, waker: &core::task::Waker) -> bool {
+        self.received_local.load(Ordering::Relaxed) && !self.is_nonblocking()
+            && !super::raw::observes_udp() && super::NetPollTimer::idle_poll_armed()
+            && self.register_both(waker)
+    }
+
+    #[cfg(not(feature = "smp"))]
+    fn register_both(&self, waker: &core::task::Waker) -> bool {
+        if self.loopback.readable(waker) { return false; }
         let armed = SOCKET_SET.with_socket_mut::<udp::Socket, _, _>(self.handle, |socket| {
             if socket.can_recv() || !socket.is_open() { return false; }
-            socket.register_recv_waker(&waker);
+            socket.register_recv_waker(waker);
             true
         });
         // If the poll deadline passed during registration, fall through
         // and let the ordinary receive path poll the NIC immediately.
-        if armed && super::NetPollTimer::idle_poll_armed() {
-            wait_for_socket().await?;
-        }
-        Ok(())
+        armed && super::NetPollTimer::idle_poll_armed()
     }
 
     pub async fn recv(&self, data: &mut [u8]) -> SockResult<(usize, IpEndpoint)> {
@@ -554,7 +566,7 @@ async fn wait_for_socket() -> SockResult<()> {
 }
 
 #[inline]
-fn check_socket_signal() -> SockResult<()> {
+pub(crate) fn check_socket_signal() -> SockResult<()> {
     let task = current_task().unwrap();
     if task.signal_work.load(Ordering::Acquire)
         && task.with_sig_manager(|manager| manager.check_pending_flag(!manager.blocked_sigs))

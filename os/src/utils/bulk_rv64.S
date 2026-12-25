@@ -1,10 +1,14 @@
 # Checked non-overlapping RAM ranges, both aligned or Zicclsm present.
-# Length is a positive multiple of 512. Use only caller-saved GPRs.
+# Length is a positive multiple of 8. Use only caller-saved GPRs.
 .text
 .balign 4
 .global alpha_copy_rv64
 .type alpha_copy_rv64, @function
 alpha_copy_rv64:
+    # Keep the hot path for exact sector multiples short. Also copy
+    # residual whole words here when ordinary unaligned RAM is supported.
+    li a4, 512
+    bltu a2, a4, .Lrv_tail
 .Lrv_copy:
     .set off, 0
     .rept 8
@@ -29,9 +33,35 @@ alpha_copy_rv64:
     addi a0, a0, 512
     addi a1, a1, 512
     addi a2, a2, -512
-    bnez a2, .Lrv_copy
+    bgeu a2, a4, .Lrv_copy
+    beqz a2, .Lrv_done
+.Lrv_tail:
+    .irp amount,256,128,64,32,16,8
+    andi t0, a2, \amount
+    beqz t0, 1f
+    .set tail_off, 0
+    .rept (\amount / 8)
+    ld t1, tail_off(a1)
+    sd t1, tail_off(a0)
+    .set tail_off, tail_off+8
+    .endr
+    addi a1, a1, \amount
+    addi a0, a0, \amount
+1:
+    .endr
+.Lrv_done:
     ret
 .size alpha_copy_rv64, .-alpha_copy_rv64
+
+# Private RAM capability, zero even before BSS is initialized.
+.pushsection .data
+.global alpha_ram_ual
+.hidden alpha_ram_ual
+.type alpha_ram_ual, @object
+alpha_ram_ual:
+    .byte 0
+.size alpha_ram_ual, .-alpha_ram_ual
+.popsection
 
 # C ABI memcpy for compiler-generated structure copies. No FP/vector state,
 # overread, or out-of-range stores. The original destination stays in a0.
@@ -77,6 +107,23 @@ memcpy:
     .endr
     andi a2, a2, 7
     beqz a2, .Lmc_done
+    # Word loop only entered on aligned or UAL-capable RAM.
+    andi t0, a2, 4
+    beqz t0, 1f
+    lw t1, 0(a1)
+    sw t1, 0(a3)
+    addi a1, a1, 4
+    addi a3, a3, 4
+1:
+    andi t0, a2, 2
+    beqz t0, 1f
+    lh t1, 0(a1)
+    sh t1, 0(a3)
+    addi a1, a1, 2
+    addi a3, a3, 2
+1:
+    andi a2, a2, 1
+    beqz a2, .Lmc_done
 .Lmc_bytes:
     lbu t1, 0(a1)
     sb t1, 0(a3)
@@ -87,6 +134,11 @@ memcpy:
 .Lmc_done:
     ret
 .Lmc_misaligned:
+    # The UP device-tree probe enables native unaligned RAM operations.
+    # Boot, SMP and other CPUs keep the alignment-safe fallback.
+    lla t0, alpha_ram_ual
+    lbu t0, 0(t0)
+    bnez t0, .Lmc_aligned
     xor t0, a1, a3
     andi t0, t0, 7
     bnez t0, .Lmc_shift
@@ -179,7 +231,11 @@ memmove:
     add a3, a0, a2
     add a4, a1, a2
     andi t0, t0, 7
-    bnez t0, .Lmm_bytes
+    beqz t0, .Lmm_align
+    lla t0, alpha_ram_ual
+    lbu t0, 0(t0)
+    bnez t0, .Lmm_blocks
+    j .Lmm_bytes
 .Lmm_align:
     andi t0, a3, 7
     beqz t0, .Lmm_blocks
