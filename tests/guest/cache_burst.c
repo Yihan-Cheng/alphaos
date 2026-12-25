@@ -4,6 +4,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdint.h>
+#include <sys/uio.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
@@ -41,6 +43,40 @@ int main(void) {
         CHECK(!memcmp(result, source + a, 1024));
     }
     CHECK(lseek(alias, 0, SEEK_CUR) == 4096);
+    // The array stays put, but each call may change both base and length.
+    // Start with a file-page crossing and a different destination split.
+    static struct iovec vec[2] __attribute__((aligned(P)));
+    memset(result, 0xa5, N);
+    vec[0] = (struct iovec){result + P - 7, 19};
+    vec[1] = (struct iovec){result + 64, 13};
+    CHECK(lseek(fd, P - 11, SEEK_SET) == P - 11);
+    CHECK(readv(fd, vec, 2) == 32);
+    CHECK(!memcmp(result + P - 7, source + P - 11, 19));
+    CHECK(!memcmp(result + 64, source + P + 8, 13));
+    CHECK(result[P - 8] == 0xa5 && result[P + 12] == 0xa5);
+    vec[0] = (struct iovec){result + 128, 20};
+    vec[1] = (struct iovec){result + 136, 12};
+    CHECK(lseek(fd, -32, SEEK_CUR) == P - 11);
+    CHECK(readv(fd, vec, 2) == 32);
+    CHECK(!memcmp(result + 128, source + P - 11, 8));
+    CHECK(!memcmp(result + 136, source + P + 9, 12));
+    CHECK(result[127] == 0xa5 && result[148] == 0xa5);
+    CHECK(lseek(fd, -(P + 22), SEEK_CUR) == -1 && errno == EINVAL);
+    CHECK(lseek(alias, 0, SEEK_CUR) == P + 21);
+    CHECK(readv(fd, vec, 2) == 32);
+    CHECK(lseek(fd, INT64_MAX, SEEK_CUR) == -1 && errno == EINVAL);
+    CHECK(lseek(alias, 0, SEEK_CUR) == P + 53);
+    // EOF in the second element. The untouched suffix must survive.
+    vec[0] = (struct iovec){result + 256, 9};
+    vec[1] = (struct iovec){result + 300, 23};
+    CHECK(readv(fd, vec, 2) == 32);
+    CHECK(lseek(fd, N - 14, SEEK_SET) == N - 14);
+    memset(result + 300, 0x97, 23);
+    CHECK(readv(fd, vec, 2) == 14);
+    CHECK(!memcmp(result + 256, source + N - 14, 9));
+    CHECK(!memcmp(result + 300, source + N - 5, 5));
+    for (int i = 305; i < 323; i++) CHECK(result[i] == 0x97);
+    CHECK(readv(fd, vec, 2) == 0 && lseek(alias, 0, SEEK_CUR) == N);
     int other = open("/musl/cache-alt.tmp", O_CREAT|O_EXCL|O_RDWR, 0600);
     CHECK(other >= 0 && write(other, source + 1024, 1024) == 1024);
     CHECK(lseek(other, 0, SEEK_SET) == 0 && pread(fd, result, 1024, 0) == 1024);

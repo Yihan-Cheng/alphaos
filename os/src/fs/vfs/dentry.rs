@@ -1137,8 +1137,8 @@ fn reset_child(mut child: Arc<TmpDentry>, key: EntryName, parent: *const dyn Den
 // file shell. It cannot suspend, invalidate a parent, or reenter RESIDENT.
 #[cfg(not(feature = "smp"))]
 #[inline(always)]
-pub(crate) fn create_cached(words: &[u64; 8], uid: u32, flags: OpenFlags,
-    attrs: impl FnOnce(&crate::fs::tmpfs::inode::TmpInode) -> (InodeMode, u32))
+pub(crate) fn create_cached(words: &[u64; 8], flags: OpenFlags, requested: u32, proof: &mut [usize; 16],
+    attrs: impl FnOnce(&TmpInode) -> (InodeMode, u32, u32))
     -> Option<Arc<crate::fs::tmpfs::file::TmpFile>>
 {
     use crate::fs::tmpfs::file::TmpFile;
@@ -1176,13 +1176,29 @@ pub(crate) fn create_cached(words: &[u64; 8], uid: u32, flags: OpenFlags,
             .from_hash(hash, |key| key.matches_name(name)) else { return None; };
         (Err((v, hash)), name.len())
     };
-    let directory = entry.inode.lock();
-    let dir = parent.directory.as_ref()?;
-    if !core::ptr::addr_eq(Arc::as_ptr(dir), core::ptr::from_ref(directory.as_deref()?))
-        || !dir.unmetered_dir() || !Weak::ptr_eq(dir.inode_inner().super_block.as_ref()?, owner) {
-        return None;
-    }
-    let (mode, gid) = attrs(dir.as_ref());
+    // Only the uninterrupted UP name vector can reuse this calculation.
+    // No operation in that vector changes credentials, umask, topology,
+    // or the parent's attributes. A timer, fault or any other syscall
+    // revokes the proof. Keep the exact name, mount flags, vacancy, and
+    // the new file's own identity/timestamps live on every call.
+    let tag = Arc::as_ptr(&parent.dir) as usize;
+    let (mode, uid, gid) = if proof[2] == tag && proof[3] == requested as usize {
+        (InodeMode::from_bits_truncate(proof[4] as u32), proof[5] as u32, proof[6] as u32)
+    } else {
+        let directory = entry.inode.lock();
+        let dir = parent.directory.as_ref()?;
+        if !core::ptr::addr_eq(Arc::as_ptr(dir), core::ptr::from_ref(directory.as_deref()?))
+            || !dir.unmetered_dir() || !Weak::ptr_eq(dir.inode_inner().super_block.as_ref()?, owner) {
+            return None;
+        }
+        let (mode, uid, gid) = attrs(dir.as_ref());
+        proof[2] = tag;
+        proof[3] = requested as usize;
+        proof[4] = mode.bits() as usize;
+        proof[5] = uid as usize;
+        proof[6] = gid as usize;
+        (mode, uid, gid)
+    };
     // Never fall into the allocating constructor from the resident vector.
     let mount = owner.upgrade()?;
     // The component parser guarantees 1..=7 whole ASCII bytes. Clear

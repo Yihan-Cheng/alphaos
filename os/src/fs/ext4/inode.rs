@@ -295,6 +295,12 @@ impl Ext4Inode {
         unsafe { self.cache.transfer_one(offset, ram, len, write) }
     }
 
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(super) unsafe fn resident_readv(&self, pos: usize, dst: &[(usize, usize)]) -> Option<usize> {
+        unsafe { self.cache.read_fragments(pos, dst) }
+    }
+
     #[inline]
     pub(super) fn read_cached(&self, offset: usize, buf: &mut [u8]) -> Result<usize, i32> {
         let empty = self.backend_empty.load(Ordering::Relaxed);

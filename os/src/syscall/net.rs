@@ -603,6 +603,18 @@ pub(super) fn resident_socket_io(task: &TaskControlBlock, fd: usize, buf: usize,
         let data = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
         return udp.append_resident(to, data).map(|n| n as isize);
     }
+    pop_resident_udp(&vm, udp, ptr, len, addr, alen)
+}
+
+// The resident trap and a just-woken UDP reader can both drain a
+// preallocated packet in a single queue acquisition. All output
+// translations have to survive until the copy, so the VM is locked
+// throughout. None never consumes a packet or modifies user memory.
+#[cfg(not(feature = "smp"))]
+#[inline]
+fn pop_resident_udp(vm: &crate::mm::UserVmSpace, udp: &crate::net::udp::UdpSocket,
+    ptr: usize, len: usize, addr: usize, alen: usize) -> Option<isize>
+{
     // An overlapping length can depend on the incoming payload. Leave
     // all nontrivial layouts to the normal recvfrom path. Require a full
     // output address here; the full path also supports shorter ones.
@@ -857,6 +869,16 @@ pub(super) fn take_datagram(socket: &socket::Socket, ptr: usize, cap: usize, nam
     if name == 0 && cap >= 5 * PAGE_SIZE {
         if let Some((bytes, _)) = udp.transfer_datagram(task, ptr, cap, false) {
             return Some(Ok(bytes as isize));
+        }
+    }
+    if cap <= PAGE_SIZE && cap != 0 {
+        // Address-space or permission changes while blocked are checked
+        // here, including a fork that left this destination COW-only.
+        let vm = task.get_vm_space().lock();
+        if let Some(dst) = vm.resident_buffer(ptr, cap, true) {
+            if let Some(n) = pop_resident_udp(&vm, udp, dst, cap, name, namelen) {
+                return Some(Ok(n));
+            }
         }
     }
     let size = udp.loopback_datagram_len()?.min(cap);

@@ -133,15 +133,18 @@ impl StreamIo {
     // an address was invalidated by a sibling during the wait.
     #[cfg(not(feature = "smp"))]
     #[inline(always)]
-    pub(crate) fn retry_pipe(&self, task: &TaskControlBlock, cx: &mut core::task::Context<'_>)
-        -> Poll<SysResult>
-    {
-        let Self::PipeRead(file, raw) = self else { unreachable!() };
-        match file.retry_read(task, cx.waker(), *raw) {
+    pub(crate) fn retry_pipe(
+        file: &Arc<crate::fs::pipefs::PipeFile>, raw: UserSliceRaw<u8>,
+        task: &TaskControlBlock, cx: &mut core::task::Context<'_>,
+    ) -> Poll<SysResult> {
+        match file.retry_read(task, cx.waker(), raw) {
             Poll::Ready(r) => {
-                let r = self.complete(r);
+                if matches!(r, Ok(n) if n != 0) && fanotify::has_groups() {
+                    let file: Arc<dyn File> = file.clone();
+                    fanotify::emit(&file, fanotify::ACCESS);
+                }
                 task.set_running();
-                Poll::Ready(r)
+                Poll::Ready(r.map(|n| n as isize))
             }
             Poll::Pending => Self::check_interrupted(task),
         }
@@ -208,7 +211,7 @@ impl StreamIo {
     {
         // Data or a completed write wins over a simultaneous signal.
         let result = match self {
-            Self::PipeRead(..) => return self.retry_pipe(task, cx),
+            Self::PipeRead(file, raw) => return Self::retry_pipe(file, *raw, task, cx),
             Self::SocketRead(file, ptr, cap) =>
                 super::net::poll_local_recv(file.as_ref(), *ptr, *cap, cx.waker()),
             Self::SocketWrite(file, ptr, len) =>
@@ -900,13 +903,20 @@ fn resident_descriptor(a0: usize, a1: usize, a2: usize, a3: usize, nr: usize) ->
     }
     let hint = &mut task.get_trap_cx().repeat;
     if hint.kind == hal::trap::Repeat::FILE_IO {
-        if a0 != hint.fd_or_signo || a1 != hint.address || a2 != hint.data[0]
-            || !matches!(nr, 63 | 64 | 67 | 68)
-            || (nr == 64 || nr == 68) as usize != hint.data[1] { return -1; }
+        if a0 != hint.fd_or_signo || a1 != hint.address || a2 != hint.data[0] { return -1; }
         // SAFETY: the original descriptor pins this description and
         // its offset until a full trap. On UP, an IRQ, close, dup2,
         // remap or task change always discards FILE_IO first.
         let ext = unsafe { &*(hint.data[3] as *const crate::fs::ext4::Ext4File) };
+        if nr == SYSCALL_READV as usize {
+            if hint.data[1] != 2 || !(1..=2).contains(&a2) { return -1; }
+            let vm = task.get_vm_space().lock();
+            // SAFETY: identical iovec address/count and a live file.
+            // Every element is reloaded and its destination rechecked.
+            return unsafe { ext.readv_resident(&vm, hint.extra, a2) }.unwrap_or(-1);
+        }
+        if !matches!(nr, 63 | 64 | 67 | 68)
+            || (nr == 64 || nr == 68) as usize != hint.data[1] { return -1; }
         return unsafe { ext.repeat_transfer(hint.extra, a2, a3, nr) }.unwrap_or(-1);
     }
     if matches!(nr, 62..=64 | 67..=68) {
@@ -953,7 +963,7 @@ fn resident_descriptor(a0: usize, a1: usize, a2: usize, a3: usize, nr: usize) ->
 // another resident operation. No resident operation replaces a PTE.
 #[cfg(not(feature = "smp"))]
 #[inline(always)]
-fn resident_name<'a>(task: &'a TaskControlBlock, hint: &'a mut hal::trap::Repeat,
+fn resident_name<'a>(task: &'a TaskControlBlock, hint: &mut hal::trap::Repeat,
     addr: usize) -> Option<&'a [u64; 8]>
 {
     let offset = addr & (PAGE_SIZE - 1);
@@ -962,6 +972,9 @@ fn resident_name<'a>(task: &'a TaskControlBlock, hint: &'a mut hal::trap::Repeat
     if base == 0 { return None; }
     if hint.address != base {
         if !task.get_vm_space().lock().resident_input(addr, 64) { return None; }
+        // A full entry clears address. Even unlink must discard the
+        // previous slice's creation attributes before caching a new page.
+        if hint.address == 0 { hint.data[2] = 0; }
         hint.address = base;
     }
     // SAFETY: the 64 bytes are aligned, on one readable user page.
@@ -980,8 +993,10 @@ fn resident_create(task: &TaskControlBlock, hint: &mut hal::trap::Repeat, addr: 
     let words = resident_name(task, hint, addr)?;
     if !crate::mm::allocator::heap_allocator::metadata_headroom() { return None; }
     task.fd_table.lock().install_tmp(flags.into(), || {
-        dentry::create_cached(words, task.euid() as u32, flags,
-            |parent| creation_attrs(task, mode, InodeMode::FILE, parent))
+        dentry::create_cached(words, flags, mode, &mut hint.data, |parent| {
+            let (effective, gid) = creation_attrs(task, mode, InodeMode::FILE, parent);
+            (effective, task.euid() as u32, gid)
+        })
     })
 }
 
@@ -2471,6 +2486,11 @@ fn try_vector<const WRITE: bool>(fd: usize, iov: usize, count: usize) -> Option<
                 Ok(file) => file,
                 Err(e) => return Some(Err(e)),
             };
+            if !WRITE && count <= 2 {
+                if let Some(ext) = file.downcast_ref::<crate::fs::ext4::Ext4File>() {
+                    if let Some(n) = ext.try_readv(task, fd, iov, count) { return Some(Ok(n)); }
+                }
+            }
             vector_dispatch::<WRITE>(task, file.as_ref(), iov, count)
                 .map(|result| result.map(|n| n as isize))
         });

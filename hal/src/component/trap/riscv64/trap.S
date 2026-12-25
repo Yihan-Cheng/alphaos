@@ -167,7 +167,7 @@ __trap_resident:
     # lseek/read/write and positional read/write
     addi t0, a7, -62
     beqz t0, .Lfile_seek
-    li t1, 3
+    li t1, 4                       # includes readv
     bltu t0, t1, .Lresident_call
     addi t0, a7, -67
     li t1, 2
@@ -242,19 +242,28 @@ __trap_resident:
     ld a0, 10*8(sp)
     j .Lidentity_miss
 
-# SEEK_SET on the same pinned description. No other syscall that can
+# SEEK_SET/SEEK_CUR on the same pinned description. No other syscall that can
 # replace it is admitted by the FILE_IO entry. Do not cache the position.
 .Lfile_seek:
     ld t0, {recipe}+8(sp)
     li t1, {file_io}
     bne t0, t1, .Lresident_call
-    bnez a2, .Lidentity_miss
-    bltz a1, .Lidentity_miss
     ld t0, {recipe}(sp)
     bne a0, t0, .Lidentity_miss
     ld t1, {recipe}+48(sp)
-    sd a1, 0(t1)
-    mv a0, a1
+    mv t0, a1
+    beqz a2, .Lseek_store
+    addi t0, a2, -1
+    bnez t0, .Lidentity_miss
+    # SEEK_CUR with a non-negative current position. Negative sums
+    # include all possible signed overflows. Keep original args on miss.
+    ld t0, 0(t1)
+    bltz t0, .Lidentity_miss
+    add t0, t0, a1
+.Lseek_store:
+    bltz t0, .Lidentity_miss
+    sd t0, 0(t1)
+    mv a0, t0
     csrr t0, sepc
     addi t0, t0, 4
     csrw sepc, t0

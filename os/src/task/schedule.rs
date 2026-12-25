@@ -182,21 +182,15 @@ fn poll_slice(task: &Arc<TaskControlBlock>, cx: &mut Context<'_>)
     use core::sync::atomic::Ordering;
     let current: &TaskControlBlock = task;
     let slot = task.slice.exclusive_access();
-    let resumed = if let SliceState::Pipe(..) = slot {
-        // Move the pin through retry_pipe, which rechecks the destination
-        // and handles fanotify, signal interruption and task state exactly
-        // as on the general path. A spurious wake restores the same pin.
-        let SliceState::Pipe(a0, file, raw) = core::mem::replace(slot, SliceState::Idle)
-            else { unreachable!() };
-        let op = StreamIo::PipeRead(file, raw);
-        match op.retry_pipe(current, cx) {
-            Poll::Ready(result) => Some((a0, result)),
-            Poll::Pending => {
-                let StreamIo::PipeRead(file, raw) = op else { unreachable!() };
-                *slot = SliceState::Pipe(a0, file, raw);
-                return Poll::Pending;
-            }
-        }
+    let resumed = if let SliceState::Pipe(saved, file, raw) = slot {
+        // Retry in place. Only this poller can touch the slot. A spurious
+        // wake retains exactly the same file pin and raw coordinates, and
+        // no path retains a borrow across Pending. On completion close
+        // the pin before checking for preemption or returning to userspace.
+        let old_a0 = *saved;
+        let result = core::task::ready!(StreamIo::retry_pipe(file, *raw, current, cx));
+        *slot = SliceState::Idle;
+        Some((old_a0, result))
     } else if let SliceState::Waiting(saved, op) = slot {
         let old_a0 = *saved;
         let result = match op {

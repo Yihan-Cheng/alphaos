@@ -177,7 +177,7 @@ __trap_resident:
     # lseek/read/write and positional read/write
     addi.d $t0, $a7, -62
     beqz $t0, .Lfile_seek
-    ori $t1, $zero, 3
+    ori $t1, $zero, 4             # includes readv
     bltu $t0, $t1, .Lresident_call
     addi.d $t0, $a7, -67
     ori $t1, $zero, 2
@@ -261,13 +261,21 @@ __trap_resident:
     ld.d $t0, $sp, {recipe}+8
     ori $t1, $zero, {file_io}
     bne $t0, $t1, .Lresident_call
-    bnez $a2, .Lidentity_miss
-    bltz $a1, .Lidentity_miss
     ld.d $t0, $sp, {recipe}
     bne $a0, $t0, .Lidentity_miss
     ld.d $t1, $sp, {recipe}+48
-    st.d $a1, $t1, 0
-    move $a0, $a1
+    move $t0, $a1
+    beqz $a2, .Lseek_store
+    addi.d $t0, $a2, -1
+    bnez $t0, .Lidentity_miss
+    # SEEK_CUR. Check the current position and sum before storing.
+    ld.d $t0, $t1, 0
+    bltz $t0, .Lidentity_miss
+    add.d $t0, $t0, $a1
+.Lseek_store:
+    bltz $t0, .Lidentity_miss
+    st.d $t0, $t1, 0
+    move $a0, $t0
     csrrd $t0, ERA
     addi.d $t0, $t0, 4
     csrwr $t0, ERA

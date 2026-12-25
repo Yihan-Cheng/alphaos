@@ -116,6 +116,57 @@ impl Ext4File {
         hint.kind = hal::trap::Repeat::FILE_IO;
     }
 
+    // Keep the descriptor and the *array mapping* across short readv
+    // calls, never its mutable contents or the output translations.
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn try_readv(&self, task: &crate::task::task::TaskControlBlock,
+        fd: usize, iov: usize, count: usize) -> Option<isize>
+    {
+        if !(1..=2).contains(&count) || !self.regular_io(false) { return None; }
+        let vm = task.get_vm_space().lock();
+        let array = vm.resident_buffer(iov, count * size_of::<crate::syscall::fs::IoVec>(), false)?;
+        // SAFETY: a readable single page covering both descriptors.
+        let n = unsafe { self.readv_resident(&vm, array, count)? };
+        self.remember_io(task, fd, iov, count, false, array);
+        // Distinguish the vector array from a scalar user buffer. A
+        // scalar read must never use this read-only translation.
+        task.get_trap_cx().repeat.data[1] = 2;
+        Some(n)
+    }
+
+    // Safety: the array translation must come from try_readv in this
+    // uninterrupted UP slice, with exactly the original descriptor count.
+    #[cfg(not(feature = "smp"))]
+    #[inline(never)]
+    pub(crate) unsafe fn readv_resident(&self, vm: &crate::mm::vm::UserVmSpace,
+        array: usize, count: usize) -> Option<isize>
+    {
+        use crate::syscall::fs::IoVec;
+        let mut fragments = [(0, 0); 4];
+        let mut used = 0;
+        let mut remaining = PAGE_SIZE;
+        for i in 0..count {
+            // SAFETY: the checked array holds one or two IoVec values.
+            // Copy every descriptor before the first output store.
+            let v = unsafe { (array as *const IoVec).add(i).read_unaligned() };
+            if v.len == 0 { continue; }
+            remaining = remaining.checked_sub(v.len)?;
+            let n = v.len.min(PAGE_SIZE - v.base % PAGE_SIZE);
+            fragments[used] = (vm.resident_buffer(v.base, n, true)?, n);
+            used += 1;
+            if v.len != n {
+                fragments[used] = (vm.resident_buffer(v.base + n, v.len - n, true)?, v.len - n);
+                used += 1;
+            }
+        }
+        let pos = self.pos();
+        // SAFETY: all output pages are pinned, writable and already
+        // dirty. No COW fault, I/O or allocation is needed in this call.
+        let n = unsafe { self.ext4_inode.as_ref()?.resident_readv(pos, &fragments[..used])? };
+        self.set_pos(pos + n);
+        Some(n as isize)
+    }
+
     // Safety: the direct-map translation and its length must come from
     // arm_io in this exact task's uninterrupted userspace slice.
     #[cfg(not(feature = "smp"))]
@@ -145,9 +196,14 @@ impl Ext4File {
             return None;
         }
         if nr == SYSCALL_LSEEK as usize {
-            if len != 0 || (addr as isize) < 0 { return None; }
-            self.set_pos(addr);
-            return Some(addr as isize);
+            let pos = match len {
+                0 => addr,
+                1 => self.pos().checked_add_signed(addr as isize)?,
+                _ => return None,
+            };
+            if pos > isize::MAX as usize { return None; }
+            self.set_pos(pos);
+            return Some(pos as isize);
         }
         let write = nr == SYSCALL_WRITE as usize || nr == SYSCALL_PWRITE as usize;
         let positioned = nr == SYSCALL_PREAD as usize || nr == SYSCALL_PWRITE as usize;

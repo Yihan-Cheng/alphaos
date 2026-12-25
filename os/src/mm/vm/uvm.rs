@@ -164,6 +164,14 @@ impl UserVmSpace {
         }
     }
 
+    // The last heap VMA is page-granular. Check the live break too:
+    // shrinking within the same page does not change the VMA or PTE.
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(crate) fn inside_brk(&self, start: usize, end: usize) -> bool {
+        start >= self.brk.start.0 && end <= self.brk.end.0
+    }
+
     /// Share only fully resident, privately owned pages with local
     /// streams. The caller holds the VM lock, has a single VM user, and
     /// reserves the queue before entry. No access fault or sleep here.

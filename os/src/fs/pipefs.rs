@@ -59,6 +59,10 @@ type PipeGuard<'a> = crate::sync::mutex::spin_mutex::MutexGuard<
     'a, PipeMeta, crate::sync::mutex::Spin,
 >;
 
+#[cfg(not(feature = "smp"))]
+#[repr(align(8))]
+struct PipeWord([u8; 8]);
+
 pub struct PipeMeta {
     is_write_closed: bool,
     is_read_closed: bool,
@@ -66,7 +70,7 @@ pub struct PipeMeta {
     // The first word for an already waiting reader can live beside its
     // notification. While occupied, the page/byte FIFO is always empty.
     #[cfg(not(feature = "smp"))]
-    word: [u8; 8],
+    word: PipeWord,
     #[cfg(not(feature = "smp"))]
     word_len: usize,
     #[cfg(not(feature = "smp"))]
@@ -89,7 +93,7 @@ impl PipeMeta {
         // The initial byte FIFO holds at least one word whenever this
         // slot can be used. Appending or splitting cannot need a grow.
         let n = self.word_len;
-        assert_eq!(self.ring_buffer.write_atomic(&self.word[..n]), n);
+        assert_eq!(self.ring_buffer.write_atomic(&self.word.0[..n]), n);
         self.word_len = 0;
     }
 
@@ -123,7 +127,7 @@ impl PipeInode {
             is_read_closed: false,
             ring_buffer: PageStream::new(len, 4096),
             #[cfg(not(feature = "smp"))]
-            word: [0; 8],
+            word: PipeWord([0; 8]),
             #[cfg(not(feature = "smp"))]
             word_len: 0,
             #[cfg(not(feature = "smp"))]
@@ -331,8 +335,24 @@ impl PollIo for PipeFile {
 
 impl PipeFile {
     #[cfg(not(feature = "smp"))]
-    #[inline]
+    #[inline(always)]
     pub(crate) fn retry_read(&self, task: &crate::task::task::TaskControlBlock,
+        waker: &Waker, raw: crate::mm::UserSliceRaw<u8>) -> Poll<Result<usize, SysError>>
+    {
+        // The FIFO can already contain a word for this waiter. Keep
+        // page transfer, shift accounting, and long copies out of the
+        // ordinary small read wake path. Validate the *whole* original
+        // destination before consuming anything, including on EOF.
+        if raw.range().1 >= 4 * crate::config::PAGE_SIZE {
+            return self.retry_large(task, waker, raw);
+        }
+        let dst = raw.ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
+        self.read_bytes(waker, dst.to_mut())
+    }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline(never)]
+    fn retry_large(&self, task: &crate::task::task::TaskControlBlock,
         waker: &Waker, raw: crate::mm::UserSliceRaw<u8>) -> Poll<Result<usize, SysError>>
     {
         use crate::config::PAGE_SIZE;
@@ -360,15 +380,11 @@ impl PipeFile {
     pub(crate) fn read_bytes(&self, waker: &Waker, buf: &mut [u8]) -> Poll<Result<usize, SysError>> {
         debug_assert!(self.operate && !buf.is_empty());
         let mut meta = self.pipe.pipe_meta.lock();
-        // Complete the short transfer directly after VM revalidation. A
-        // partial read or any writer waiting on capacity uses the ordinary
-        // path, under the same guard so no competing read can intervene.
         #[cfg(not(feature = "smp"))]
         if meta.word_len != 0 {
             let n = meta.word_len;
             if n <= buf.len() && meta.write_waker.first.is_none() {
-                crate::utils::ring_buffer::copy_segment(&mut buf[..n], &meta.word[..n]);
-                meta.word_len = 0;
+                Self::take_word(&mut meta, buf, n);
                 return Poll::Ready(Ok(n));
             }
             return Self::read_ready(meta, buf);
@@ -384,6 +400,33 @@ impl PipeFile {
         }
         meta.read_waker.register(waker);
         Poll::Pending
+    }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    fn take_word(meta: &mut PipeMeta, buf: &mut [u8], n: usize) {
+        Self::copy_word(&mut buf[..n], &meta.word.0[..n]);
+        meta.word_len = 0;
+    }
+
+    // Use exact-width accesses only when both endpoints allow them.
+    // The general copy also handles odd sizes and misaligned pointers.
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    fn copy_word(dst: &mut [u8], src: &[u8]) {
+        assert_eq!(dst.len(), src.len());
+        let align = dst.as_ptr() as usize | src.as_ptr() as usize;
+        // SAFETY: both disjoint byte slices have exactly the width of
+        // the integer being copied. These branches check both alignments.
+        unsafe {
+            match src.len() {
+                1 => dst[0] = src[0],
+                2 if align & 1 == 0 => dst.as_mut_ptr().cast::<u16>().write(src.as_ptr().cast::<u16>().read()),
+                4 if align & 3 == 0 => dst.as_mut_ptr().cast::<u32>().write(src.as_ptr().cast::<u32>().read()),
+                8 if align & 7 == 0 => dst.as_mut_ptr().cast::<u64>().write(src.as_ptr().cast::<u64>().read()),
+                _ => dst.copy_from_slice(src),
+            }
+        }
     }
 
     #[inline(never)]
@@ -411,7 +454,7 @@ impl PipeFile {
             && meta.read_waker.more.is_empty() && meta.empty() && self.pipe.inner.size() > 8
         {
             meta.shifted.clear();
-            crate::utils::ring_buffer::copy_segment(&mut meta.word[..buf.len()], buf);
+            Self::copy_word(&mut meta.word.0[..buf.len()], buf);
             meta.word_len = buf.len();
             let w = meta.read_waker.first.take().unwrap();
             drop(meta);

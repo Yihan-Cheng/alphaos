@@ -548,23 +548,26 @@ impl Inbox {
 
     #[cfg(not(feature = "smp"))]
     pub(super) fn receive_pages(&self, vm: &mut UserVmSpace, ptr: usize, cap: usize) -> Option<usize> {
-        // Fault the leading page before testing the tail. At this
-        // point no queue guard is held and no datagram was consumed.
-        let len = {
-            let state = self.state.lock();
-            if state.first_source.is_some() || state.ring.used != 0 { return None; }
-            let pending = &state.datagrams.front()?.data;
-            let DatagramData::Pages(packet) = pending else { return None; };
-            let len = packet.len;
-            if len > cap { return None; }
-            len
-        };
-        // Validate the edges without holding the queue across page
-        // faults. A failed preflight never consumes the datagram.
+        // Repeated receivers normally have a writable header page.
+        // Keep the queue locked while using its resident translation.
+        // On a faultable edge, release the queue before entering the VM
+        // fault path. No bytes have been consumed on a failed preflight.
+        let mut state = self.state.lock();
+        if state.first_source.is_some() || state.ring.used != 0 { return None; }
+        let DatagramData::Pages(front) = &state.datagrams.front()?.data else { return None; };
+        let len = front.len;
+        if len > cap { return None; }
         let tail = len % PAGE_SIZE;
         let middle = len - PAGE_SIZE - tail;
-        let head = UserSliceRaw::new(ptr as *mut u8, PAGE_SIZE).ensure_write(vm)?;
-        let mut state = self.state.lock();
+        let head = match vm.resident_buffer(ptr, PAGE_SIZE, true) {
+            Some(alias) => alias,
+            None => {
+                drop(state);
+                UserSliceRaw::new(ptr as *mut u8, PAGE_SIZE).ensure_write(vm)?;
+                state = self.state.lock();
+                vm.resident_buffer(ptr, PAGE_SIZE, true)?
+            }
+        };
         let DatagramData::Pages(front) = &state.datagrams.front()?.data else { return None; };
         let reuse_tail = tail != 0 && front.len == len
             && state.tail.matches(&front.body, vm, ptr + len - tail, tail);
@@ -580,7 +583,10 @@ impl Inbox {
         let DatagramData::Pages(packet) = pending else { return None; };
         debug_assert_eq!(packet.body.len(), middle + usize::from(tail != 0) * PAGE_SIZE);
         packet.body.receive_prefix(vm, ptr + PAGE_SIZE, middle)?;
-        crate::utils::fast_copy(head.to_mut(), &packet.head);
+        // Only complete pages strictly after head were replaced. The
+        // caller's VM lock holds the validated translation throughout.
+        let dst = unsafe { core::slice::from_raw_parts_mut(head as *mut u8, PAGE_SIZE) };
+        crate::utils::fast_copy(dst, &packet.head);
         if let Some(end) = end {
             // Bytes outside the datagram are private to the sender.
             // Do not expose them or overwrite the receiver's suffix.
@@ -615,11 +621,19 @@ impl Inbox {
     // Only the fixed FIFO prefix is eligible. Popping a general
     // datagram could free a frame or buffer with interrupts masked.
     #[cfg(not(feature = "smp"))]
+    #[inline]
     pub(super) fn pop_resident(&self, dst: &mut [u8]) -> Option<(usize, IpEndpoint)> {
         let mut state = self.state.lock();
-        if state.shutdown != 0 || state.first_source.is_some() || state.ring.used == 0 {
-            return None;
+        if state.shutdown != 0 { return None; }
+        if let Some(source) = state.first_source {
+            let len = state.first_len as usize;
+            let n = len.min(dst.len());
+            copy_segment(&mut dst[..n], &state.first_data.0[..n]);
+            state.first_source = None;
+            state.bytes -= len;
+            return Some((n, source));
         }
+        if state.ring.used == 0 { return None; }
         let (n, peer, len) = state.ring.pop(dst, dst.len())?;
         state.bytes -= len;
         Some((n, peer))

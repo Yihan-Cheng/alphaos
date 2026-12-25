@@ -353,8 +353,11 @@ impl PageRun {
         use hal::{addr::{VirtAddr, VirtAddrHal}, pagetable::MapPerm};
         if len == 0 || len > self.len() || (addr | len) % PAGE_SIZE != 0 { return false; }
         let Some(area) = vm.get_area_ref(VirtAddr(addr)) else { return false; };
-        if area.vma_type != UserVmAreaType::Mmap || !area.map_flags.is_empty()
-            || matches!(area.file, UserVmFile::Shm(_)) || addr + len > area.range_va.end.0
+        let Some(end) = addr.checked_add(len) else { return false; };
+        if !matches!(area.vma_type, UserVmAreaType::Mmap | UserVmAreaType::Heap)
+            || (area.vma_type == UserVmAreaType::Heap && !vm.inside_brk(addr, end))
+            || !area.map_flags.is_empty()
+            || matches!(area.file, UserVmFile::Shm(_)) || end > area.range_va.end.0
             || area.map_perm != (MapPerm::U | MapPerm::R | MapPerm::W) { return false; }
         let mut vpn = VirtAddr(addr).floor();
         let mut rest = &self.entries[..len / PAGE_SIZE];
@@ -512,8 +515,8 @@ impl DeliveredTail {
         if len < PAGE_SIZE / 2 || IDLE_PAGES.load(Ordering::Relaxed) >= 512 { return; }
         use crate::mm::vm::UserVmAreaType;
         let Some(area) = vm.get_area_ref(hal::addr::VirtAddr(addr)) else { return; };
-        if area.vma_type != UserVmAreaType::Mmap || !area.file.is_none()
-            || !area.map_flags.is_empty() { return; }
+        if !matches!(area.vma_type, UserVmAreaType::Mmap | UserVmAreaType::Heap)
+            || !area.file.is_none() || !area.map_flags.is_empty() { return; }
         let Some(page) = PageRun::capture_private(vm, addr, PAGE_SIZE) else { return; };
         if let Ok(page) = alloc::sync::Arc::try_new(page) {
             self.dest.retain(page);

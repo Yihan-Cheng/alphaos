@@ -312,6 +312,50 @@ impl PageCache {
         Some(())
     }
 
+    /// Gather from at most two adjacent cache pages into verified RAM
+    /// fragments. Validate the entire source before the first user store.
+    /// Safety: each non-empty fragment is a writable, single-page direct
+    /// mapping under a live VM guard. Its range may overlap any other one.
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(crate) unsafe fn read_fragments(&self, offset: usize, dst: &[(usize, usize)]) -> Option<usize> {
+        let len = dst.iter().map(|&(_, len)| len).sum::<usize>();
+        if len == 0 || len > PAGE_SIZE || len > self.end().saturating_sub(offset)
+            || offset > isize::MAX as usize - len { return None; }
+        let first = offset / PAGE_SIZE;
+        let last = (offset + len - 1) / PAGE_SIZE;
+        let direct = self.direct.rlock();
+        let pages = direct.get(first..=last)?;
+        if pages.iter().any(Option::is_none) { return None; }
+
+        let mut pos = offset % PAGE_SIZE;
+        for &(mut user, mut left) in dst {
+            while left != 0 {
+                let page = pages[pos / PAGE_SIZE].as_deref().unwrap();
+                let within = pos % PAGE_SIZE;
+                let n = left.min(PAGE_SIZE - within);
+                // User buffers may alias each other, the iovec array,
+                // or a writable mapping of the file being read.
+                if user.wrapping_sub(hal::constant::Constant::KERNEL_ADDR_SPACE.start)
+                    / PAGE_SIZE == page.ppn().0 {
+                    page.frame.range_ppn.get_slice_mut::<u8>()
+                        .copy_within(within..within + n, user % PAGE_SIZE);
+                    page.set_dirty();
+                } else {
+                    let src = &page.get_slice::<u8>()[within..within + n];
+                    // SAFETY: construct only one checked fragment at a
+                    // time, in vector order, with a disjoint source page.
+                    let out = unsafe { core::slice::from_raw_parts_mut(user as *mut u8, n) };
+                    copy_resident(out, src);
+                }
+                pos += n;
+                user += n;
+                left -= n;
+            }
+        }
+        Some(len)
+    }
+
     // Sequential extension of a cache-only file. The common first write
     // to a new page used to search the direct index twice and then walk
     // the ordered map once for lookup and once again for insertion.

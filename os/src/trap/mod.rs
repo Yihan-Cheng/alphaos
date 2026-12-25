@@ -450,7 +450,7 @@ pub fn trap_return(task: &TaskControlBlock, repeat_identity: bool, allow_checked
             Repeat::LOCAL_IO => matches!(cx.syscall_id(),
                 fast_nr::SYSCALL_SENDTO | fast_nr::SYSCALL_RECVFROM),
             Repeat::FILE_IO => matches!(cx.syscall_id(),
-                fast_nr::SYSCALL_READ | fast_nr::SYSCALL_WRITE |
+                fast_nr::SYSCALL_READ | fast_nr::SYSCALL_WRITE | fast_nr::SYSCALL_READV |
                 fast_nr::SYSCALL_PREAD | fast_nr::SYSCALL_PWRITE),
             0 => match cx.syscall_id() {
                 fast_nr::SYSCALL_UNLINKAT | fast_nr::SYSCALL_CLOSE => cx.ret_nth(0) == 0,
