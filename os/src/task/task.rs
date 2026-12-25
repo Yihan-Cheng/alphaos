@@ -198,6 +198,10 @@ pub struct TaskControlBlock {
     pub vfork_waker: UPSafeCell<Option<Waker>>,
     /// waker for waiting on events
     pub waker: UPSafeCell<Option<Waker>>,
+    // Only the outer poller and its suspended UP run_slice may own this
+    // continuation. Signal delivery and wakeups never access it.
+    #[cfg(not(feature = "smp"))]
+    pub(super) slice: UPSafeCell<schedule::SliceState>,
     /// address of task's thread ID
     pub tid_address: UPSafeCell<TidAddress>,
     /// time recorder for a task
@@ -655,6 +659,8 @@ impl TaskControlBlock {
                 )
             ),
             waker: UPSafeCell::new(None),
+            #[cfg(not(feature = "smp"))]
+            slice: UPSafeCell::new(schedule::SliceState::Idle),
             vfork_waker: UPSafeCell::new(None),
             tid_address: UPSafeCell::new(TidAddress::new()),
             time_recorder: UPSafeCell::new(TimeRecorder::new()),
@@ -838,6 +844,8 @@ impl TaskControlBlock {
             tgid,
             trap_context: UPSafeCell::new(self.get_trap_cx().fork_context()),
             waker: UPSafeCell::new(None),
+            #[cfg(not(feature = "smp"))]
+            slice: UPSafeCell::new(schedule::SliceState::Idle),
             vfork_waker,
             tid_address: UPSafeCell::new(TidAddress::new()),
             time_recorder: UPSafeCell::new(TimeRecorder::new()),

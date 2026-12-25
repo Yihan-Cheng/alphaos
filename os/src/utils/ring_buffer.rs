@@ -127,6 +127,12 @@ impl RingBuffer {
         n
     }
 
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(crate) fn room_without_growth(&self) -> usize {
+        self.arr.len() - self.used
+    }
+
     #[inline]
     pub fn write(&mut self, buf: &[u8]) -> usize {
         self.write_inner(buf, false)

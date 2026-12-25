@@ -47,6 +47,10 @@ pub struct TmpInode {
     // extension, including when the last mapping or xattr disappears.
     #[cfg(not(feature = "smp"))]
     private_leaf: core::sync::atomic::AtomicBool,
+    // Number of logical zero bytes at EOF still uninitialized in first.
+    // Protected by first, or by unique ownership during recycling.
+    #[cfg(not(feature = "smp"))]
+    zero_tail: core::sync::atomic::AtomicU16,
 }
 
 const _: () = assert!(size_of::<TmpInode>() + 2 * size_of::<usize>() <= 256);
@@ -55,6 +59,24 @@ unsafe impl Send for TmpInode {}
 unsafe impl Sync for TmpInode {}
 
 impl TmpInode {
+    // Called with the first-run lock held. Materialize before any direct
+    // read, overwrite or promotion. The reservation always covers full EOF.
+    #[inline]
+    fn materialize(&self, run: &crate::mm::FrameTracker) {
+        #[cfg(not(feature = "smp"))]
+        {
+            use core::sync::atomic::Ordering;
+            let tail = self.zero_tail.load(Ordering::Relaxed) as usize;
+            if tail != 0 {
+                let end = self.inner.size();
+                crate::utils::fast_zero(&mut run.range_ppn.get_slice_mut::<u8>()[end-tail..end]);
+                self.zero_tail.store(0, Ordering::Relaxed);
+            }
+        }
+        #[cfg(feature = "smp")]
+        let _ = run;
+    }
+
     fn page_cache(&self) -> &Arc<PageCache> {
         if let Some(cache) = self.cache.get() {
             return cache;
@@ -67,6 +89,7 @@ impl TmpInode {
             self.private_leaf.store(false, core::sync::atomic::Ordering::Relaxed);
             let cache = Arc::new(PageCache::new());
             if let Some(mut run) = first.take() {
+                self.materialize(&run);
                 let size = self.inner.size();
                 let data = run.range_ppn.get_slice_mut::<u8>();
                 if size < data.len() {
@@ -122,6 +145,8 @@ impl TmpInode {
             inner: InodeInner::new(Some(super_block), mode, 0),
             #[cfg(not(feature = "smp"))]
             private_leaf: core::sync::atomic::AtomicBool::new(quota.is_none() && seals.is_none()),
+            #[cfg(not(feature = "smp"))]
+            zero_tail: core::sync::atomic::AtomicU16::new(0),
             quota,
             cache: spin::Once::new(),
             first: SpinLock::new(None),
@@ -139,13 +164,17 @@ impl TmpInode {
         *links == 0
     }
 
-    // A miss must leave both the link count and the storage untouched.
+    // Transfer the run out of the private inode, keeping the allocator
+    // off the directory update path. Outer None is a miss, inner None
+    // is a successfully retired empty file.
     #[cfg(not(feature = "smp"))]
     #[inline(always)]
-    pub(crate) fn retire_last_link(&mut self) -> bool {
-        if *self.inner.nlink.get_mut() != 1 || !self.retire_leaf() { return false; }
+    pub(crate) fn take_last_link(&mut self) -> Option<Option<crate::mm::FrameTracker>> {
+        if *self.inner.nlink.get_mut() != 1 || !*self.private_leaf.get_mut() { return None; }
+        debug_assert!(self.quota.is_none() && self.cache.get_mut().is_none()
+            && self.memfd.is_none() && self.extras.get_mut().is_none());
         *self.inner.nlink.get_mut() = 0;
-        true
+        Some(self.first.get_mut().take())
     }
 
     #[cfg(not(feature = "smp"))]
@@ -172,6 +201,7 @@ impl TmpInode {
     pub(crate) fn reset_leaf(&mut self, mount: &Arc<dyn SuperBlock>, mode: InodeMode, uid: u32, gid: u32) {
         // All optional storage is empty by retire_leaf's contract. Replace
         // the complete identity, timestamps, owner, length and permissions.
+        *self.zero_tail.get_mut() = 0;
         self.inner.reset_regular(mount, mode, uid, gid);
     }
 
@@ -437,6 +467,7 @@ impl TmpInode {
             if end_pos <= 4 * PAGE_SIZE {
                 let first = self.first.lock();
                 if let Some(frame) = first.as_ref() {
+                    self.materialize(frame);
                     let src = frame.range_ppn.get_slice::<u8>();
                     crate::utils::fast_copy(&mut buf[..max_read], &src[offset..end_pos]);
                     return max_read;
@@ -486,9 +517,9 @@ impl TmpInode {
 
     #[cfg(not(feature = "smp"))]
     #[inline(always)]
-    pub(super) fn try_write_resident(&self, buf: &[u8]) -> bool {
+    pub(super) fn try_write_resident(&self, buf: &[u8], copy: usize) -> bool {
         self.private_leaf.load(core::sync::atomic::Ordering::Relaxed)
-            && self.inner.size() == 0 && self.try_first_write(buf)
+            && self.inner.size() == 0 && self.try_first_write(buf, copy)
     }
 
     // On UP the monotonic private-leaf flag is cleared *before* cache
@@ -497,7 +528,7 @@ impl TmpInode {
     // this check and installing the first run under its ordinary lock.
     #[cfg(not(feature = "smp"))]
     #[inline(always)]
-    fn try_first_write(&self, buf: &[u8]) -> bool {
+    fn try_first_write(&self, buf: &[u8], copy: usize) -> bool {
         let n = buf.len();
         debug_assert!(n.wrapping_sub(1) < 4 * PAGE_SIZE && self.inner.size() == 0);
         let mut first = self.first.lock();
@@ -506,7 +537,14 @@ impl TmpInode {
         let Some(run) = crate::mm::allocator::try_short_run(n.div_ceil(PAGE_SIZE)) else {
             return false;
         };
-        crate::utils::fast_copy(&mut run.range_ppn.get_slice_mut::<u8>()[..n], buf);
+        // Real storage for every byte, even when a verified source tail
+        // can be represented lazily. No change to blocks or allocation errors.
+        debug_assert!(copy <= n);
+        if copy != 0 {
+            crate::utils::fast_copy(&mut run.range_ppn.get_slice_mut::<u8>()[..copy], &buf[..copy]);
+        }
+        const _: () = assert!(4 * PAGE_SIZE <= u16::MAX as usize);
+        self.zero_tail.store((n - copy) as u16, core::sync::atomic::Ordering::Relaxed);
         *first = Some(run);
         self.inner.set_size(n);
         true
@@ -526,7 +564,7 @@ impl TmpInode {
             && self.private_leaf.load(core::sync::atomic::Ordering::Relaxed)
             && self.inner.size() == 0
         {
-            if self.try_first_write(buf) { return Ok(buf.len()); }
+            if self.try_first_write(buf, buf.len()) { return Ok(buf.len()); }
             return self.write_slow(offset, buf);
         }
         self.write_existing(offset, buf)
@@ -548,6 +586,7 @@ impl TmpInode {
             // copied bytes. Zero any gap before publishing a longer size.
             if self.cache.get().is_none() {
                 if let Some(run) = first.as_ref() {
+                    self.materialize(run);
                     let finish = offset + end;
                     let dst = run.range_ppn.get_slice_mut::<u8>();
                     if finish <= dst.len() {
@@ -632,7 +671,9 @@ impl TmpInode {
                 // fallocate and mmap all promote through page_cache(). Only
                 // initialize newly visible bytes, including gaps before writes.
                 let size = self.inner.size();
-                let dst = first.as_ref().unwrap().range_ppn.get_slice_mut::<u8>();
+                let run = first.as_ref().unwrap();
+                self.materialize(run);
+                let dst = run.range_ppn.get_slice_mut::<u8>();
                 if size < offset {
                     crate::utils::fast_zero(&mut dst[size..offset]);
                 }
@@ -715,8 +756,6 @@ impl Inode for TmpInode {
     fn supports_borrowed_stream(&self) -> bool { true }
 
     fn as_tmp(&self) -> Option<&TmpInode> { Some(self) }
-    #[cfg(not(feature = "smp"))]
-    fn unique_tmp(&mut self) -> Option<&mut TmpInode> { Some(self) }
 
     fn inode_inner(&self) -> &InodeInner {
         &self.inner

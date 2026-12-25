@@ -9,6 +9,8 @@ use crate::{fs::vfs::Inode, sync::mutex::SpinRwLock};
 use alloc::{collections::btree_map::BTreeMap, sync::{Arc, Weak}, vec::Vec};
 
 use super::page::{Page, PAGE_SIZE};
+#[cfg(not(feature = "smp"))]
+use hal::{addr::RangePPNHal, constant::ConstantsHal};
 
 // Only files with persistent backing may register for reclaim.
 static DISK_CACHES: crate::sync::mutex::SpinNoIrqLock<Vec<Weak<PageCache>>> =
@@ -46,6 +48,42 @@ pub fn reclaim_all_disk_cache() -> usize {
 
 const DIRECT_MAX_PAGES: usize = 4096; // 16 MiB direct O(1) index
 
+// For one already verified page, there is no second page to split or
+// remainder to handle on a complete word/vector transfer. Other lengths,
+// alignments and CPU configurations retain the general copying routine.
+#[cfg(not(feature = "smp"))]
+#[inline(always)]
+fn copy_resident(dst: &mut [u8], src: &[u8]) {
+    let len = dst.len();
+    assert_eq!(len, src.len());
+    #[cfg(target_arch = "riscv64")]
+    if len >= 128 && (len | dst.as_ptr() as usize | src.as_ptr() as usize) & 7 == 0 {
+        unsafe extern "C" {
+            fn alpha_copy_rv64(dst: *mut u8, src: *const u8, len: usize);
+        }
+        // SAFETY: positive whole words in disjoint aligned RAM ranges.
+        unsafe { alpha_copy_rv64(dst.as_mut_ptr(), src.as_ptr(), len); }
+        return;
+    }
+    #[cfg(target_arch = "loongarch64")]
+    if len >= 512 && len <= PAGE_SIZE && len & 31 == 0 {
+        let caps: usize;
+        unsafe {
+            core::arch::asm!("cpucfg {}, {}", out(reg) caps, in(reg) 2usize, options(nostack, nomem));
+        }
+        if caps & 0xc0 == 0xc0 {
+            unsafe extern "C" {
+                fn alpha_bulk_la64(dst: *mut u8, src: *const u8, len: usize);
+            }
+            // SAFETY: positive whole vectors, at most one page. Use
+            // the ordinary helper that saves and restores LASX state.
+            unsafe { alpha_bulk_la64(dst.as_mut_ptr(), src.as_ptr(), len); }
+            return;
+        }
+    }
+    crate::utils::fast_copy(dst, src);
+}
+
 pub struct PageCache {
     /// from file offset(should be page aligned)
     /// to the cached page
@@ -57,6 +95,11 @@ pub struct PageCache {
     /// notice that it may need to update when 
     /// cache write, as it may lead to expand the file
     end: AtomicUsize,
+    // Only for newly created UP snapshot-root files. While true, the
+    // direct array is the complete set of pages, all dirty. Publish
+    // the ordered index once, before exposing the tree to any caller.
+    #[cfg(not(feature = "smp"))]
+    dense: core::sync::atomic::AtomicBool,
 }
 
 impl PageCache {
@@ -66,11 +109,43 @@ impl PageCache {
             pages: SpinRwLock::new(BTreeMap::new()),
             direct: SpinRwLock::new(Vec::new()),
             end: AtomicUsize::new(0usize),
+            #[cfg(not(feature = "smp"))]
+            dense: core::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn new_dense() -> Self {
+        let mut cache = Self::new();
+        *cache.dense.get_mut() = true;
+        cache
+    }
+
+    #[inline]
+    fn require_tree(&self) {
+        #[cfg(not(feature = "smp"))]
+        if self.dense.load(Ordering::Relaxed) { self.publish_tree(); }
+    }
+
+    // No tree references can exist until this one-way transition.
+    // Preserve the exact Page and frame objects, including any aliases.
+    #[cfg(not(feature = "smp"))]
+    #[inline(never)]
+    fn publish_tree(&self) {
+        let direct = self.direct.rlock();
+        let mut tree = self.pages.wlock();
+        debug_assert!(tree.is_empty());
+        let mut tail = tree.upper_bound_mut::<usize>(core::ops::Bound::Unbounded);
+        for (index, slot) in direct.iter().enumerate() {
+            let page = slot.as_ref().expect("dense cache hole");
+            tail.insert_before(index * PAGE_SIZE, page.clone()).unwrap();
+        }
+        self.dense.store(false, Ordering::Release);
     }
 
     #[inline]
     pub fn set_direct(&self, offset: usize, page: &Arc<Page>) {
+        self.require_tree();
         let idx = offset / PAGE_SIZE;
         if idx < DIRECT_MAX_PAGES {
             let mut direct = self.direct.wlock();
@@ -84,6 +159,7 @@ impl PageCache {
     /// Forget a punched or truncated part of the optional index before
     /// dropping its backing pages. Both indices follow direct -> pages.
     pub(crate) fn forget_direct(&self, start: usize, end: usize) {
+        self.require_tree();
         let mut slots = self.direct.wlock();
         let hi = end.div_ceil(PAGE_SIZE).min(slots.len());
         let lo = (start / PAGE_SIZE).min(hi);
@@ -99,6 +175,7 @@ impl PageCache {
     // The tree is authoritative even if allocating the optional index fails.
     #[cfg(not(feature = "smp"))]
     pub(crate) fn index_written(&self, offset: usize, page: Arc<Page>) {
+        self.require_tree();
         let idx = offset / PAGE_SIZE;
         if idx >= DIRECT_MAX_PAGES { return; }
         let mut direct = self.direct.wlock();
@@ -187,6 +264,54 @@ impl PageCache {
         }
         Some(written)
     }
+    /// An in-page hit never allocates or goes to disk. Require the whole
+    /// request to fit. A miss must not update EOF or touch either buffer.
+    /// Safety: ram must be a valid direct-map address, accessible for len
+    /// bytes in the requested direction under the owning VM guard.
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    pub(crate) unsafe fn transfer_one(&self, offset: usize, ram: usize, len: usize, write: bool) -> Option<()> {
+        let end = self.end.load(Ordering::Acquire);
+        let within = offset % PAGE_SIZE;
+        if offset > end || len > PAGE_SIZE - within || (!write && len > end - offset) {
+            return None;
+        }
+        let direct = self.direct.rlock();
+        let page = direct.get(offset / PAGE_SIZE)?.as_deref()?;
+        // A shared mapping can point back into this exact frame. Falling
+        // through to fast_copy would treat two overlapping virtual aliases
+        // as disjoint. Use a single frame view and memmove semantics.
+        if ram.wrapping_sub(hal::constant::Constant::KERNEL_ADDR_SPACE.start) / PAGE_SIZE == page.ppn().0 {
+            let user = ram % PAGE_SIZE;
+            if len > PAGE_SIZE - user { return None; }
+            let (src, dst) = if write { (user, within) } else { (within, user) };
+            if src != dst {
+                page.frame.range_ppn.get_slice_mut::<u8>().copy_within(src..src + len, dst);
+            }
+            // A read into this writable shared mapping also changes the page.
+            if write || src != dst { page.set_dirty(); }
+            if write && offset + len > end { self.end.store(offset + len, Ordering::Release); }
+            return Some(());
+        }
+        // Build the exact disjoint ranges once. The complete file and
+        // user fragments were checked above and by resident_buffer.
+        if write {
+            let bytes = page.frame.range_ppn.get_slice_mut::<u8>();
+            let dst = bytes.get_mut(within..within + len)?;
+            // SAFETY: the VM and direct-index guards pin disjoint frames.
+            let src = unsafe { core::slice::from_raw_parts(ram as *const u8, len) };
+            copy_resident(dst, src);
+            page.set_dirty();
+            if offset + len > end { self.end.store(offset + len, Ordering::Release); }
+        } else {
+            let src = page.get_slice::<u8>().get(within..within + len)?;
+            // SAFETY: resident_buffer checked a writable user page.
+            let dst = unsafe { core::slice::from_raw_parts_mut(ram as *mut u8, len) };
+            copy_resident(dst, src);
+        }
+        Some(())
+    }
+
     // Sequential extension of a cache-only file. The common first write
     // to a new page used to search the direct index twice and then walk
     // the ordered map once for lookup and once again for insertion.
@@ -208,8 +333,13 @@ impl PageCache {
         if direct.len() != idx || direct.try_reserve(1).is_err() {
             return None;
         }
-        let mut tree = self.pages.wlock();
         if self.end() != base { return None; }
+        if self.dense.load(Ordering::Relaxed) {
+            direct.push(Some(new));
+            self.end.store(base + buf.len(), Ordering::Release);
+            return Some(buf.len());
+        }
+        let mut tree = self.pages.wlock();
         // A fallocate or a mapping may own a page even beyond EOF.
         // Do not replace that frame or split aliases in the cache.
         let alloc::collections::btree_map::Entry::Vacant(entry) = tree.entry(base)
@@ -233,6 +363,10 @@ impl PageCache {
     }
 
     fn evict_clean_unmapped(&self, limit: usize) -> usize {
+        // Every array-only page was dirtied at publication. Reclaim
+        // must neither allocate an index nor discard these frames.
+        #[cfg(not(feature = "smp"))]
+        if self.dense.load(Ordering::Relaxed) { return 0; }
         let mut removed = 0;
         let mut direct = self.direct.wlock();
         let mut pages = self.pages.wlock();
@@ -262,6 +396,7 @@ impl PageCache {
 
     /// get the cache inner
     pub fn get_pages(&self) -> &SpinRwLock<BTreeMap<usize, Arc<Page>>> {
+        self.require_tree();
         &self.pages
     }
     /// get the page at file offset
@@ -277,6 +412,7 @@ impl PageCache {
     }
     /// insert the page at file offset
     pub fn insert_page(&self, offset: usize, page: Arc<Page>) {
+        self.require_tree();
         assert!(offset % PAGE_SIZE == 0);
         let idx = offset / PAGE_SIZE;
         if idx < DIRECT_MAX_PAGES {
@@ -300,6 +436,7 @@ impl PageCache {
     }
     /// flush all dirty pages without holding the page cache lock across disk I/O
     pub fn flush(&self, inode: Arc<dyn Inode>) {
+        self.require_tree();
         let dirty_pages: Vec<(usize, Arc<Page>)> = {
             let pages = self.pages.rlock();
             pages.iter()
@@ -322,6 +459,17 @@ impl PageCache {
         if self.end() > tsize {
             let keep = tsize.div_ceil(PAGE_SIZE);
             let mut direct = self.direct.wlock();
+            #[cfg(not(feature = "smp"))]
+            if self.dense.load(Ordering::Relaxed) {
+                let removed = direct.len().saturating_sub(keep);
+                direct.truncate(keep);
+                let tail = tsize % PAGE_SIZE;
+                if tail != 0 {
+                    if let Some(Some(page)) = direct.get(keep - 1) { page.zero_tail(tail); }
+                }
+                self.end.store(tsize, Ordering::Release);
+                return removed;
+            }
             if direct.len() > keep {
                 direct.truncate(keep);
             }

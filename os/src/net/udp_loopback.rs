@@ -15,8 +15,7 @@ use super::{addr::LOCAL_IPV4, raw, socket::SocketWaiters, RCV_SHUTDOWN, SEND_SHU
 
 #[cfg(not(feature = "smp"))]
 use {
-    alloc::boxed::Box,
-    crate::{config::PAGE_SIZE, mm::{UserSliceRaw, UserVmSpace}, utils::page_stream::PageStream},
+    crate::{config::PAGE_SIZE, mm::{UserSliceRaw, UserVmSpace}, utils::page_stream::{DeliveredTail,LastRun,PageRun}},
 };
 
 const RX_BYTES: usize = 512 * 1024;
@@ -57,58 +56,50 @@ impl Default for InlineBytes {
     fn default() -> Self { Self([0; INLINE_DGRAM_CAP]) }
 }
 
-// A datagram is one queue entry, even when the receiver truncates
-// it. Keep the frequently modified header and trailing partial page
-// independent from the protected full pages in the middle.
+// Keep the frequently modified leading page separate. COW protects
+// the rest, including a partial last page. The last page is never mapped
+// to the receiver. Its logical byte count is private to this datagram.
 #[cfg(not(feature = "smp"))]
 struct PagePacket {
-    edges: Vec<u8>,
-    body: PageStream,
+    head: Vec<u8>,
+    body: Arc<PageRun>,
+    len: usize,
 }
 
 #[cfg(not(feature = "smp"))]
 impl PagePacket {
     fn snapshot(vm: &mut UserVmSpace, ptr: usize, len: usize,
-        spare: Option<Box<Self>>) -> Option<Box<Self>> {
-        let tail = len % PAGE_SIZE;
-        let middle = len - PAGE_SIZE - tail;
-        let mut packet = match spare {
-            Some(packet) => packet,
-            None => Box::try_new(Self {
-                edges: Vec::new(),
-                body: PageStream::new(BULK_SIZE, 0),
-            }).ok()?,
-        };
-        debug_assert!(packet.body.is_empty());
-        let need = PAGE_SIZE + tail;
-        if need > packet.edges.len() {
-            packet.edges.try_reserve_exact(need - packet.edges.len()).ok()?;
+        spare: Option<Vec<u8>>, previous: Option<Arc<PageRun>>) -> Option<Self> {
+        use hal::constant::{Constant, ConstantsHal};
+        let covered = len.next_multiple_of(PAGE_SIZE);
+        if covered > Constant::USER_ADDR_SPACE.end.checked_sub(ptr)? {
+            return None;
         }
-        packet.edges.resize(need, 0);
+        let mut head = spare.unwrap_or_default();
+        if head.len() != PAGE_SIZE {
+            head.try_reserve_exact(PAGE_SIZE).ok()?;
+            head.resize(PAGE_SIZE, 0);
+        }
         {
-            let head = UserSliceRaw::new(ptr as *const u8, PAGE_SIZE).ensure_read(vm)?;
-            crate::utils::fast_copy(&mut packet.edges[..PAGE_SIZE], head.to_ref());
+            let src = UserSliceRaw::new(ptr as *const u8, PAGE_SIZE).ensure_read(vm)?;
+            crate::utils::fast_copy(&mut head, src.to_ref());
         }
-        if tail != 0 {
-            let end = UserSliceRaw::new((ptr + len - tail) as *const u8, tail).ensure_read(vm)?;
-            crate::utils::fast_copy(&mut packet.edges[PAGE_SIZE..], end.to_ref());
-        }
-        // No borrowed userspace slice survives the PTE updates. The
-        // whole middle fits in one transfer (UDP payload <= 65507).
-        packet.body.transfer(vm, ptr + PAGE_SIZE, middle, true)?;
-        Some(packet)
+        // No borrow survives a PTE update. Only resident, private,
+        // validated pages enter the run. A miss uses ordinary copy I/O.
+        let size = covered - PAGE_SIZE;
+        let body = match previous {
+            Some(run) if run.matches(vm, ptr + PAGE_SIZE, size) => run,
+            _ => Arc::try_new(PageRun::capture(vm, ptr + PAGE_SIZE, size)?).ok()?,
+        };
+        Some(Self { head, body, len })
     }
 
-    fn copy_to(&mut self, dst: &mut [u8]) -> usize {
-        let len = dst.len().min(self.edges.len() + self.body.len());
+    fn copy_to(&self, dst: &mut [u8]) -> usize {
+        let len = dst.len().min(self.len);
         let first = len.min(PAGE_SIZE);
-        let n = self.body.len().min(len - first);
-        crate::utils::fast_copy(&mut dst[..first], &self.edges[..first]);
-        if n != 0 {
-            self.body.read(&mut dst[first..first + n]);
-        }
-        if first + n < len {
-            crate::utils::fast_copy(&mut dst[first + n..len], &self.edges[PAGE_SIZE..len - n]);
+        crate::utils::fast_copy(&mut dst[..first], &self.head[..first]);
+        if len > first {
+            self.body.copy_to(0, &mut dst[first..len]);
         }
         len
     }
@@ -118,7 +109,7 @@ enum DatagramData {
     Inline { len: u8, buf: InlineBytes },
     Heap(Vec<u8>),
     #[cfg(not(feature = "smp"))]
-    Pages(Box<PagePacket>),
+    Pages(PagePacket),
 }
 
 impl DatagramData {
@@ -165,7 +156,7 @@ impl DatagramData {
             Self::Inline { len, .. } => *len as usize,
             Self::Heap(b) => b.len(),
             #[cfg(not(feature = "smp"))]
-            Self::Pages(packet) => packet.edges.len() + packet.body.len(),
+            Self::Pages(packet) => packet.len,
         }
     }
 }
@@ -233,13 +224,17 @@ struct InboxState {
     datagrams: VecDeque<Datagram>,
     ring: PacketRing,
     bulk: Vec<Vec<u8>>,
-    // Never retain a reference to a sender frame after consumption.
-    // Up to one burst of empty packet shells, bounded independently
+    // Up to one burst of head buffers, bounded independently
     // of retained full-datagram buffers. No live frames in the pool.
     #[cfg(not(feature = "smp"))]
-    free_packets: [Option<Box<PagePacket>>; 8],
+    free_packets: [Option<Vec<u8>>; 8],
     #[cfg(not(feature = "smp"))]
     free_count: usize,
+    #[cfg(not(feature = "smp"))]
+    // At most one idle COW snapshot, charged against both global caps.
+    last_body: LastRun,
+    #[cfg(not(feature = "smp"))]
+    tail: DeliveredTail,
     bytes: usize,
     reader: SocketWaiters,
     writer: SocketWaiters,
@@ -351,18 +346,56 @@ pub(super) fn deliver_pages(
     let gen = PORTS_GEN.load(Ordering::Acquire);
     let queue = cache.lock().as_ref()
         .filter(|entry| entry.gen == gen && entry.dst == destination)?.inbox.upgrade()?;
-    let spare = {
+    // With an established run, all operations needed by the common
+    // burst case are non-faulting: the source head has already been
+    // checked for read access and all following pages are still pinned.
+    // Keep the queue guard until publication. A miss must release it
+    // before the ordinary path can fault in a new source.
+    let (spare, previous) = {
         let mut state = queue.state.lock();
         if state.full(len) {
             return None;
         }
+        if state.free_count > 0 && state.datagrams.len() < state.datagrams.capacity()
+            && vm.resident_input(ptr, PAGE_SIZE)
+        {
+            if let Some(Datagram { data: DatagramData::Pages(last), .. }) = state.datagrams.back() {
+                let covered = len.next_multiple_of(PAGE_SIZE);
+                if last.body.matches(vm, ptr + PAGE_SIZE, covered - PAGE_SIZE) {
+                    let body = last.body.clone();
+                    let idx = state.free_count - 1;
+                    let mut head = state.free_packets[idx].take().unwrap();
+                    state.free_count = idx;
+                    // The VM lock spans verification and the entire copy.
+                    // No mapping or permission changes occur on a hit.
+                    let src = unsafe { core::slice::from_raw_parts(ptr as *const u8, PAGE_SIZE) };
+                    crate::utils::fast_copy(&mut head, src);
+                    state.datagrams.push_back(Datagram {
+                        source: IpEndpoint::new(LOCAL_IPV4, local.port),
+                        data: DatagramData::Pages(PagePacket { head, body, len }),
+                    });
+                    state.bytes += len;
+                    let queued = state.bytes;
+                    let reader = state.reader.take();
+                    drop(state);
+                    if let Some(w) = reader { w.wake(); }
+                    return Some(queued);
+                }
+            }
+        }
         state.datagrams.try_reserve(1).ok()?;
-        if let Some(index) = state.free_count.checked_sub(1) {
+        let spare = if let Some(index) = state.free_count.checked_sub(1) {
             state.free_count = index;
             state.free_packets[index].take()
-        } else { None }
+        } else { None };
+        let previous = match state.datagrams.back().map(|d| &d.data) {
+            Some(DatagramData::Pages(packet)) => Some(packet.body.clone()),
+            None => state.last_body.take(),
+            _ => None,
+        };
+        (spare, previous)
     };
-    let packet = PagePacket::snapshot(vm, ptr, len, spare)?;
+    let packet = PagePacket::snapshot(vm, ptr, len, spare, previous)?;
     let mut state = queue.state.lock();
     // No other syscall runs on this single core between reservation
     // and publication. Recheck both limits for the ordinary drop case.
@@ -379,6 +412,35 @@ pub(super) fn deliver_pages(
     drop(state);
     if let Some(waker) = waker { waker.wake(); }
     Some(queued)
+}
+
+// The resident trap can only append to a previously allocated ring
+// slot of the same size. A reader, slow queue, stale route or yield
+// point is a side-effect-free miss. No Arc can die on this UP path:
+// the upgraded inbox had another live owner before the upgrade.
+#[cfg(not(feature = "smp"))]
+pub(super) fn append_resident(local: IpListenEndpoint, destination: IpEndpoint, data: &[u8],
+    cache: &SpinLock<Option<PeerCache>>, max_queued: usize) -> Option<()> {
+    if destination.addr != LOCAL_IPV4 || destination.port == 0 || raw::observes_udp()
+        || !(INLINE_DGRAM_CAP + 1..=RECYCLE_SIZE).contains(&data.len()) { return None; }
+    let gen = PORTS_GEN.load(Ordering::Acquire);
+    let inbox = cache.lock().as_ref()
+        .filter(|e| e.gen == gen && e.dst == destination)?.inbox.upgrade()?;
+    let mut state = inbox.state.lock();
+    if !matches!(&state.reader, SocketWaiters::Empty)
+        || state.shutdown != 0 || state.bytes + data.len() >= max_queued
+        || !state.datagrams.is_empty() || state.ring.used == RECYCLE_COUNT
+        || !state.last_body.is_empty() || !state.tail.is_empty() { return None; }
+    // Ring plus optional inline head is below both hard queue limits.
+    let ring = &mut state.ring;
+    let tail = (ring.head + ring.used) % RECYCLE_COUNT;
+    let slot = ring.slots.get_mut(tail)?;
+    if slot.bytes.len() != data.len() { return None; }
+    crate::utils::fast_copy(&mut slot.bytes, data);
+    slot.source = IpEndpoint::new(LOCAL_IPV4, local.port);
+    ring.used += 1;
+    state.bytes += data.len();
+    Some(())
 }
 
 #[inline]
@@ -458,56 +520,109 @@ impl Inbox {
 
     #[inline]
     pub(super) fn front_len(&self) -> Option<usize> {
-        let state = self.state.lock();
+        self.peek_or_arm(None)
+    }
+
+    // The queue and the pending reader change in one critical section.
+    // With a waker, None means registration succeeded. A zero-length
+    // result leaves the full receive path in charge.
+    #[inline]
+    pub(super) fn peek_or_arm(&self, reader: Option<&Waker>) -> Option<usize> {
+        let mut state = self.state.lock();
         if state.first_source.is_some() {
             Some(state.first_len as usize)
         } else if state.ring.used != 0 {
             Some(state.ring.slots[state.ring.head].bytes.len())
+        } else if let Some(packet) = state.datagrams.front() {
+            Some(packet.data.len())
         } else {
-            state.datagrams.front().map(|packet| packet.data.len())
+            if let Some(w) = reader {
+                // A shutdown uses the regular path like a zero-length
+                // datagram: neither may be mistaken for a sleeping wait.
+                if state.shutdown & RCV_SHUTDOWN != 0 { return Some(0); }
+                state.register_reader(w);
+            }
+            None
         }
     }
 
     #[cfg(not(feature = "smp"))]
     pub(super) fn receive_pages(&self, vm: &mut UserVmSpace, ptr: usize, cap: usize) -> Option<usize> {
+        // Fault the leading page before testing the tail. At this
+        // point no queue guard is held and no datagram was consumed.
         let len = {
             let state = self.state.lock();
             if state.first_source.is_some() || state.ring.used != 0 { return None; }
             let pending = &state.datagrams.front()?.data;
-            if !matches!(pending, DatagramData::Pages(_)) || pending.len() > cap {
-                return None;
-            }
-            pending.len()
+            let DatagramData::Pages(packet) = pending else { return None; };
+            let len = packet.len;
+            if len > cap { return None; }
+            len
         };
         // Validate the edges without holding the queue across page
         // faults. A failed preflight never consumes the datagram.
         let tail = len % PAGE_SIZE;
         let middle = len - PAGE_SIZE - tail;
         let head = UserSliceRaw::new(ptr as *mut u8, PAGE_SIZE).ensure_write(vm)?;
-        let end = if tail == 0 { None } else {
-            Some(UserSliceRaw::new((ptr + len - tail) as *mut u8, tail).ensure_write(vm)?)
-        };
         let mut state = self.state.lock();
+        let DatagramData::Pages(front) = &state.datagrams.front()?.data else { return None; };
+        let reuse_tail = tail != 0 && front.len == len
+            && state.tail.matches(&front.body, vm, ptr + len - tail, tail);
+        let end = if tail == 0 || reuse_tail { None } else {
+            drop(state);
+            let out = UserSliceRaw::new((ptr + len - tail) as *mut u8, tail).ensure_write(vm)?;
+            state = self.state.lock();
+            Some(out)
+        };
         if state.first_source.is_some() || state.ring.used != 0 { return None; }
-        let pending = &mut state.datagrams.front_mut()?.data;
+        let pending = &state.datagrams.front()?.data;
         if pending.len() != len { return None; }
         let DatagramData::Pages(packet) = pending else { return None; };
-        packet.body.transfer(vm, ptr + PAGE_SIZE, middle, false)?;
-        crate::utils::fast_copy(head.to_mut(), &packet.edges[..PAGE_SIZE]);
+        debug_assert_eq!(packet.body.len(), middle + usize::from(tail != 0) * PAGE_SIZE);
+        packet.body.receive_prefix(vm, ptr + PAGE_SIZE, middle)?;
+        crate::utils::fast_copy(head.to_mut(), &packet.head);
         if let Some(end) = end {
-            crate::utils::fast_copy(end.to_mut(), &packet.edges[PAGE_SIZE..]);
+            // Bytes outside the datagram are private to the sender.
+            // Do not expose them or overwrite the receiver's suffix.
+            packet.body.copy_to(middle, end.to_mut());
         }
         let consumed = state.datagrams.pop_front()?;
         state.bytes -= len;
         if let DatagramData::Pages(packet) = consumed.data {
-            debug_assert!(packet.body.is_empty());
+            if state.shutdown == 0 {
+                if !reuse_tail {
+                    // Do not write-protect the recipient for a one-off
+                    // payload. A second queued packet must share the body.
+                    if Arc::strong_count(&packet.body) > 1 {
+                        state.tail.remember(&packet.body, vm, ptr + len - tail, tail);
+                    } else {
+                        state.tail.clear();
+                    }
+                }
+                if state.datagrams.is_empty() {
+                    state.last_body.retain(packet.body);
+                }
+            }
             let index = state.free_count;
             if index < state.free_packets.len() {
-                state.free_packets[index] = Some(packet);
+                state.free_packets[index] = Some(packet.head);
                 state.free_count += 1;
             }
         }
         Some(len)
+    }
+
+    // Only the fixed FIFO prefix is eligible. Popping a general
+    // datagram could free a frame or buffer with interrupts masked.
+    #[cfg(not(feature = "smp"))]
+    pub(super) fn pop_resident(&self, dst: &mut [u8]) -> Option<(usize, IpEndpoint)> {
+        let mut state = self.state.lock();
+        if state.shutdown != 0 || state.first_source.is_some() || state.ring.used == 0 {
+            return None;
+        }
+        let (n, peer, len) = state.ring.pop(dst, dst.len())?;
+        state.bytes -= len;
+        Some((n, peer))
     }
 
     pub(super) fn try_receive(&self, dst: &mut [u8]) -> Option<(usize, IpEndpoint)> {
@@ -574,6 +689,11 @@ impl Inbox {
             if state.full(data.len()) {
                 return RX_BYTES;
             }
+            #[cfg(not(feature = "smp"))]
+            {
+                state.last_body.clear();
+                state.tail.clear();
+            }
             // The in-place header, reusable ring and general FIFO are
             // ordered prefixes. Once the tail is in the general FIFO,
             // every new packet must follow it until it drains.
@@ -631,6 +751,11 @@ impl Inbox {
     pub(super) fn shutdown(&self, mask: u8) {
         let mut state = self.state.lock();
         state.shutdown |= mask;
+        #[cfg(not(feature = "smp"))]
+        {
+            state.last_body.clear();
+            state.tail.clear();
+        }
         let mut wake = [None, None, None];
         if mask & RCV_SHUTDOWN != 0 { wake[0] = state.reader.take(); }
         if mask & SEND_SHUTDOWN != 0 { wake[1] = state.writer.take(); }

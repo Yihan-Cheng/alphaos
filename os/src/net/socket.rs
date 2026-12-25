@@ -327,8 +327,8 @@ pub struct Socket {
     pub send_buf_size: AtomicUsize,
     /// recv_buf_size
     pub recv_buf_size: AtomicUsize,
-    /// congestion flag
-    pub congestion:  SpinNoIrqLock<String>,
+    /// Keep the default static; own a string only on setsockopt.
+    pub congestion: SpinNoIrqLock<alloc::borrow::Cow<'static, str>>,
     /// socketopt dout route flag
     pub dont_route: bool,
     /// socketopt version
@@ -377,7 +377,7 @@ impl Socket {
             },
             send_buf_size: AtomicUsize::new(16 * 4096),
             recv_buf_size: AtomicUsize::new(16 * 4096),
-            congestion: SpinNoIrqLock::new((String::from("reno"))),
+            congestion: SpinNoIrqLock::new(alloc::borrow::Cow::Borrowed("reno")),
             dont_route: false,
             is_af_alg: AtomicBool::new(false),
             socket_af_alg: SpinNoIrqLock::new(None),
@@ -399,7 +399,7 @@ impl Socket {
             },
             send_buf_size: AtomicUsize::new(16 * 4096),
             recv_buf_size: AtomicUsize::new(16 * 4096),
-            congestion: SpinNoIrqLock::new((String::from("reno"))),
+            congestion: SpinNoIrqLock::new(alloc::borrow::Cow::Borrowed("reno")),
             dont_route: false,
             is_af_alg: AtomicBool::new(false),
             socket_af_alg: SpinNoIrqLock::new(None),        
@@ -426,11 +426,11 @@ impl Socket {
     }
     /// get congestion state
     pub fn get_congestion(&self) -> String {
-        self.congestion.lock().clone()
+        self.congestion.lock().clone().into_owned()
     }
     /// set congestion state
     pub fn set_congestion(&self, congestion: String) {
-        *self.congestion.lock() = congestion;
+        *self.congestion.lock() = alloc::borrow::Cow::Owned(congestion);
     }
     /// set whether is af_alg socket
     pub fn set_is_af_alg(&self, is_af_alg: bool) {
@@ -705,7 +705,7 @@ impl Socket {
             },
             send_buf_size: AtomicUsize::new(16 * 4096),
             recv_buf_size: AtomicUsize::new(16 * 4096),
-            congestion: SpinNoIrqLock::new((String::from("reno"))),
+            congestion: SpinNoIrqLock::new(alloc::borrow::Cow::Borrowed("reno")),
             dont_route: false,
             is_af_alg: AtomicBool::new(true),
             socket_af_alg: SpinNoIrqLock::new(self.socket_af_alg.lock().clone()),        

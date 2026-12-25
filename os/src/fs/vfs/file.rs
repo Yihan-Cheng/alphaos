@@ -130,6 +130,9 @@ pub trait File: Send + Sync + DowncastSync {
     #[cfg(not(feature = "smp"))]
     fn as_tmp_file(&self) -> Option<&crate::fs::tmpfs::file::TmpFile> { None }
 
+    #[cfg(not(feature = "smp"))]
+    fn unique_tmp_file(&mut self) -> Option<&mut crate::fs::tmpfs::file::TmpFile> { None }
+
     /// Narrow the owning reference before testing for exclusive access.
     /// This conversion alone never authorizes closing or recycling.
     #[cfg(not(feature = "smp"))]

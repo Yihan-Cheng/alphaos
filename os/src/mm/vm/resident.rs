@@ -14,7 +14,7 @@ const MAX_SLOTS: usize = 32768;
 pub(super) enum Resident {
     Linear { base: usize, slots: Vec<Option<Frame>>, live: usize },
     Tree(Tree),
-    // Only for private read-only ELF areas. The inner resident map is
+    // Only for private, write-protected areas. The inner resident map is
     // always Linear or Tree. Hardware page tables remain per process.
     Frozen(Arc<Resident>),
 }

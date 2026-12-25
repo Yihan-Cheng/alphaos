@@ -231,6 +231,26 @@ impl UdpSocket {
         }
     }
 
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn append_resident(&self, to: Option<IpEndpoint>, data: &[u8]) -> Option<usize> {
+        if self.write_closed() { return None; }
+        let dst = match to { Some(addr) => addr, None => self.loopback_peer()? };
+        let seq = self.loopback_datagrams.load(Ordering::Relaxed);
+        if seq % LOOPBACK_SEND_BURST == LOOPBACK_SEND_BURST - 1 { return None; }
+        udp_loopback::append_resident(self.loopback_source()?, dst, data,
+            &self.peer_cache, 384 * 1024)?;
+        self.loopback_datagrams.store(seq.wrapping_add(1), Ordering::Relaxed);
+        Some(data.len())
+    }
+
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn pop_resident(&self, dst: &mut [u8]) -> Option<(usize, IpEndpoint)> {
+        if self.bound_port.load(Ordering::Acquire) == 0 { return None; }
+        let result = self.loopback.pop_resident(dst)?;
+        self.received_local.store(true, Ordering::Relaxed);
+        Some(result)
+    }
+
     #[inline]
     pub(crate) fn try_connected_write(&self, data: &[u8]) -> Option<bool> {
         self.try_bound_write(self.loopback_peer()?, data)
@@ -350,7 +370,7 @@ impl UdpSocket {
     #[cfg(not(feature = "smp"))]
     pub(crate) async fn wait_local_packet(&self) -> SockResult<()> {
         if !self.received_local.load(Ordering::Relaxed) || self.is_nonblocking()
-            || super::raw::observes_udp() || !super::NetPollTimer::idle_poll_armed()
+            || super::raw::observes_udp()
         {
             return Ok(());
         }
@@ -362,22 +382,32 @@ impl UdpSocket {
     }
 
     #[cfg(not(feature = "smp"))]
-    pub(crate) fn arm_loopback_wait(&self, waker: &core::task::Waker) -> bool {
-        self.received_local.load(Ordering::Relaxed) && !self.is_nonblocking()
-            && !super::raw::observes_udp() && super::NetPollTimer::idle_poll_armed()
-            && self.register_both(waker)
+    #[inline]
+    pub(crate) fn peek_or_wait(&self, waker: &core::task::Waker) -> Option<usize> {
+        if self.bound_port.load(Ordering::Acquire) == 0 { return Some(0); }
+        if !self.received_local.load(Ordering::Relaxed) || self.is_nonblocking()
+            || super::raw::observes_udp()
+        {
+            return Some(self.loopback.front_len().unwrap_or(0));
+        }
+        if let Some(len) = self.loopback.peek_or_arm(Some(waker)) { return Some(len); }
+        if self.arm_nic(waker) { None } else { Some(0) }
     }
 
     #[cfg(not(feature = "smp"))]
     fn register_both(&self, waker: &core::task::Waker) -> bool {
-        if self.loopback.readable(waker) { return false; }
+        !self.loopback.readable(waker) && self.arm_nic(waker)
+    }
+
+    #[cfg(not(feature = "smp"))]
+    fn arm_nic(&self, waker: &core::task::Waker) -> bool {
         let armed = SOCKET_SET.with_socket_mut::<udp::Socket, _, _>(self.handle, |socket| {
             if socket.can_recv() || !socket.is_open() { return false; }
             socket.register_recv_waker(waker);
             true
         });
-        // If the poll deadline passed during registration, fall through
-        // and let the ordinary receive path poll the NIC immediately.
+        // Check the timer once, after arming both sources. An expired
+        // deadline still forces the ordinary path to poll immediately.
         armed && super::NetPollTimer::idle_poll_armed()
     }
 
@@ -569,7 +599,11 @@ async fn wait_for_socket() -> SockResult<()> {
 pub(crate) fn check_socket_signal() -> SockResult<()> {
     let task = current_task().unwrap();
     if task.signal_work.load(Ordering::Acquire)
-        && task.with_sig_manager(|manager| manager.check_pending_flag(!manager.blocked_sigs))
+        // A sender can close and exit before the receiver runs. Default
+        // SIGCHLD may wake it, but cannot interrupt the pending receive.
+        && task.with_sig_manager(|manager| {
+            manager.check_pending_flag(!(manager.blocked_sigs | manager.ignored_sets()))
+        })
     {
         return Err(SysError::EINTR);
     }

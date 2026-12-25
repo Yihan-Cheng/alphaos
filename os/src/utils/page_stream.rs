@@ -119,6 +119,21 @@ impl PageStream {
         self.len() == self.limit || self.bytes.is_full()
     }
 
+    // Only the existing byte ring may be touched with interrupts
+    // masked. No growth, pending frames, page-table edits or release.
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(crate) unsafe fn resident_bytes(&mut self, ptr: usize, len: usize, send: bool) -> Option<usize> {
+        if !self.pages.is_empty() { return None; }
+        if send {
+            if len > self.bytes.room_without_growth() { return None; }
+            Some(self.bytes.write(unsafe { core::slice::from_raw_parts(ptr as *const u8, len) }))
+        } else {
+            if self.bytes.is_empty() { return None; }
+            Some(self.bytes.read(unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len) }))
+        }
+    }
+
     #[inline]
     pub(crate) fn write_atomic(&mut self, data: &[u8]) -> usize {
         if self.pending_bytes() != 0 && data.len() > self.limit - self.len() {
@@ -275,6 +290,235 @@ impl Drop for PageStream {
     fn drop(&mut self) {
         if !self.pages.is_empty() {
             QUEUED_PAGES.fetch_sub(self.pages.len(), Ordering::Relaxed);
+        }
+    }
+}
+
+// An immutable block shared by adjacent loopback writes. Capturing it
+// uses the normal single-owner COW protocol. The cached PTE words are
+// useful only while all physical frames remain pinned by this object.
+// Neither a virtual address nor a hash alone authorizes a reuse.
+#[cfg(not(feature = "smp"))]
+pub(crate) struct PageRun {
+    frames: VecDeque<StrongArc<FrameTracker>>,
+    entries: alloc::vec::Vec<usize>,
+}
+
+#[cfg(not(feature = "smp"))]
+impl PageRun {
+    pub(crate) fn capture(vm: &mut UserVmSpace, addr: usize, len: usize) -> Option<Self> {
+        if len < 4 * PAGE_SIZE { return None; }
+        Self::capture_private(vm, addr, len)
+    }
+
+    fn capture_private(vm: &mut UserVmSpace, addr: usize, len: usize) -> Option<Self> {
+        use hal::{addr::{VirtAddr, VirtAddrHal}, pagetable::PageTableEntryHal};
+        let count = len / PAGE_SIZE;
+        if !(1..=32).contains(&count) || (addr | len) % PAGE_SIZE != 0
+            || QUEUED_PAGES.load(Ordering::Relaxed) + count > 8192
+            || crate::mm::allocator::frame_counts().1 < 16384 {
+            return None;
+        }
+        let mut frames = VecDeque::new();
+        let mut entries = alloc::vec::Vec::new();
+        frames.try_reserve_exact(count).ok()?;
+        entries.try_reserve_exact(count).ok()?;
+        vm.stream_pages(addr, count, true, &mut frames)?;
+        let mut vpn = VirtAddr(addr).floor();
+        while entries.len() < count {
+            let leaves = vm.get_page_table().small_entries_from(vpn)?;
+            for pte in leaves.iter().take(count - entries.len()) {
+                if !pte.is_valid() || !pte.is_readable() || !pte.is_user()
+                    || !pte.is_cow() || pte.is_writable()
+                    || pte.ppn() != frames[entries.len()].range_ppn.start { return None; }
+                entries.push(pte.bits);
+                vpn += 1;
+            }
+        }
+        QUEUED_PAGES.fetch_add(count, Ordering::Relaxed);
+        Some(Self { frames, entries })
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize { self.entries.len() * PAGE_SIZE }
+
+    // Recheck the VMA and every leaf under the VM lock, on both send
+    // and receive. Even a single changed bit takes the general path.
+    pub(crate) fn matches(&self, vm: &UserVmSpace, addr: usize, len: usize) -> bool {
+        self.len() == len && self.matches_prefix(vm, addr, len)
+    }
+
+    fn matches_prefix(&self, vm: &UserVmSpace, addr: usize, len: usize) -> bool {
+        use crate::mm::vm::{UserVmAreaType, UserVmFile};
+        use hal::{addr::{VirtAddr, VirtAddrHal}, pagetable::MapPerm};
+        if len == 0 || len > self.len() || (addr | len) % PAGE_SIZE != 0 { return false; }
+        let Some(area) = vm.get_area_ref(VirtAddr(addr)) else { return false; };
+        if area.vma_type != UserVmAreaType::Mmap || !area.map_flags.is_empty()
+            || matches!(area.file, UserVmFile::Shm(_)) || addr + len > area.range_va.end.0
+            || area.map_perm != (MapPerm::U | MapPerm::R | MapPerm::W) { return false; }
+        let mut vpn = VirtAddr(addr).floor();
+        let mut rest = &self.entries[..len / PAGE_SIZE];
+        while !rest.is_empty() {
+            let Some(leaves) = vm.get_page_table().small_entries_from(vpn) else { return false; };
+            let n = rest.len().min(leaves.len());
+            // Full pages in local streams often occupy a single leaf
+            // table. Compare consecutive entries four at a time while
+            // retaining the same exact PPN and permissions check.
+            let actual = &leaves[..n];
+            let expected = &rest[..n];
+            let split = n & !3;
+            let (words, tail) = actual.split_at(split);
+            let (saved, remaining) = expected.split_at(split);
+            for (p, e) in words.chunks_exact(4).zip(saved.chunks_exact(4)) {
+                if p[0].bits != e[0] || p[1].bits != e[1]
+                    || p[2].bits != e[2] || p[3].bits != e[3] { return false; }
+            }
+            if !tail.iter().zip(remaining).all(|(p, &e)| p.bits == e) { return false; }
+            rest = &rest[n..];
+            vpn += n;
+        }
+        true
+    }
+
+    pub(crate) fn receive(&self, vm: &mut UserVmSpace, addr: usize) -> Option<()> {
+        self.receive_prefix(vm, addr, self.len())
+    }
+
+    // Map only the complete payload pages. A caller with a partial
+    // datagram tail must copy its valid bytes separately.
+    pub(crate) fn receive_prefix(&self, vm: &mut UserVmSpace, addr: usize, len: usize) -> Option<()> {
+        if len == 0 || len > self.len() || (addr | len) % PAGE_SIZE != 0 { return None; }
+        if self.matches_prefix(vm, addr, len) { return Some(()); }
+        let count = len / PAGE_SIZE;
+        let mut incoming = VecDeque::new();
+        incoming.try_reserve_exact(count).ok()?;
+        incoming.extend(self.frames.iter().take(count).cloned());
+        vm.stream_pages(addr, count, false, &mut incoming)
+    }
+
+    pub(crate) fn copy_to(&self, mut offset: usize, dst: &mut [u8]) {
+        let mut out = dst;
+        while !out.is_empty() {
+            let frame = &self.frames[offset / PAGE_SIZE];
+            let source = &frame.range_ppn.get_slice::<u8>()[offset % PAGE_SIZE..];
+            let n = out.len().min(source.len());
+            super::fast_copy(&mut out[..n], &source[..n]);
+            out = &mut out[n..];
+            offset += n;
+        }
+    }
+}
+
+#[cfg(not(feature = "smp"))]
+impl Drop for PageRun {
+    fn drop(&mut self) { QUEUED_PAGES.fetch_sub(self.frames.len(), Ordering::Relaxed); }
+}
+
+// The last receive can be followed by another send of the same
+// protected pages after the stream has drained. Keep at most 2 MiB of
+// the existing page budget for that case, one entry per direction.
+// Reuse is opportunistic, never necessary for a transfer to complete.
+#[cfg(not(feature = "smp"))]
+static IDLE_PAGES: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(not(feature = "smp"))]
+#[derive(Default)]
+pub(crate) struct LastRun {
+    run: Option<alloc::sync::Arc<PageRun>>,
+    timestamp: usize,
+}
+
+#[cfg(not(feature = "smp"))]
+impl LastRun {
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool { self.run.is_none() }
+
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        if let Some(run) = self.run.take() {
+            IDLE_PAGES.fetch_sub(run.frames.len(), Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn retain(&mut self, run: alloc::sync::Arc<PageRun>) {
+        self.clear();
+        if IDLE_PAGES.load(Ordering::Relaxed) + run.frames.len() <= 512
+            && crate::mm::allocator::frame_counts().1 > 16384 {
+            IDLE_PAGES.fetch_add(run.frames.len(), Ordering::Relaxed);
+            self.timestamp = crate::timer::get_coarse_time_ticks();
+            self.run = Some(run);
+        }
+    }
+
+    // On the next access, invalidate stale entries even if the socket
+    // survived for a long time. Shutdown and destruction clear eagerly.
+    pub(crate) fn take(&mut self) -> Option<alloc::sync::Arc<PageRun>> {
+        use hal::timer::{Timer, TimerHal};
+        let run = self.run.take()?;
+        IDLE_PAGES.fetch_sub(run.frames.len(), Ordering::Relaxed);
+        if crate::timer::get_coarse_time_ticks().wrapping_sub(self.timestamp)
+            > Timer::get_timer_freq() / 50 || crate::mm::allocator::frame_counts().1 <= 16384 {
+            return None;
+        }
+        Some(run)
+    }
+}
+
+#[cfg(not(feature = "smp"))]
+impl Drop for LastRun {
+    fn drop(&mut self) { self.clear(); }
+}
+
+// An already delivered partial page is reusable only while *both*
+// snapshots survive. A weak identity cannot alias a recycled PageRun:
+// the allocation stays reserved until the weak reference is gone.
+// The pinned page belongs to the recipient and retains its own suffix.
+// This type never hands its page to a different address space.
+#[cfg(not(feature = "smp"))]
+#[derive(Default)]
+pub(crate) struct DeliveredTail {
+    source: alloc::sync::Weak<PageRun>,
+    dest: LastRun,
+    len: usize,
+}
+
+#[cfg(not(feature = "smp"))]
+impl DeliveredTail {
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool { self.len == 0 }
+
+    pub(crate) fn clear(&mut self) {
+        if self.len == 0 { return; }
+        self.dest.clear();
+        self.source = alloc::sync::Weak::new();
+        self.len = 0;
+    }
+
+    pub(crate) fn matches(&self, source: &alloc::sync::Arc<PageRun>, vm: &UserVmSpace,
+        addr: usize, len: usize) -> bool {
+        use hal::timer::{Timer, TimerHal};
+        len != 0 && len <= self.len
+            && self.source.as_ptr() == alloc::sync::Arc::as_ptr(source)
+            && self.dest.run.as_ref().is_some_and(|run| run.matches(vm, addr, PAGE_SIZE))
+            && crate::timer::get_coarse_time_ticks().wrapping_sub(self.dest.timestamp)
+                <= Timer::get_timer_freq() / 50
+    }
+
+    // Only called *after* copying the specified bytes to a preflighted
+    // destination. On failure there is nothing to unwind or retry.
+    pub(crate) fn remember(&mut self, source: &alloc::sync::Arc<PageRun>, vm: &mut UserVmSpace,
+        addr: usize, len: usize) {
+        self.clear();
+        if len < PAGE_SIZE / 2 || IDLE_PAGES.load(Ordering::Relaxed) >= 512 { return; }
+        use crate::mm::vm::UserVmAreaType;
+        let Some(area) = vm.get_area_ref(hal::addr::VirtAddr(addr)) else { return; };
+        if area.vma_type != UserVmAreaType::Mmap || !area.file.is_none()
+            || !area.map_flags.is_empty() { return; }
+        let Some(page) = PageRun::capture_private(vm, addr, PAGE_SIZE) else { return; };
+        if let Ok(page) = alloc::sync::Arc::try_new(page) {
+            self.dest.retain(page);
+            self.source = alloc::sync::Arc::downgrade(source);
+            self.len = len;
         }
     }
 }

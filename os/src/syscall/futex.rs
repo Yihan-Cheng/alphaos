@@ -83,7 +83,7 @@ fn wake_key(key: &FutexHashKey, val: u32) -> SysResult {
 
 /// Fast synchronous futex path for plain WAKE and non-sleeping WAIT
 /// (`*uaddr != val` with no timeout), avoiding the async `sys_futex` future.
-pub(super) fn try_fast(addr: usize, op: i32, val: u32, timeout_ptr: usize) -> Option<SysResult> {
+pub(crate) fn try_fast(addr: usize, op: i32, val: u32, timeout_ptr: usize) -> Option<SysResult> {
     let base = op & !(FUTEX_PRIVATE_FLAG_BITMASK | FUTEX_CLOCK_REALTIME_BITMASK);
     let is_private = op & FUTEX_PRIVATE_FLAG_BITMASK != 0;
     let is_realtime = op & FUTEX_CLOCK_REALTIME_BITMASK != 0;

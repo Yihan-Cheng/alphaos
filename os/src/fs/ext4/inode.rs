@@ -257,6 +257,11 @@ impl Ext4Inode {
             None
         };
 
+        #[cfg(not(feature = "smp"))]
+        let cache = Arc::new(if newly_created_file && persistent_id.is_none() {
+            PageCache::new_dense()
+        } else { PageCache::new() });
+        #[cfg(feature = "smp")]
         let cache = Arc::new(PageCache::new());
         if mode.get_type() == InodeMode::FILE {
             cache.register_disk_cache();
@@ -280,6 +285,14 @@ impl Ext4Inode {
         } else {
             self.getattr().st_size as usize
         }
+    }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    pub(super) unsafe fn resident_transfer(&self, offset: usize, ram: usize, len: usize, write: bool) -> Option<()> {
+        if write && self.mount_flags.as_ref()?.load(Ordering::Acquire)
+            & crate::fs::vfs::fstype::MountFlags::MS_RDONLY.bits() != 0 { return None; }
+        unsafe { self.cache.transfer_one(offset, ram, len, write) }
     }
 
     #[inline]

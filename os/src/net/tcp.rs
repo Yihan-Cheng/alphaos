@@ -128,6 +128,13 @@ impl TcpSocket {
     }
 
     #[cfg(not(feature = "smp"))]
+    pub(crate) unsafe fn resident_bytes(&self, ptr: usize, len: usize, send: bool) -> Option<usize> {
+        if self.state() != SocketState::Connected || self.get_shutdown() != 0
+            || self.timeout_enabled.load(Ordering::Acquire) { return None; }
+        unsafe { self.loopback_ref()?.resident_bytes(ptr, len, send) }
+    }
+
+    #[cfg(not(feature = "smp"))]
     pub(crate) fn try_stream_pages(
         &self, vm: &mut crate::mm::UserVmSpace, addr: usize, len: usize, send: bool,
     ) -> Option<usize> {
@@ -192,8 +199,9 @@ impl TcpSocket {
         }
     }
     /// get the socket state
+    #[inline]
     pub fn state(&self) -> SocketState {
-        self.state.load(Ordering::SeqCst).into()
+        self.state.load(Ordering::Acquire).into()
     }
     /// set the socket state
     pub fn set_state(&self, state: u8) {
@@ -270,12 +278,14 @@ impl TcpSocket {
         self.nonblock_flag.store(nonblock, Ordering::SeqCst)
     }
     /// get non-blocking mode
+    #[inline]
     pub fn nonblock(&self) -> bool {
-        self.nonblock_flag.load(Ordering::SeqCst)
+        self.nonblock_flag.load(Ordering::Acquire)
     }
     /// get shutdown flag
+    #[inline]
     pub fn get_shutdown(&self) -> u8 {
-        self.shutdown_flag.exclusive_access().clone()
+        *self.shutdown_flag.get_ref()
     }
     /// set shutdown flag
     pub fn set_shutdown(&self, flag: u8) {
@@ -1018,23 +1028,42 @@ impl TcpSocket {
             return Ok(TcpSocket::new_v4_loopback(end, local_endpoint, remote_endpoint));
         }
         let waker = get_waker().await;
-        self.block_on(|| {
-            match LISTEN_TABLE.accept(local_port, &waker)? {
-                AcceptConn::Loopback(end, (local_endpoint, remote_endpoint)) => {
-                    Ok(TcpSocket::new_v4_loopback(end, local_endpoint, remote_endpoint))
+        let blocking = !self.nonblock();
+        loop {
+            // A local connect publishes an already established pair.
+            // After a wake the pair is immediately consumable. An external
+            // SYN, spurious wake or competing accept uses the NIC path.
+            let timestamp = if blocking { Some(SOCKET_SET.poll_interfaces()) } else { None };
+            let pending = LISTEN_TABLE.accept(local_port, &waker);
+            if let Some(t) = timestamp { SOCKET_SET.check_poll(t); }
+            match pending {
+                Ok(AcceptConn::Loopback(end, (local, remote))) =>
+                    return Ok(TcpSocket::new_v4_loopback(end, local, remote)),
+                Ok(AcceptConn::Smoltcp(handle, (local, remote))) =>
+                    return Ok(TcpSocket::new_v4_connected(handle, local, remote)),
+                Err(SysError::EAGAIN) if blocking => {
+                    super::udp::check_socket_signal()?;
+                    suspend_now().await;
+                    super::udp::check_socket_signal()?;
+                    if let Some((end, (local, remote))) = LISTEN_TABLE.try_accept_loopback(local_port) {
+                        return Ok(TcpSocket::new_v4_loopback(end, local, remote));
+                    }
                 }
-                AcceptConn::Smoltcp(handle, (local_endpoint, remote_endpoint)) => {
-                    Ok(TcpSocket::new_v4_connected(handle, local_endpoint, remote_endpoint))
-                }
+                Err(e) => return Err(e),
             }
-        }).await
+        }
     }
 }
 
 impl Drop for TcpSocket {
     fn drop (&mut self) {
         log::debug!("[TcpSocket::drop]");
-        self.shutdown(SHUTRDWR).ok();
+        // LoopbackEnd::drop already shuts down both directions, even
+        // for a connection still queued at its listener. There is no
+        // smoltcp socket to close for an in-kernel connection.
+        if !self.is_loopback() {
+            self.shutdown(SHUTRDWR).ok();
+        }
         if let Some(handle) = unsafe{self.handle.get().read()} {
             SOCKET_SET.remove(handle);
         }

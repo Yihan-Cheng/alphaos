@@ -289,7 +289,8 @@ pub fn sys_mprotect(addr: VirtAddr, length: usize, prot: i32) -> SysResult {
     let prot_flags = MmapProt::from_bits_truncate(prot);
     let perm = MapPerm::from(prot_flags);
 
-    let task = current_task().unwrap().clone();
+    // Synchronous protection changes cannot outlive the current poll.
+    let task = current_task().unwrap();
     task.with_mut_vm_space(|vm| vm.protect(addr, length, perm))?;
     Ok(0)
 }

@@ -18,38 +18,62 @@ pub struct TmpFile {
     inner: Option<UPSafeCell<FileInner>>,
     inode: Option<Arc<dyn Inode>>,
     mount: Option<Arc<dyn SuperBlock>>,
+    // Set only when installing a newly reset regular tmpfs leaf. Survives
+    // dup and fork; distinct from dynamic permissions and reference counts.
+    #[cfg(not(feature = "smp"))]
+    created_leaf: bool,
 }
 
 unsafe impl Send for TmpFile {}
 unsafe impl Sync for TmpFile {}
 
 impl TmpFile {
-    #[cfg(not(feature = "smp"))]
-    #[inline]
-    pub(crate) fn spare_ready() -> bool { LAST_CLOSED.lock().is_some() }
 
     // A successful close in the short entry cannot release a live object.
     // Require a live ordinary link and an external dentry owner before
     // dropping the references to the inode, mount and directory entry.
     #[cfg(not(feature = "smp"))]
     #[inline]
-    pub(crate) fn resident_close(&self) -> bool {
+    fn resident_close(&self) -> bool {
         let Some(inode) = self.inode.as_ref() else { return false; };
-        inode.as_tmp().is_some() && Arc::strong_count(inode) > 1
+        if !self.created_leaf && !inode.as_tmp().is_some_and(|tmp|
+            tmp.inode_type() == crate::fs::vfs::inode::InodeMode::FILE) { return false; }
+        Arc::strong_count(inode) > 1
             && Arc::strong_count(&self.file_inner().dentry) > 1
             && self.mount.as_ref().is_some_and(|m| Arc::strong_count(m) > 1)
-            && inode.inode_type() == crate::fs::vfs::inode::InodeMode::FILE
+    }
+
+    // The fd table stays locked throughout. Prove unique ownership
+    // once, before taking anything from the file. A failed close leaves
+    // the fd, poll bits, offset and pool untouched. Only TmpFile opts
+    // into both unique_tmp_file and the owning conversion below.
+    #[cfg(not(feature = "smp"))]
+    #[inline(never)]
+    pub(crate) fn close_cached(table: &mut crate::task::fs::FdTable, fd: usize) -> Option<()> {
+        let mut slot = LAST_CLOSED.lock();
+        if slot.is_some() { return None; }
+        let info = table.fd_table.get_mut(fd)?.as_mut()?;
+        let tmp = crate::fs::vfs::dentry::exclusive_leaf::<_, false>(&mut info.file)?.unique_tmp_file()?;
+        if !tmp.resident_close() { return None; }
+        // All three references have other owners. None of these
+        // releases can invoke an inode, mount or dentry destructor.
+        let detached = (tmp.inner.take(), tmp.inode.take(), tmp.mount.take());
+        let file = table.take_file(fd).unwrap().file;
+        *slot = Some(file.into_tmp_file().unwrap());
+        drop(slot);
+        drop(detached);
+        Some(())
     }
 
     #[cfg(not(feature = "smp"))]
     #[inline]
-    pub(crate) fn resident_first_write(&self, buf: &[u8]) -> bool {
+    pub(crate) fn resident_first_write(&self, buf: &[u8], copy: usize) -> bool {
         use crate::fs::vfs::fstype::MountFlags;
         let Some(tmp) = self.inode.as_deref().and_then(Inode::as_tmp) else { return false; };
         if !self.allows_stream(true) || self.pos() != 0
             || tmp.inode_type() != crate::fs::vfs::inode::InodeMode::FILE
             || !self.mount.as_ref().is_some_and(|m| !m.inner().mount_flags().contains(MountFlags::MS_RDONLY))
-            || !tmp.try_write_resident(buf) { return false; }
+            || !tmp.try_write_resident(buf, copy) { return false; }
         tmp.inode_inner().update_mtime();
         self.set_pos(buf.len());
         true
@@ -81,6 +105,8 @@ impl TmpFile {
         Self {
             inode,
             mount,
+            #[cfg(not(feature = "smp"))]
+            created_leaf: false,
             inner: Some(UPSafeCell::new(FileInner {
                 offset: AtomicUsize::new(0),
                 dentry,
@@ -93,24 +119,44 @@ impl TmpFile {
     #[inline]
     pub(crate) fn open_leaf(dentry: Arc<dyn Dentry>, flags: OpenFlags, inode: Arc<dyn Inode>,
         mount: Arc<dyn SuperBlock>) -> Result<Arc<dyn File>, SysError> {
-        let spare = LAST_CLOSED.lock().take();
-        if let Some(mut file) = spare {
-            // SAFETY: recycle_closed proved exclusivity including weak
-            // references before detaching all three owners. No alias
-            // to a closed description is ever published by the pool.
-            debug_assert!(Arc::get_mut(&mut file).is_some());
-            let tmp = unsafe { Arc::get_mut_unchecked(&mut file) };
-            debug_assert!(tmp.inner.is_none() && tmp.inode.is_none() && tmp.mount.is_none());
-            tmp.inode = Some(inode);
-            tmp.mount = Some(mount);
-            tmp.inner = Some(UPSafeCell::new(FileInner {
-                offset: AtomicUsize::new(0),
-                dentry,
-                flags: crate::fs::vfs::file::FileFlags::new(flags),
-            }));
-            return Ok(file);
+        if let Some(file) = LAST_CLOSED.lock().take() {
+            return Ok(Self::attach(file, dentry, flags, inode, mount, false));
         }
         Self::allocate_open(dentry, flags, inode, mount)
+    }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    pub(in crate::fs) fn reserve_spare() -> Option<impl FnOnce(
+        Arc<dyn Dentry>, OpenFlags, Arc<dyn Inode>, Arc<dyn SuperBlock>,
+    ) -> Arc<TmpFile>> {
+        // Reserve before removing a directory leaf, with one lock acquisition.
+        // A caller can only consume this uniquely owned shell, never clone it.
+        let file = LAST_CLOSED.lock().take()?;
+        Some(move |dentry, flags, inode, mount| Self::attach(file, dentry, flags, inode, mount, true))
+    }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    fn attach(mut file: Arc<TmpFile>, dentry: Arc<dyn Dentry>, flags: OpenFlags, inode: Arc<dyn Inode>,
+        mount: Arc<dyn SuperBlock>, created_leaf: bool) -> Arc<TmpFile> {
+        // SAFETY: recycle_closed proved exclusivity including weak
+        // references before detaching all three owners. No alias
+        // to a closed description is ever published by the pool.
+        debug_assert!(Arc::get_mut(&mut file).is_some());
+        let tmp = unsafe { Arc::get_mut_unchecked(&mut file) };
+        debug_assert!(tmp.inner.is_none() && tmp.inode.is_none() && tmp.mount.is_none());
+        debug_assert!(!created_leaf || inode.as_tmp().is_some_and(|tmp|
+            tmp.inode_type() == crate::fs::vfs::inode::InodeMode::FILE));
+        tmp.created_leaf = created_leaf;
+        tmp.inode = Some(inode);
+        tmp.mount = Some(mount);
+        tmp.inner = Some(UPSafeCell::new(FileInner {
+            offset: AtomicUsize::new(0),
+            dentry,
+            flags: crate::fs::vfs::file::FileFlags::new(flags),
+        }));
+        file
     }
 
     #[cfg(not(feature = "smp"))]
@@ -191,6 +237,8 @@ impl ImmediateIo for TmpFile {
 impl File for TmpFile {
     #[cfg(not(feature = "smp"))]
     fn as_tmp_file(&self) -> Option<&TmpFile> { Some(self) }
+    #[cfg(not(feature = "smp"))]
+    fn unique_tmp_file(&mut self) -> Option<&mut TmpFile> { Some(self) }
     #[cfg(not(feature = "smp"))]
     fn into_tmp_file(self: Arc<Self>) -> Option<Arc<TmpFile>> { Some(self) }
     fn poll_io(&self) -> Option<&dyn PollIo> { Some(self) }

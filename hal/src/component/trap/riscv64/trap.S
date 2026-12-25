@@ -164,8 +164,17 @@ __trap_resident:
     bne t0, t1, .Lidentity_miss
     li t0, 35
     beq a7, t0, .Lresident_call
-    li t0, 64
-    beq a7, t0, .Lresident_call
+    # lseek/read/write and positional read/write
+    addi t0, a7, -62
+    beqz t0, .Lfile_seek
+    li t1, 3
+    bltu t0, t1, .Lresident_call
+    addi t0, a7, -67
+    li t1, 2
+    bltu t0, t1, .Lresident_call
+    # sendto/recvfrom. The callback checks all six saved arguments.
+    addi t0, a7, -206
+    bltu t0, t1, .Lresident_call
     srli t0, a7, 1
     li t1, 28
     bne t0, t1, .Lidentity_miss
@@ -232,6 +241,27 @@ __trap_resident:
 .Lresident_miss:
     ld a0, 10*8(sp)
     j .Lidentity_miss
+
+# SEEK_SET on the same pinned description. No other syscall that can
+# replace it is admitted by the FILE_IO entry. Do not cache the position.
+.Lfile_seek:
+    ld t0, {recipe}+8(sp)
+    li t1, {file_io}
+    bne t0, t1, .Lresident_call
+    bnez a2, .Lidentity_miss
+    bltz a1, .Lidentity_miss
+    ld t0, {recipe}(sp)
+    bne a0, t0, .Lidentity_miss
+    ld t1, {recipe}+48(sp)
+    sd a1, 0(t1)
+    mv a0, a1
+    csrr t0, sepc
+    addi t0, t0, 4
+    csrw sepc, t0
+    ld t0, 5*8(sp)
+    ld t1, 6*8(sp)
+    csrrw sp, sscratch, sp
+    sret
 
     .globl __trap_from_user
     .globl __restore

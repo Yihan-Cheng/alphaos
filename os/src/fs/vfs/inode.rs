@@ -62,7 +62,7 @@ impl InodeInner {
     // its weak mount only on an exact identity match. Reinitialize even
     // fields normally unchanged for a new file owned by the same process.
     #[cfg(not(feature = "smp"))]
-    #[inline]
+    #[inline(always)]
     pub(crate) fn reset_regular(&mut self, mount: &Arc<dyn SuperBlock>, mode: InodeMode,
         uid: u32, gid: u32)
     {
@@ -138,10 +138,6 @@ pub trait Inode: DowncastSync {
 
     /// Borrow the cached tmpfs implementation for synchronous I/O.
     fn as_tmp(&self) -> Option<&crate::fs::tmpfs::inode::TmpInode> { None }
-
-    /// Only a uniquely borrowed tmpfs regular inode can be recycled.
-    #[cfg(not(feature = "smp"))]
-    fn unique_tmp(&mut self) -> Option<&mut crate::fs::tmpfs::inode::TmpInode> { None }
 
     /// return inner
     fn inode_inner(&self) -> &InodeInner {

@@ -130,11 +130,20 @@ impl Repeat {
     pub const ACTION: usize = 4;
     pub const DIRECT_ATTR: usize = 5;
     pub const EXTENDED_ATTR: usize = 6;
+    /// Same-fd short transfers and absolute seeks only. A full trap,
+    /// including descriptor mutations and IRQs, discards the translation.
+    pub const FILE_IO: usize = 7;
+    /// Only non-faulting local datagrams and byte streams. This tag
+    /// contains no pointer, descriptor translation or mutable offset.
+    pub const LOCAL_IO: usize = 8;
 }
 
 impl TrapContext {
     /// The running thread may have newer registers than its saved image.
     /// The child must load its snapshot, never save the previous occupant.
+    // Keep the copy in the caller so it can write directly into the
+    // detached child allocation and skip the parent's repeat recipe.
+    #[inline(always)]
     pub fn fork_context(&mut self) -> Self {
         self.user_fx.save();
         let mut child = *self;

@@ -174,8 +174,17 @@ __trap_resident:
     bne $t0, $t1, .Lidentity_miss
     ori $t0, $zero, 35
     beq $a7, $t0, .Lresident_call
-    ori $t0, $zero, 64
-    beq $a7, $t0, .Lresident_call
+    # lseek/read/write and positional read/write
+    addi.d $t0, $a7, -62
+    beqz $t0, .Lfile_seek
+    ori $t1, $zero, 3
+    bltu $t0, $t1, .Lresident_call
+    addi.d $t0, $a7, -67
+    ori $t1, $zero, 2
+    bltu $t0, $t1, .Lresident_call
+    # sendto/recvfrom. The callback checks all six saved arguments.
+    addi.d $t0, $a7, -206
+    bltu $t0, $t1, .Lresident_call
     srli.d $t0, $a7, 1
     ori $t1, $zero, 28
     bne $t0, $t1, .Lidentity_miss
@@ -246,6 +255,26 @@ __trap_resident:
 .Lresident_miss:
     ld.d $a0, $sp, 4*8
     b .Lidentity_miss
+
+# Only an uninterrupted FILE_IO slice can own this offset address.
+.Lfile_seek:
+    ld.d $t0, $sp, {recipe}+8
+    ori $t1, $zero, {file_io}
+    bne $t0, $t1, .Lresident_call
+    bnez $a2, .Lidentity_miss
+    bltz $a1, .Lidentity_miss
+    ld.d $t0, $sp, {recipe}
+    bne $a0, $t0, .Lidentity_miss
+    ld.d $t1, $sp, {recipe}+48
+    st.d $a1, $t1, 0
+    move $a0, $a1
+    csrrd $t0, ERA
+    addi.d $t0, $t0, 4
+    csrwr $t0, ERA
+    ld.d $t0, $sp, 12*8
+    ld.d $t1, $sp, 13*8
+    csrwr $sp, KSAVE_CTX
+    ertn
 
     .globl __trap_from_user
     .globl __restore

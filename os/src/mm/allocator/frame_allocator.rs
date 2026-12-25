@@ -31,8 +31,10 @@ const FRAME_CACHE_CAP: usize = 32768;
 // Keep returned short extents intact. Entries are free, not a reservation.
 // A burst of short-file unlinks can otherwise overflow into the single
 // stack, where unrelated frees break up the range on the next allocation.
-// 96 KiB of page numbers in total. The runs remain splittable/drainable.
-const RUN_CAP: usize = 4096;
+// Index by offset from range.start, so four times as many runs need
+// only 96 KiB more metadata. Every entry remains splittable/drainable.
+const RUN_CAP: usize = 16384;
+const _: () = assert!(BitAlloc16M::CAP <= u32::MAX as usize);
 
 /// Bitmap Frame Allocator, the supported maximum memory space is 64GiB
 #[repr(C)]
@@ -48,7 +50,8 @@ struct BitMapFrameAllocator {
     align_log2: usize,
     /// O(1) hot LIFO cache for single-page allocations/frees
     free_cache: [usize; FRAME_CACHE_CAP],
-    runs: [[usize; RUN_CAP]; 3],
+    runs: [[u32; RUN_CAP]; 3],
+    run_cursor: usize,
     inner: bitmap_allocator::BitAlloc16M,
 }
 
@@ -62,6 +65,7 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
         free_cache: [0; FRAME_CACHE_CAP],
         cache_len: 0,
         runs: [[0; RUN_CAP]; 3],
+        run_cursor: 0,
         run_len: [0; 3],
         next: 0,
     };
@@ -160,7 +164,7 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
             let i = size - 2;
             let top = self.run_len[i];
             if top < RUN_CAP {
-                self.runs[i][top] = range_ppn.start.0;
+                self.runs[i][top] = (range_ppn.start.0 - self.range.start.0) as u32;
                 self.run_len[i] = top + 1;
                 self.last += size;
                 return;
@@ -405,7 +409,46 @@ impl BitMapFrameAllocator {
             self.next += pages;
             return Some(n);
         }
-        (1..=8).find_map(|skip| self.cached_run(pages, skip))
+        if let Some(n) = (1..=8).find_map(|skip| self.cached_run(pages, skip)) {
+            return Some(n);
+        }
+        self.refill_short_runs(pages)
+    }
+
+    // When the virgin suffix is exhausted, a non-contiguous top of the
+    // single-page stack need not force every file into individual Page
+    // allocations. Sample at most eight free spans. Withdraw a batch
+    // from one span, with a hard bound on bitmap work under the lock.
+    // The first run goes to the caller, which debits last once. Others
+    // only move from the bitmap to the free-run stack and stay available
+    // to split_run/drain_runs. The cursor is a search hint, never an owner.
+    #[inline(never)]
+    fn refill_short_runs(&mut self, pages: usize) -> Option<usize> {
+        let i = pages - 2;
+        debug_assert!(self.run_len[i] == 0);
+        let limit = self.range.end.0 - self.range.start.0;
+        for _ in 0..8 {
+            let Some(base) = self.inner.next(self.run_cursor) else {
+                if self.run_cursor == 0 { return None; }
+                self.run_cursor = 0;
+                continue;
+            };
+            let mut end = base + 1;
+            let stop = (base + 16 * pages).min(limit);
+            while end < stop && self.inner.test(end) { end += 1; }
+            let count = (end - base) / pages;
+            self.run_cursor = if end >= limit { 0 } else { end + 1 };
+            if count == 0 { continue; }
+            let used_end = base + count * pages;
+            self.inner.remove(base..used_end);
+            self.run_cursor = used_end;
+            for j in 1..count {
+                self.runs[i][j - 1] = (base + j * pages) as u32;
+            }
+            self.run_len[i] = count - 1;
+            return Some(self.range.start.0 + base);
+        }
+        None
     }
 
     // All runs are also available to regular allocations. Never strand
@@ -415,7 +458,7 @@ impl BitMapFrameAllocator {
         for i in 0..3 {
             if self.run_len[i] != 0 {
                 self.run_len[i] -= 1;
-                let start = self.runs[i][self.run_len[i]];
+                let start = self.range.start.0 + self.runs[i][self.run_len[i]] as usize;
                 // Only called with an empty single-frame stack.
                 for j in 0..=i {
                     self.free_cache[j] = start + j + 1;
@@ -431,8 +474,7 @@ impl BitMapFrameAllocator {
     fn drain_runs(&mut self) {
         for i in 0..3 {
             for &n in &self.runs[i][..self.run_len[i]] {
-                let start = n - self.range.start.0;
-                assert!(self.inner.dealloc_contiguous(start, i + 2));
+                assert!(self.inner.dealloc_contiguous(n as usize, i + 2));
             }
             self.run_len[i] = 0;
         }
@@ -461,7 +503,7 @@ pub(crate) fn try_short_run(pages: usize) -> Option<FrameTracker> {
     } else if a.run_len[pages - 2] != 0 {
         let i = pages - 2;
         a.run_len[i] -= 1;
-        a.runs[i][a.run_len[i]]
+        a.range.start.0 + a.runs[i][a.run_len[i]] as usize
     } else {
         a.find_short_run(pages)?
     };

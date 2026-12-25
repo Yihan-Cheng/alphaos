@@ -56,10 +56,11 @@ export PATH="${directory%/}:/bin:/usr/bin"
 export LD_LIBRARY_PATH="${directory%/}/lib"
 
 # Single-core runtime defaults. One glibc arena avoids competing heaps.
-# Bound small-object retention to 32 chunks per size class and batch
-# brk growth. Respect explicit allocator settings from the caller.
+# Cache at most 2048 chunks per class (up to 512 B). Reuse idle stack mappings
+# across bursts of threads (virtual address cap, not eager allocation).
+# Respect explicit allocator settings from the caller.
 if [ -z "${GLIBC_TUNABLES+x}" ]; then
-    export GLIBC_TUNABLES=glibc.malloc.arena_max=1:glibc.malloc.tcache_count=32:glibc.malloc.tcache_max=512:glibc.malloc.top_pad=524288
+    export GLIBC_TUNABLES=glibc.malloc.arena_max=1:glibc.malloc.tcache_count=2048:glibc.malloc.tcache_max=512:glibc.malloc.top_pad=1048576:glibc.pthread.stack_cache_size=1073741824
 fi
 
 # Provide the four missing scheduler syscalls to all LA64 musl dynamic programs.
