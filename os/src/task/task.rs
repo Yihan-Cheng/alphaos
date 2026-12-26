@@ -109,6 +109,8 @@ pub struct ProcessState {
     pub thread_group: SpinNoIrqLock<ThreadGroup>,
     pub pgid: SpinNoIrqLock<PGid>,
     pub elf: SpinNoIrqLock<Option<Arc<dyn File>>>,
+    #[cfg(not(feature = "smp"))]
+    forks_since_exec: core::sync::atomic::AtomicU8,
     pub itimers: SpinNoIrqLock<[ITimer; 3]>,
 }
 
@@ -121,6 +123,8 @@ impl ProcessState {
             thread_group: SpinNoIrqLock::new(ThreadGroup::new()),
             pgid: SpinNoIrqLock::new(pgid),
             elf: SpinNoIrqLock::new(elf),
+            #[cfg(not(feature = "smp"))]
+            forks_since_exec: core::sync::atomic::AtomicU8::new(0),
             itimers: SpinNoIrqLock::new([ITimer::ZERO; 3]),
         }
     }
@@ -198,6 +202,10 @@ pub struct TaskControlBlock {
     pub vfork_waker: UPSafeCell<Option<Waker>>,
     /// waker for waiting on events
     pub waker: UPSafeCell<Option<Waker>>,
+    // Only the outer poller and its suspended UP run_slice may own this
+    // continuation. Signal delivery and wakeups never access it.
+    #[cfg(not(feature = "smp"))]
+    pub(super) slice: UPSafeCell<schedule::SliceState>,
     /// address of task's thread ID
     pub tid_address: UPSafeCell<TidAddress>,
     /// time recorder for a task
@@ -259,19 +267,78 @@ pub struct TaskControlBlock {
 
 // A lone process or a leader with one worker needs no tree allocation.
 // Keep both inline slots in TID order: the allocator can recycle a TID
-// lower than the leader. Larger groups promote once to the ordered map.
+// lower than the leader. Larger groups can reuse an ordered, directly
+// indexed set across waves of worker creation. Limit its backing store
+// to one page, and keep sparse or high TIDs on the ordered tree.
 type Member = (Tid, Weak<TaskControlBlock>);
+const MEMBER_LIMIT: usize = PAGE_SIZE / core::mem::size_of::<Option<Member>>();
 
 enum Members {
     Inline([Option<Member>; 2]),
+    Indexed(Vec<Option<Member>>, usize),
     Tree(BTreeMap<Tid, Weak<TaskControlBlock>>),
 }
 
 impl Members {
+    // Grow only when a new high-water TID is seen. No shifting or
+    // compaction on exit. Iteration skips holes in ascending TID order.
+    #[inline(never)]
+    fn grow_and_insert(&mut self, id: Tid, task: Weak<TaskControlBlock>) -> bool {
+        let high = match self {
+            Self::Inline([Some((_, _)), Some((second, _))]) => id.max(*second),
+            Self::Indexed(..) => id,
+            _ => unreachable!(),
+        };
+        if high < MEMBER_LIMIT {
+            let end = (high + 1).next_power_of_two().min(MEMBER_LIMIT);
+            if let Self::Inline(slots) = self {
+                let mut entries = Vec::new();
+                if entries.try_reserve_exact(end).is_ok() {
+                    entries.resize_with(end, || None);
+                    for (key, old) in slots.iter_mut().filter_map(Option::take) {
+                        entries[key] = Some((key, old));
+                    }
+                    entries[id] = Some((id, task));
+                    *self = Self::Indexed(entries, 3);
+                    return true;
+                }
+            } else if let Self::Indexed(entries, used) = self {
+                if entries.try_reserve_exact(end - entries.len()).is_ok() {
+                    entries.resize_with(end, || None);
+                    entries[id] = Some((id, task));
+                    *used += 1;
+                    return true;
+                }
+            }
+        }
+        // The direct array is optional. Transfer all existing weak
+        // references without upgrading them or changing alive counts.
+        let entries = match self {
+            Self::Inline(slots) => slots.as_mut_slice(),
+            Self::Indexed(entries, _) => entries.as_mut_slice(),
+            Self::Tree(_) => unreachable!(),
+        };
+        let mut tree = BTreeMap::new();
+        for (key, old) in entries.iter_mut().filter_map(Option::take) {
+            tree.insert(key, old);
+        }
+        tree.insert(id, task);
+        *self = Self::Tree(tree);
+        true
+    }
+
     #[inline]
     fn insert(&mut self, id: Tid, task: Weak<TaskControlBlock>) -> bool {
         let slots = match self {
             Self::Inline(slots) => slots,
+            Self::Indexed(entries, used) => {
+                if let Some(slot) = entries.get_mut(id) {
+                    let added = slot.replace((id, task)).is_none();
+                    *used += usize::from(added);
+                    return added;
+                }
+                return self.grow_and_insert(id, task);
+            }
             Self::Tree(tree) => return tree.insert(id, task).is_none(),
         };
         if slots[0].is_none() {
@@ -296,13 +363,7 @@ impl Members {
             slots[1] = Some((id, task));
             return false;
         }
-        let mut tree = BTreeMap::new();
-        for (key, old) in slots.iter_mut().filter_map(Option::take) {
-            tree.insert(key, old);
-        }
-        tree.insert(id, task);
-        *self = Self::Tree(tree);
-        true
+        self.grow_and_insert(id, task)
     }
 
     #[inline]
@@ -318,6 +379,11 @@ impl Members {
                 }
                 true
             }
+            Self::Indexed(entries, used) => {
+                let removed = entries.get_mut(id).and_then(Option::take).is_some();
+                *used -= usize::from(removed);
+                removed
+            }
             Self::Tree(tree) => tree.remove(&id).is_some(),
         }
     }
@@ -326,6 +392,7 @@ impl Members {
     fn iter(&self) -> impl Iterator<Item = (&Tid, &Weak<TaskControlBlock>)> {
         let (pair, tree) = match self {
             Self::Inline(slots) => (slots.as_slice(), None),
+            Self::Indexed(entries, _) => (entries.as_slice(), None),
             Self::Tree(tree) => (&[][..], Some(tree)),
         };
         pair.iter().flatten().map(|(id, task)| (id, task))
@@ -358,6 +425,7 @@ impl ThreadGroup {
         match &self.members {
             Members::Inline([Some((id, _)), None]) => *id == tid,
             Members::Inline(_) => false,
+            Members::Indexed(entries, used) => *used == 1 && entries.get(tid).is_some_and(Option::is_some),
             Members::Tree(tree) => tree.len() == 1 && tree.contains_key(&tid),
         }
     }
@@ -366,6 +434,7 @@ impl ThreadGroup {
     pub fn len(&self) -> usize {
         match &self.members {
             Members::Inline(slots) => usize::from(slots[0].is_some()) + usize::from(slots[1].is_some()),
+            Members::Indexed(_, used) => *used,
             Members::Tree(tree) => tree.len(),
         }
     }
@@ -655,6 +724,8 @@ impl TaskControlBlock {
                 )
             ),
             waker: UPSafeCell::new(None),
+            #[cfg(not(feature = "smp"))]
+            slice: UPSafeCell::new(schedule::SliceState::Idle),
             vfork_waker: UPSafeCell::new(None),
             tid_address: UPSafeCell::new(TidAddress::new()),
             time_recorder: UPSafeCell::new(TimeRecorder::new()),
@@ -730,6 +801,8 @@ impl TaskControlBlock {
         // Only commit after the new ELF and interpreter were accepted.
         self.mm_release();
         *self.elf.lock() = elf_file;
+        #[cfg(not(feature = "smp"))]
+        self.forks_since_exec.store(0, Ordering::Relaxed);
 
         // change hart page table
         vm_space.enable();
@@ -795,6 +868,22 @@ impl TaskControlBlock {
             leader = None;
             let pgid = self.pgid();
             let elf = self.elf.lock().clone();
+            // Avoid eager disk traffic for exec-only and one-shot programs.
+            // Subsequent workers can share the clean, unmapped file pages.
+            #[cfg(not(feature = "smp"))]
+            if !flag.intersects(CloneFlags::VM | CloneFlags::VFORK) {
+                let n = self.forks_since_exec.load(Ordering::Relaxed);
+                if n < 6 {
+                    self.forks_since_exec.store(n + 1, Ordering::Relaxed);
+                    if n == 5 {
+                        if let Some(inode) = elf.as_ref().and_then(|f| f.inode().ok()) {
+                            if let Some(ext) = inode.downcast_ref::<crate::fs::ext4::Ext4Inode>() {
+                                ext.readahead_executable();
+                            }
+                        }
+                    }
+                }
+            }
             process = Arc::new(ProcessState::new(Some(Arc::downgrade(self)), pgid, elf));
         }
         let fs = if flag.contains(CloneFlags::FS) {
@@ -838,6 +927,8 @@ impl TaskControlBlock {
             tgid,
             trap_context: UPSafeCell::new(self.get_trap_cx().fork_context()),
             waker: UPSafeCell::new(None),
+            #[cfg(not(feature = "smp"))]
+            slice: UPSafeCell::new(schedule::SliceState::Idle),
             vfork_waker,
             tid_address: UPSafeCell::new(TidAddress::new()),
             time_recorder: UPSafeCell::new(TimeRecorder::new()),

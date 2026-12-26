@@ -37,7 +37,7 @@ pub struct InodeInner {
 // Reuse only the conversion of exactly the same coarse tick. A clock
 // adjustment invalidates the hit even if there has been no timer interrupt.
 #[inline]
-fn filesystem_time() -> TimeSpec {
+pub(crate) fn filesystem_time() -> TimeSpec {
     let offset = unsafe { CLOCK_DEVIATION[CLOCK_REALTIME] };
     #[cfg(not(feature = "smp"))]
     {
@@ -57,14 +57,31 @@ fn filesystem_time() -> TimeSpec {
     { (offset + get_coarse_time_duration()).into() }
 }
 
+// Timestamps use the same coarse tick as the ordinary path. On UP
+// during a series of resident operations no IRQ, clock adjustment or
+// other syscall can run without revoking the cache in trap_return.
+#[cfg(not(feature = "smp"))]
+#[inline(always)]
+pub(crate) fn resident_time(data: &mut [usize; 16]) -> TimeSpec {
+    if data[8] == 0 {
+        let ts = filesystem_time();
+        data[9] = ts.tv_sec;
+        data[10] = ts.tv_nsec;
+        data[8] = 1;
+        ts
+    } else {
+        TimeSpec { tv_sec: data[9], tv_nsec: data[10] }
+    }
+}
+
 impl InodeInner {
     // All references to the old inode have gone. Keep the allocation and
     // its weak mount only on an exact identity match. Reinitialize even
     // fields normally unchanged for a new file owned by the same process.
     #[cfg(not(feature = "smp"))]
-    #[inline]
+    #[inline(always)]
     pub(crate) fn reset_regular(&mut self, mount: &Arc<dyn SuperBlock>, mode: InodeMode,
-        uid: u32, gid: u32)
+        uid: u32, gid: u32, stamp: TimeSpec)
     {
         if !self.super_block.as_ref().is_some_and(|old| core::ptr::addr_eq(old.as_ptr(), Arc::as_ptr(mount))) {
             self.super_block = Some(Arc::downgrade(mount));
@@ -75,7 +92,6 @@ impl InodeInner {
         *self.uid.get_mut() = uid;
         *self.gid.get_mut() = gid;
         *self.mode.get_mut() = mode.bits();
-        let stamp = filesystem_time();
         *self.atime.get_mut() = stamp;
         *self.mtime.get_mut() = stamp;
         *self.ctime.get_mut() = stamp;
@@ -138,10 +154,6 @@ pub trait Inode: DowncastSync {
 
     /// Borrow the cached tmpfs implementation for synchronous I/O.
     fn as_tmp(&self) -> Option<&crate::fs::tmpfs::inode::TmpInode> { None }
-
-    /// Only a uniquely borrowed tmpfs regular inode can be recycled.
-    #[cfg(not(feature = "smp"))]
-    fn unique_tmp(&mut self) -> Option<&mut crate::fs::tmpfs::inode::TmpInode> { None }
 
     /// return inner
     fn inode_inner(&self) -> &InodeInner {

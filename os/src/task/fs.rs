@@ -169,11 +169,18 @@ impl FdTable {
 
     pub fn take_file(&mut self, fd: usize) -> Option<FdInfo> {
         let info = self.fd_table.get_mut(fd)?.take()?;
+        self.mark_free(fd);
+        Some(info)
+    }
+
+    /// Update allocation and poll metadata after removing a descriptor.
+    #[inline(always)]
+    pub(crate) fn mark_free(&mut self, fd: usize) {
+        debug_assert!(self.fd_table[fd].is_none());
         self.first_free = self.first_free.min(fd);
         if fd < MAX_FDS {
             self.default_poll[fd / 64] &= !(1 << (fd % 64));
         }
-        Some(info)
     }
 
     pub fn clear(&mut self) {
@@ -184,8 +191,22 @@ impl FdTable {
 
     #[cfg(not(feature = "smp"))]
     #[inline(always)]
-    pub(crate) fn ready_slot(&self) -> bool {
-        matches!(self.fd_table.get(self.first_free), Some(None))
+    pub(crate) fn install_tmp(&mut self, flags: FdFlags,
+        create: impl FnOnce() -> Option<Arc<crate::fs::tmpfs::file::TmpFile>>) -> Option<isize>
+    {
+        // Check capacity before publishing a child. The closure cannot
+        // reenter the table. A miss leaves the slot and poll mask alone.
+        let fd = self.first_free;
+        let slot = self.fd_table.get_mut(fd)?;
+        if slot.is_some() { return None; }
+        let file = create()?;
+        debug_assert!(file.uses_default_poll());
+        if fd < MAX_FDS {
+            self.default_poll[fd / 64] |= 1 << (fd % 64);
+        }
+        *slot = Some(FdInfo { file, flags });
+        self.first_free += 1;
+        Some(fd as isize)
     }
 
     // Fresh opens always target an empty slot. Publish a file and its

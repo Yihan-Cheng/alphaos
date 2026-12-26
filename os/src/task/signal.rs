@@ -138,6 +138,78 @@ impl TaskControlBlock {
         }
     }
 
+    #[inline(always)]
+    fn save_user_frame(frame: &mut UContext, old_blocked_sigs: SigSet,
+        trap_cx: &hal::trap::TrapContext, link: usize, alt_stack: Option<SigStack>)
+    {
+        let bytes = unsafe {
+            core::slice::from_raw_parts_mut(
+                core::ptr::from_mut(frame).cast::<u8>(), size_of::<UContext>(),
+            )
+        };
+        // Clear the ABI header, including its padding. The HAL
+        // initializes every field of the machine context and
+        // zeroes just the unused part of the register image.
+        const HEADER: usize = core::mem::offset_of!(UContext, uc_mcontext);
+        bytes[..HEADER].fill(0);
+        frame.save_current_context(old_blocked_sigs.bits(), trap_cx);
+        frame.uc_link = link;
+        let stack = alt_stack.unwrap_or_else(SigStack::new);
+        frame.uc_stack.ss_sp = stack.ss_sp;
+        frame.uc_stack.ss_flags = stack.ss_flags;
+        frame.uc_stack.ss_size = stack.ss_size;
+    }
+
+    // For an unblocked standard signal to the running sole thread, no
+    // other task can consume the event. Avoid a pending-queue round trip
+    // when the receiver has no outstanding work and a normal user stack.
+    // No state changes on a miss. All deferred cases, including alternate
+    // stacks, nesting, and stack faults, use normal queued delivery.
+    #[cfg(not(feature = "smp"))]
+    #[inline(never)]
+    pub(crate) fn deliver_self(self: &Arc<Self>, pid: isize, signo: i32) -> bool {
+        if pid <= 0 || pid as usize != self.pid() || !self.is_leader()
+            || !(1..crate::signal::SIGRTMIN as i32).contains(&signo)
+            || self.signal_work.load(Ordering::Acquire)
+            || !self.with_mut_thread_group(|group| group.only_member(self.tid()))
+            || crate::executor::needs_preemption(self) { return false; }
+        let mut mgr = self.sig_manager.lock();
+        let sig = signo as usize;
+        let action = mgr.sig_handler[sig];
+        let flags = SigActionFlag::from_bits_truncate(action.sa.sa_flags as u32);
+        if !action.is_user || flags.intersects(SigActionFlag::SA_SIGINFO
+            | SigActionFlag::SA_ONSTACK | SigActionFlag::SA_NODEFER | SigActionFlag::SA_RESETHAND)
+            || mgr.blocked_sigs.contain_sig(sig) || mgr.saved_sigmask.is_some()
+            || mgr.top_ucontext() != 0 || !mgr.bitmap.is_empty() || !mgr.pending_rt_sigs.is_empty()
+            || self.signal_work.load(Ordering::Acquire) { return false; }
+        let cx = self.get_trap_cx();
+        let Some(sp) = (*cx.sp()).checked_sub(size_of::<UContext>()) else { return false; };
+        let addr = sp & !15;
+        let vm = self.get_vm_space().lock();
+        if !vm.resident_socket_span(addr, size_of::<UContext>(), true) { return false; }
+        // The synchronous dispatcher holds SUM. The VM guard pins the
+        // whole aligned user frame, including a possible page boundary.
+        let frame = unsafe { &mut *(addr as *mut UContext) };
+        let old = mgr.blocked_sigs;
+        mgr.blocked_sigs.add_sig(sig);
+        mgr.blocked_sigs |= action.sa.sa_mask[0];
+        mgr.blocked_sigs.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
+        mgr.wake_sigs = !mgr.blocked_sigs;
+        // The saved frame must contain the successful syscall result.
+        cx.set_ret_nth(0, 0);
+        cx.fx_encounter_signal();
+        Self::save_user_frame(frame, old, cx, 0, self.get_signal_stack());
+        mgr.push_ucontext(addr);
+        self.set_sig_ucontext_ptr(addr);
+        cx.set_arg_nth(0, sig);
+        *cx.sepc() = action.sa.sa_handler;
+        *cx.sp() = addr;
+        *cx.ra() = if flags.contains(SigActionFlag::SA_RESTORER) && action.sa.sa_restorer != 0 {
+            action.sa.sa_restorer
+        } else { sigreturn_trampoline_addr() };
+        true
+    }
+
     #[inline(never)]
     fn handle_pending_signals(self: &Arc<Self>, mut is_intr: bool, old_a0: usize) {
         loop {
@@ -210,22 +282,8 @@ impl TaskControlBlock {
                     // the VM lock. Fill it in place without copying any kernel
                     // padding to the user. Both ABIs contain only integers.
                     let frame = dst.to_mut();
-                    let bytes = unsafe {
-                        core::slice::from_raw_parts_mut(
-                            core::ptr::from_mut(frame).cast::<u8>(), size_of::<UContext>(),
-                        )
-                    };
-                    // Clear the ABI header, including its padding. The HAL
-                    // initializes every field of the machine context and
-                    // zeroes just the unused part of the register image.
-                    const HEADER: usize = core::mem::offset_of!(UContext, uc_mcontext);
-                    bytes[..HEADER].fill(0);
-                    frame.save_current_context(old_blocked_sigs.bits(), trap_cx);
-                    frame.uc_link = sig_manager.top_ucontext();
-                    let stack = alt_stack.unwrap_or_else(SigStack::new);
-                    frame.uc_stack.ss_sp = stack.ss_sp;
-                    frame.uc_stack.ss_flags = stack.ss_flags;
-                    frame.uc_stack.ss_size = stack.ss_size;
+                    Self::save_user_frame(frame, old_blocked_sigs, trap_cx,
+                        sig_manager.top_ucontext(), alt_stack);
                     let ucontext_addr = new_sp;
                     sig_manager.push_ucontext(ucontext_addr);
                     self.set_sig_ucontext_ptr(ucontext_addr);

@@ -41,6 +41,72 @@ impl <F: Future + Send + 'static> UserTaskFuture <F> {
     }
 }
 
+// A new UP task can run synchronously all the way through exit. Keep
+// the task and switch context in its queue node, and pin the general
+// syscall coroutine only when the task first needs it.
+#[cfg(not(feature = "smp"))]
+type Continuation = Pin<alloc::boxed::Box<dyn Future<Output = ()> + Send>>;
+
+#[cfg(not(feature = "smp"))]
+pub(crate) struct LocalUserFuture {
+    pub(crate) task: Arc<TaskControlBlock>,
+    env: EnvContext,
+    continuation: Option<Continuation>,
+}
+
+#[cfg(not(feature = "smp"))]
+impl LocalUserFuture {
+    pub(crate) fn new(task: Arc<TaskControlBlock>) -> Self {
+        Self { task, env: EnvContext::new(), continuation: None }
+    }
+
+    // Keep the large general syscall state out of the synchronous path.
+    #[inline(never)]
+    fn start_continuation(task: &Arc<TaskControlBlock>) -> Continuation {
+        alloc::boxed::Box::pin(run_tasks(task.clone()))
+    }
+
+    #[inline(always)]
+    fn poll_current(task: &Arc<TaskControlBlock>, continuation: &mut Option<Continuation>,
+        cx: &mut Context<'_>) -> Poll<()> {
+        let parked = matches!(task.slice.get_ref(), SliceState::Pipe(..) | SliceState::Waiting(..));
+        // Pending stream operations are already inside run_slice. They
+        // must resume at their original await even if a signal arrived.
+        // A new task instead observes all the usual entry checks.
+        if parked || (continuation.is_none() && !leave_user_loop(task)
+            && !task.signal_work.load(core::sync::atomic::Ordering::Acquire))
+        {
+            let (a0, pending) = core::task::ready!(poll_slice(task, cx));
+            if continuation.is_none() && pending.is_none() && task.is_zombie() {
+                // The synchronous exit already released the robust list,
+                // child TID and process resources. No pending syscall or
+                // suspended coroutine exists to be polled or cancelled.
+                finish_task(task);
+                return Poll::Ready(());
+            }
+            *task.slice.exclusive_access() = SliceState::Returned(a0, pending);
+        }
+        continuation.get_or_insert_with(|| Self::start_continuation(task))
+            .as_mut().poll(cx)
+    }
+}
+
+#[cfg(not(feature = "smp"))]
+impl Future for LocalUserFuture {
+    type Output = ();
+
+    #[inline(always)]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = self.get_mut();
+        executor::begin_user_poll();
+        switch_to_current_task(current_processor(), &mut this.task, &mut this.env);
+        let result = Self::poll_current(&this.task, &mut this.continuation, cx);
+        switch_out_current_task(current_processor(), &mut this.env);
+        result
+    }
+}
+
+#[cfg(feature = "smp")]
 impl <F:Future+Send+'static> Future for UserTaskFuture<F> {
     type Output = F::Output;
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
@@ -76,89 +142,139 @@ impl<F: Future<Output = ()> + Send + 'static> Future for KernelTaskFuture<F> {
     }
 }
 
-/// One poll can complete many synchronous traps. Only an actual
-/// stream wait goes through the resume loop. Keep the file pinned
-/// until the final poll and revalidate its user range on each retry.
+// A task never owns more than one stream operation. Idle also covers
+// every ordinary async wait. Returned is consumed before run_tasks can
+// execute another syscall or park for a signal.
+#[cfg(not(feature = "smp"))]
+pub(super) enum SliceState {
+    Idle,
+    // Park just the open file and the original coordinates. Large network
+    // and buffered operations keep their general stream representation.
+    Pipe(usize, Arc<crate::fs::pipefs::PipeFile>, crate::mm::UserSliceRaw<u8>),
+    Waiting(usize, crate::syscall::StreamIo),
+    Returned(usize, Option<crate::trap::PendingTrap>),
+}
+
 #[cfg(not(feature = "smp"))]
 fn run_slice(task: &Arc<TaskControlBlock>)
     -> impl Future<Output = (usize, Option<crate::trap::PendingTrap>)> + '_
 {
+    core::future::poll_fn(move |cx| {
+        let slot = task.slice.exclusive_access();
+        if matches!(slot, SliceState::Returned(..)) {
+            let SliceState::Returned(a0, pending) = core::mem::replace(slot, SliceState::Idle)
+                else { unreachable!() };
+            return Poll::Ready((a0, pending));
+        }
+        poll_slice(task, cx)
+    })
+}
+
+// Keep the synchronous dispatcher separate from the general syscall
+// coroutine. All entries after sleeping perform the same VM revalidation
+// and never reuse a previous interrupt-free return hint.
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+fn poll_slice(task: &Arc<TaskControlBlock>, cx: &mut Context<'_>)
+    -> Poll<(usize, Option<crate::trap::PendingTrap>)>
+{
     use crate::{syscall::StreamIo, trap::PendingTrap};
     use core::sync::atomic::Ordering;
-    // Keep the registered operation directly in the slice. No nested
-    // poll_fn, eager first poll, or implicit current_task lookup on wake.
-    let mut waiting: Option<(usize, StreamIo)> = None;
-    core::future::poll_fn(move |cx| {
-        let current: &TaskControlBlock = task;
-        if let Some((saved, op)) = waiting.as_mut() {
-            let old_a0 = *saved;
-            let result = match op {
-                StreamIo::Datagram(..) => match op.finish_datagram_wait() {
-                    Some(result) => result,
-                    None => {
-                        // Only the uncommon NIC/spurious wake needs the full
-                        // buffered receive. Keep the socket pinned across it.
-                        let (_, op) = waiting.take().unwrap();
-                        return Poll::Ready((old_a0, Some(PendingTrap::Stream(op))));
-                    }
-                },
-                _ => core::task::ready!(op.retry_registered(current, cx)),
-            };
-            // Last close may wake another task. Drop before preemption.
-            waiting = None;
-            let value = result.unwrap_or_else(|e| -e.code());
-            current.get_trap_cx().set_ret_nth(0, value as usize);
-            if value == -SysError::EINTR.code() {
+    let current: &TaskControlBlock = task;
+    let slot = task.slice.exclusive_access();
+    let resumed = if let SliceState::Pipe(saved, file, raw) = slot {
+        // Retry in place. Only this poller can touch the slot. A spurious
+        // wake retains exactly the same file pin and raw coordinates, and
+        // no path retains a borrow across Pending. On completion close
+        // the pin before checking for preemption or returning to userspace.
+        let old_a0 = *saved;
+        let result = core::task::ready!(StreamIo::retry_pipe(file, *raw, current, cx));
+        *slot = SliceState::Idle;
+        Some((old_a0, result))
+    } else if let SliceState::Waiting(saved, op) = slot {
+        let old_a0 = *saved;
+        let result = match op {
+            StreamIo::Datagram(..) => match op.finish_datagram_wait() {
+                Some(result) => result,
+                None => {
+                    // Only the uncommon NIC/spurious wake needs the full
+                    // buffered receive. Keep the socket pinned across it.
+                    let SliceState::Waiting(_, op) = core::mem::replace(
+                        slot, SliceState::Idle,
+                    ) else { unreachable!() };
+                    return Poll::Ready((old_a0, Some(PendingTrap::Stream(op))));
+                }
+            },
+            _ => core::task::ready!(op.retry_registered(current, cx)),
+        };
+        // Last close may wake another task. Drop before preemption.
+        *slot = SliceState::Idle;
+        Some((old_a0, result))
+    } else {
+        None
+    };
+    if let Some((old_a0, result)) = resumed {
+        let value = result.unwrap_or_else(|e| -e.code());
+        current.get_trap_cx().set_ret_nth(0, value as usize);
+        if value == -SysError::EINTR.code() {
+            return Poll::Ready((old_a0, Some(PendingTrap::Interrupted)));
+        }
+        if current.signal_work.load(Ordering::Acquire) || leave_user_loop(current) {
+            return Poll::Ready((old_a0, None));
+        }
+    }
+    // Re-entry after a sleep never inherits a cached identity.
+    let mut repeat_identity = false;
+    let mut allow_checked = false;
+    loop {
+        let old_a0 = trap_return(current, repeat_identity, allow_checked);
+        allow_checked = true;
+        match crate::trap::enter_user_trap(task, old_a0) {
+            Some(PendingTrap::Identity) => repeat_identity = true,
+            Some(PendingTrap::Stream(op @ StreamIo::Datagram(..))) => {
+                current.set_interruptable();
+                if crate::net::udp::check_socket_signal().is_ok() {
+                    *task.slice.exclusive_access() = SliceState::Waiting(old_a0, op);
+                    return Poll::Pending;
+                }
+                current.set_running();
+                current.get_trap_cx().set_ret_nth(0, (-SysError::EINTR.code()) as usize);
                 return Poll::Ready((old_a0, Some(PendingTrap::Interrupted)));
             }
-            if current.signal_work.load(Ordering::Acquire) || leave_user_loop(current) {
-                return Poll::Ready((old_a0, None));
+            Some(PendingTrap::Stream(StreamIo::PipeRead(file, raw))) => {
+                if StreamIo::arm_registered(current).is_pending() {
+                    *task.slice.exclusive_access() = SliceState::Pipe(old_a0, file, raw);
+                    return Poll::Pending;
+                }
+                drop(file);
+                current.get_trap_cx().set_ret_nth(0, (-SysError::EINTR.code()) as usize);
+                return Poll::Ready((old_a0, Some(PendingTrap::Interrupted)));
+            }
+            Some(PendingTrap::Stream(op @ (
+                StreamIo::Read(_, _, true) | StreamIo::Write(_, _, true)
+                | StreamIo::SocketRead(..) | StreamIo::SocketWrite(..)
+            ))) => {
+                if StreamIo::arm_registered(current).is_pending() {
+                    *task.slice.exclusive_access() = SliceState::Waiting(old_a0, op);
+                    return Poll::Pending;
+                }
+                drop(op);
+                current.get_trap_cx().set_ret_nth(0, (-SysError::EINTR.code()) as usize);
+                return Poll::Ready((old_a0, Some(PendingTrap::Interrupted)));
+            }
+            Some(work) => return Poll::Ready((old_a0, Some(work))),
+            None => repeat_identity = false,
+        }
+        if leave_user_loop(current) { return Poll::Ready((old_a0, None)); }
+        if current.signal_work.load(Ordering::Acquire) {
+            task.check_and_handle(false, old_a0);
+            repeat_identity = false;
+            allow_checked = false;
+            if leave_user_loop(current) {
+                return Poll::Ready((old_a0, Some(PendingTrap::Delivered)));
             }
         }
-        // Re-entry after a sleep never inherits a cached identity.
-        let mut repeat_identity = false;
-        let mut allow_checked = false;
-        loop {
-            let old_a0 = trap_return(current, repeat_identity, allow_checked);
-            allow_checked = true;
-            match crate::trap::enter_user_trap(task, old_a0) {
-                Some(PendingTrap::Identity) => repeat_identity = true,
-                Some(PendingTrap::Stream(op @ StreamIo::Datagram(..))) => {
-                    current.set_interruptable();
-                    if crate::net::udp::check_socket_signal().is_ok() {
-                        waiting = Some((old_a0, op));
-                        return Poll::Pending;
-                    }
-                    current.set_running();
-                    current.get_trap_cx().set_ret_nth(0, (-SysError::EINTR.code()) as usize);
-                    return Poll::Ready((old_a0, Some(PendingTrap::Interrupted)));
-                }
-                Some(PendingTrap::Stream(op @ (
-                    StreamIo::Read(_, _, true) | StreamIo::Write(_, _, true) | StreamIo::PipeRead(..)
-                    | StreamIo::SocketRead(..) | StreamIo::SocketWrite(..)
-                ))) => {
-                    if StreamIo::arm_registered(current).is_pending() {
-                        waiting = Some((old_a0, op));
-                        return Poll::Pending;
-                    }
-                    drop(op);
-                    current.get_trap_cx().set_ret_nth(0, (-SysError::EINTR.code()) as usize);
-                    return Poll::Ready((old_a0, Some(PendingTrap::Interrupted)));
-                }
-                Some(work) => return Poll::Ready((old_a0, Some(work))),
-                None => repeat_identity = false,
-            }
-            if leave_user_loop(current) { return Poll::Ready((old_a0, None)); }
-            if current.signal_work.load(Ordering::Acquire) {
-                task.check_and_handle(false, old_a0);
-                repeat_identity = false;
-                allow_checked = false;
-                if leave_user_loop(current) {
-                    return Poll::Ready((old_a0, Some(PendingTrap::Delivered)));
-                }
-            }
-        }
-    })
+    }
 }
 
 #[cfg(not(feature = "smp"))]
@@ -172,44 +288,48 @@ fn leave_user_loop(task: &TaskControlBlock) -> bool {
 ///The main part of process execution and scheduling
 ///Loop `fetch_task` to get the process that needs to run, and switch the process 
 pub async fn run_tasks(task: Arc<TaskControlBlock>) {  
-    //info!("into run_tasks");
+    #[cfg(feature = "smp")]
     task.set_waker(get_waker().await);
-    /*info!(
-        "into task loop, sepc {:#x}, trap cx addr {:#x}",
-        current_task().unwrap().inner_exclusive_access().get_trap_cx().sepc,
-        current_task().unwrap().inner_exclusive_access().get_trap_cx() as *const TrapContext as usize,
-    );*/
     loop {
-        // check current task status before return
-        match task.get_status() {
-            TaskStatus::Zombie => break,
-            TaskStatus::Stopped => {
-                task.check_and_handle(false, 0);
-                if task.is_stopped() {
-                    suspend_now().await;
+        // On UP a synchronous slice can already have trapped before the
+        // first coroutine poll. Consume that result exactly once before
+        // considering the next user entry, including a stop or preemption.
+        #[cfg(not(feature = "smp"))]
+        let returned = matches!(task.slice.get_ref(), SliceState::Returned(..));
+        #[cfg(feature = "smp")]
+        let returned = false;
+        if !returned {
+            // check current task status before return
+            match task.get_status() {
+                TaskStatus::Zombie => break,
+                TaskStatus::Stopped => {
+                    task.check_and_handle(false, 0);
+                    if task.is_stopped() {
+                        suspend_now().await;
+                    }
+                    continue;
                 }
+                _ => {}
+            }
+
+            // A kernel-mode timer IRQ can wake a real-time thread during a syscall.
+            // Yield here, after syscall locks have been released, before returning to userspace.
+            #[cfg(feature = "smp")]
+            if task.cpu_allowed() & (1 << current_processor_id()) == 0 {
+                crate::utils::yield_now().await;
                 continue;
             }
-            _ => {}
-        }
-
-        // A kernel-mode timer IRQ can wake a real-time thread during a syscall.
-        // Yield here, after syscall locks have been released, before returning to userspace.
-        #[cfg(feature = "smp")]
-        if task.cpu_allowed() & (1 << current_processor_id()) == 0 {
-            crate::utils::yield_now().await;
-            continue;
-        }
-        if executor::higher_priority_ready(&task) {
-            if task.is_fifo() {
-                task.mark_fifo_preemption();
+            if executor::higher_priority_ready(&task) {
+                if task.is_fifo() {
+                    task.mark_fifo_preemption();
+                }
+                crate::utils::yield_now().await;
+                continue;
             }
-            crate::utils::yield_now().await;
-            continue;
-        }
-        if executor::time_slice_elapsed(&task) {
-            crate::utils::yield_now().await;
-            continue;
+            if executor::time_slice_elapsed(&task) {
+                crate::utils::yield_now().await;
+                continue;
+            }
         }
         #[cfg(not(feature = "smp"))]
         let (old_a0, pending) = run_slice(&task).await;
@@ -243,8 +363,8 @@ pub async fn run_tasks(task: Arc<TaskControlBlock>) {
                 false
             }
             #[cfg(not(feature = "smp"))]
-            Some(crate::trap::PendingTrap::Stream(crate::syscall::StreamIo::Datagram(socket, ptr, cap))) => {
-                let result = crate::syscall::net::resume_datagram(socket, ptr, cap)
+            Some(crate::trap::PendingTrap::Stream(crate::syscall::StreamIo::Datagram(socket, ptr, cap, name, namelen))) => {
+                let result = crate::syscall::net::resume_datagram(socket, ptr, cap, name, namelen)
                     .await.unwrap_or_else(|e| -e.code());
                 task.get_trap_cx().set_ret_nth(0, result as usize);
                 result == -SysError::EINTR.code()
@@ -272,10 +392,15 @@ pub async fn run_tasks(task: Arc<TaskControlBlock>) {
         task.check_and_handle(is_interrupted, old_a0);
     }
 
+    finish_task(&task);
+}
+
+#[inline]
+fn finish_task(task: &Arc<TaskControlBlock>) {
     // Exit has finished clearing the child TID and releasing robust futexes.
     // Keep the group leader for its parent's wait, and release exited threads.
     if !task.is_leader() {
-        task.with_mut_thread_group(|group| group.remove(&task));
+        task.with_mut_thread_group(|group| group.remove(task));
         TASK_MANAGER.remove_task(task.tid());
     }
 }
@@ -283,11 +408,11 @@ pub async fn run_tasks(task: Arc<TaskControlBlock>) {
 /// spawn a new async user task
 pub fn spawn_user_task(task: Arc<TaskControlBlock>){
     //info!("now in spawn_user_task");
-    let future = UserTaskFuture::new(task.clone(), run_tasks(task));
     #[cfg(not(feature = "smp"))]
-    executor::spawn_detached(future);
+    executor::spawn_detached(LocalUserFuture::new(task));
     #[cfg(feature = "smp")]
     {
+        let future = UserTaskFuture::new(task.clone(), run_tasks(task));
         let (runnable, user_task) = executor::spawn(future);
         runnable.schedule();
         user_task.detach();

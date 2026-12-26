@@ -130,11 +130,25 @@ impl Repeat {
     pub const ACTION: usize = 4;
     pub const DIRECT_ATTR: usize = 5;
     pub const EXTENDED_ATTR: usize = 6;
+    /// Same-fd short transfers and absolute seeks only. A full trap,
+    /// including descriptor mutations and IRQs, discards the translation.
+    pub const FILE_IO: usize = 7;
+    /// Non-faulting local datagrams and byte streams. Checked spans,
+    /// UDP address translations and a borrowed TCP or UDP endpoint expire
+    /// before any other syscall, interrupt, suspension or fault.
+    pub const LOCAL_IO: usize = 8;
+    /// Only a small forward extension of the active private heap.
+    pub const HEAP_GROW: usize = 9;
+    /// Nonempty single-set pselect with only always-ready descriptors.
+    pub const READY_SET: usize = 10;
 }
 
 impl TrapContext {
     /// The running thread may have newer registers than its saved image.
     /// The child must load its snapshot, never save the previous occupant.
+    // Keep the copy in the caller so it can write directly into the
+    // detached child allocation and skip the parent's repeat recipe.
+    #[inline(always)]
     pub fn fork_context(&mut self) -> Self {
         self.user_fx.save();
         let mut child = *self;

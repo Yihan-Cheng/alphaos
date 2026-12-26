@@ -19,7 +19,7 @@ alpha_bulk_la64:
     .word 0x2cc000e0 # xvst xr0, a3, 0 (also saves f0)
     beqz $a1, .Lclear
     # Handle each 2 KiB group with a single loop branch. Offsets remain
-    # in the signed 12-bit immediate range. Handle full 512 B blocks next.
+    # in the signed 12-bit immediate range. Handle a single 1 KiB block next.
     srli.d $t2, $a2, 11
     beqz $t2, .Lcopy
     andi $a2, $a2, 2047
@@ -37,25 +37,22 @@ alpha_bulk_la64:
     bnez $t2, .Llarge_copy
     beqz $a2, .Ldone
 .Lcopy:
-    srli.d $t2, $a2, 9
+    andi $t2, $a2, 1024
     beqz $t2, .Lcopy_tail
-    andi $a2, $a2, 511
-.Lcopy_block:
+    andi $a2, $a2, 1023
     .set copy_off, 0
-    .rept 16
+    .rept 32
     .word 0x2c8000a0 + (copy_off << 10) # xvld xr0, a1, copy_off
     .word 0x2cc00080 + (copy_off << 10) # xvst xr0, a0, copy_off
     .set copy_off, copy_off + 32
     .endr
-    addi.d $a1, $a1, 512
-    addi.d $a0, $a0, 512
-    addi.d $t2, $t2, -1
-    bnez $t2, .Lcopy_block
+    addi.d $a1, $a1, 1024
+    addi.d $a0, $a0, 1024
     beqz $a2, .Ldone
 .Lcopy_tail:
     # The short remainder has at most one run of each size. Keep all
     # offsets inside the caller-checked complete vectors.
-    .irp amount,256,128,64,32
+    .irp amount,512,256,128,64,32
     andi $t2, $a2, \amount
     beqz $t2, 1f
     .set tail_off, 0
@@ -125,22 +122,22 @@ memcpy:
     andi $t0, $t0, 7
     bnez $t0, .Lmc_misaligned
 .Lmc_aligned:
-    ori $t0, $zero, 64
+    ori $t0, $zero, 256
     bltu $a2, $t0, .Lmc_words
 .Lmc_blocks:
     .set mc_off, 0
-    .rept 8
+    .rept 32
     ld.d $t1, $a1, mc_off
     st.d $t1, $a3, mc_off
     .set mc_off, mc_off+8
     .endr
-    addi.d $a1, $a1, 64
-    addi.d $a3, $a3, 64
-    addi.d $a2, $a2, -64
+    addi.d $a1, $a1, 256
+    addi.d $a3, $a3, 256
+    addi.d $a2, $a2, -256
     bgeu $a2, $t0, .Lmc_blocks
     beqz $a2, .Lmc_done
 .Lmc_words:
-    .irp size,32,16,8
+    .irp size,128,64,32,16,8
     andi $t0, $a2, \size
     beqz $t0, 1f
     .set mc_off, 0

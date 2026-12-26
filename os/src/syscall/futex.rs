@@ -54,9 +54,9 @@ fn resolve_key(uaddr_raw: usize, is_private: bool) -> Result<FutexHashKey, SysEr
     let key = {
         let mut vm = task.get_vm_space().lock();
         if is_private {
-            UserPtrRaw::new(uaddr_raw as *const AtomicU32)
-                .ensure_read(&mut vm)
-                .ok_or(SysError::EFAULT)?;
+            // All callers checked four-byte alignment. The whole word is
+            // on one page, even for the last valid offset in that page.
+            vm.ensure_read_page(uaddr_raw).map_err(|_| SysError::EFAULT)?;
             FutexHashKey::Private {
                 mm: task.get_raw_vm_ptr(),
                 vaddr: VirtAddr::from(uaddr_raw),
@@ -83,7 +83,7 @@ fn wake_key(key: &FutexHashKey, val: u32) -> SysResult {
 
 /// Fast synchronous futex path for plain WAKE and non-sleeping WAIT
 /// (`*uaddr != val` with no timeout), avoiding the async `sys_futex` future.
-pub(super) fn try_fast(addr: usize, op: i32, val: u32, timeout_ptr: usize) -> Option<SysResult> {
+pub(crate) fn try_fast(addr: usize, op: i32, val: u32, timeout_ptr: usize) -> Option<SysResult> {
     let base = op & !(FUTEX_PRIVATE_FLAG_BITMASK | FUTEX_CLOCK_REALTIME_BITMASK);
     let is_private = op & FUTEX_PRIVATE_FLAG_BITMASK != 0;
     let is_realtime = op & FUTEX_CLOCK_REALTIME_BITMASK != 0;
@@ -538,6 +538,10 @@ impl BuildHasher for FutexHashKeyBuilder {
 
 #[allow(missing_docs, unused)]
 pub struct FutexManager {
+    // Exclusive representations: either one sleeper here, or every
+    // sleeper in the queues. This lets a single join skip the hash
+    // table entirely without allowing a newer waiter to jump the FIFO.
+    single: Option<(FutexHashKey, FutexWaiter)>,
     futexs: HashMap<FutexHashKey, VecDeque<FutexWaiter>, FutexHashKeyBuilder>,
     // Recycle small empty waiter queues across contended wait/wake cycles.
     spare: Vec<VecDeque<FutexWaiter>>,
@@ -547,17 +551,34 @@ pub struct FutexManager {
 impl FutexManager {
     pub const fn new() -> Self {
         Self {
+            single: None,
             futexs: HashMap::with_hasher(FutexHashKeyBuilder),
             spare: Vec::new(),
         }
     }
 
+    #[inline]
     pub fn add_waiter(&mut self, key: &FutexHashKey, waiter: FutexWaiter) {
+        if self.single.is_none() && self.futexs.is_empty() {
+            self.single = Some((*key, waiter));
+        } else {
+            self.enqueue(key, waiter);
+        }
+        ACTIVE_FUTEX_WAITERS.fetch_add(1, Ordering::Release);
+    }
+
+    #[inline(never)]
+    fn enqueue(&mut self, key: &FutexHashKey, waiter: FutexWaiter) {
+        if let Some((first_key, first)) = self.single.take() {
+            debug_assert!(self.futexs.is_empty());
+            let mut queue = self.spare.pop().unwrap_or_default();
+            queue.push_back(first);
+            self.futexs.insert(first_key, queue);
+        }
         let spare = &mut self.spare;
         self.futexs.entry(*key)
             .or_insert_with(|| spare.pop().unwrap_or_default())
             .push_back(waiter);
-        ACTIVE_FUTEX_WAITERS.fetch_add(1, Ordering::Release);
     }
 
     fn remove_empty_queue(&mut self, key: &FutexHashKey) {
@@ -569,24 +590,63 @@ impl FutexManager {
         }
     }
 
-    /// 用于移除任务，任务可能是过期了，也可能是被信号中断了
-    pub fn remove_waiter(&mut self, key: &FutexHashKey, tid: Tid) -> Option<FutexWaiter> {
-        if let Some(waiters) = self.futexs.get_mut(key) {
-            for i in 0..waiters.len() {
-                if waiters[i].tid == tid {
-                    let removed = waiters.remove(i);
-                    ACTIVE_FUTEX_WAITERS.fetch_sub(1, Ordering::Release);
-                    if waiters.is_empty() {
-                        self.remove_empty_queue(key);
-                    }
-                    return removed;
-                }
-            }
+    // Called by the blocked thread itself on timeout or interruption.
+    // A waiter can move through multiple REQUEUEs before this cleanup.
+    // Only a successful wake/removal may turn a concurrent timeout into
+    // success. A live TID has at most one outstanding futex wait.
+    fn remove_waiter(&mut self, key: &FutexHashKey, tid: Tid) -> Option<FutexWaiter> {
+        if let Some((_, waiter)) = &self.single {
+            if waiter.tid != tid { return None; }
+            ACTIVE_FUTEX_WAITERS.fetch_sub(1, Ordering::Release);
+            return self.single.take().map(|(_, waiter)| waiter);
         }
-        None
+        let (actual, position) = match self.futexs.get(key)
+            .and_then(|queue| queue.iter().position(|w| w.tid == tid))
+        {
+            Some(position) => (*key, position),
+            None => self.find_requeued(key, tid)?,
+        };
+        let queue = self.futexs.get_mut(&actual)?;
+        let removed = queue.remove(position)?;
+        ACTIVE_FUTEX_WAITERS.fetch_sub(1, Ordering::Release);
+        if queue.is_empty() { self.remove_empty_queue(&actual); }
+        Some(removed)
     }
 
+    // The manager stays locked, so a moved waiter cannot be woken or
+    // transferred again between lookup and removal. Keep this search
+    // off every successful WAKE and the ordinary timeout path.
+    #[cold]
+    fn find_requeued(&self, original: &FutexHashKey, tid: Tid) -> Option<(FutexHashKey, usize)> {
+        self.futexs.iter().find_map(|(key, queue)| {
+            if key == original { return None; }
+            let position = queue.iter().position(|w| w.tid == tid)?;
+            Some((*key, position))
+        })
+    }
+
+    #[inline]
+    fn wake_single(&mut self, key: &FutexHashKey, n: u32, mask: u32) -> Option<SysResult> {
+        let (saved, waiter) = self.single.as_ref()?;
+        if n == 0 || saved != key || mask & waiter.mask == 0 {
+            return Some(Ok(0));
+        }
+        let (_, waiter) = self.single.take().unwrap();
+        ACTIVE_FUTEX_WAITERS.fetch_sub(1, Ordering::Release);
+        waiter.wake();
+        Some(Ok(1))
+    }
+
+    #[inline]
     pub fn wake(&mut self, key: &FutexHashKey, n: u32) -> SysResult {
+        if let Some(result) = self.wake_single(key, n, FutexWaiter::FUTEX_BITSET_MATCH_ANY) {
+            return result;
+        }
+        self.wake_queued(key, n)
+    }
+
+    #[inline(never)]
+    fn wake_queued(&mut self, key: &FutexHashKey, n: u32) -> SysResult {
         if let Some(waiters) = self.futexs.get_mut(key) {
             let n = core::cmp::min(n as usize, waiters.len());
             if n > 0 {
@@ -608,8 +668,9 @@ impl FutexManager {
     }
 
     pub fn wake_bitset(&mut self, key: &FutexHashKey, n: u32, mask: u32) -> SysResult {
+        if let Some(result) = self.wake_single(key, n, mask) { return result; }
         if mask == FutexWaiter::FUTEX_BITSET_MATCH_ANY {
-            return self.wake(key, n);
+            return self.wake_queued(key, n);
         }
         if let Some(waiters) = self.futexs.get_mut(key) {
             let mut count = 0;
@@ -645,6 +706,11 @@ impl FutexManager {
     ) -> SysResult {
         if old == new || n_req == 0 {
             return Ok(0);
+        }
+        if let Some((key, _)) = &mut self.single {
+            if *key != old { return Ok(0); }
+            *key = new;
+            return Ok(1);
         }
         let Some(mut old_waiters) = self.futexs.remove(&old) else {
             log::debug!("[futex] no waiters in key {:?}", old);
@@ -760,8 +826,7 @@ pub fn sys_set_robust_list(head: *mut RobustListHead, len: usize) -> SysResult {
     if len != size_of::<RobustListHead>() {
         return Err(SysError::EINVAL);
     }
-    let task = current_task().cloned().unwrap();
-    // task.get_vm_space().lock().get_area_mut(VirtAddr::from(head as usize)).ok_or(SysError::EINVAL)?;
+    let task = current_task().unwrap();
     log::debug!("[sys_set_robust_list] set task {} robust to {:#x}", task.tid(), head as usize);
     task.robust.exclusive_access().reset(head);
     Ok(0)

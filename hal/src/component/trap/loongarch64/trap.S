@@ -88,7 +88,11 @@ __trap_repeat_checked:
     addi.d $t0, $t0, -{attr}
     beqz $t0, .Lattr_name
     addi.d $t0, $t0, {attr}-{extended}
-    bnez $t0, .Lchecked_action
+    beqz $t0, .Lextended_attr
+    addi.d $t0, $t0, {extended}-{ready_set}
+    beqz $t0, .Lchecked_select
+    b .Lchecked_action
+.Lextended_attr:
     ld.d $t0, $sp, 8*8
     bne $a4, $t0, .Lidentity_miss
     ld.d $t0, $t1, 24
@@ -157,6 +161,55 @@ __trap_repeat_checked:
     b .Lidentity_miss
 
 
+    # Nonempty pselect over an unchanged, fully ready descriptor set.
+    # The caller has checked a0..a3. Check timeout and optional mask
+    # addresses and reread their contents before inspecting the set.
+    # The ordinary path clears unused high bits of the last word.
+    # Do this only after all comparisons have succeeded.
+.Lchecked_select:
+    ld.d $t0, $sp, 8*8
+    bne $a4, $t0, .Lidentity_miss
+    ld.d $t0, $sp, 9*8
+    bne $a5, $t0, .Lidentity_miss
+    ld.d $t0, $t1, 24
+    ld.d $t1, $t0, 0
+    bnez $t1, .Lidentity_miss
+    ld.d $t0, $t0, 8
+    bnez $t0, .Lidentity_miss
+    ld.d $t0, $sp, {recipe}+64
+    beqz $t0, .Lselect_bits
+    ld.d $t0, $t0, 0
+    bnez $t0, .Lidentity_miss
+.Lselect_bits:
+    st.d $t2, $sp, 14*8
+    ld.d $t2, $sp, {recipe}+72
+    ld.d $t0, $sp, {recipe}+16
+    ld.d $t0, $t0, 0
+    ld.d $t1, $sp, {recipe}+32
+    bne $t0, $t1, .Laction_miss
+    addi.d $t2, $t2, -1
+    beqz $t2, .Lselect_last
+    ld.d $t0, $sp, {recipe}+16
+    ld.d $t0, $t0, 8
+    ld.d $t1, $sp, {recipe}+40
+    bne $t0, $t1, .Laction_miss
+    addi.d $t2, $t2, -1
+    beqz $t2, .Lselect_last
+    ld.d $t0, $sp, {recipe}+16
+    ld.d $t0, $t0, 16
+    ld.d $t1, $sp, {recipe}+48
+    bne $t0, $t1, .Laction_miss
+.Lselect_last:
+    ld.d $t0, $sp, {recipe}+88
+    ld.d $t2, $t0, 0
+    ld.d $t1, $sp, {recipe}+80
+    and $t2, $t2, $t1
+    ld.d $t1, $sp, {recipe}+96
+    bne $t2, $t1, .Laction_miss
+    st.d $t2, $t0, 0
+    ld.d $t2, $sp, 14*8
+    b .Lchecked_done
+
     # IRQs and faults always take the full entry. A resident operation
     # cannot sleep, fault in user pages, schedule or enable interrupts.
     # Keep the interrupted sp in the scratch CSR and the trap frame
@@ -174,11 +227,22 @@ __trap_resident:
     bne $t0, $t1, .Lidentity_miss
     ori $t0, $zero, 35
     beq $a7, $t0, .Lresident_call
-    ori $t0, $zero, 64
-    beq $a7, $t0, .Lresident_call
     srli.d $t0, $a7, 1
     ori $t1, $zero, 28
-    bne $t0, $t1, .Lidentity_miss
+    beq $t0, $t1, .Lresident_call
+    # lseek/read/write and positional read/write
+    addi.d $t0, $a7, -62
+    beqz $t0, .Lfile_seek
+    ori $t1, $zero, 4             # includes readv
+    bltu $t0, $t1, .Lresident_call
+    addi.d $t0, $a7, -67
+    ori $t1, $zero, 2
+    bltu $t0, $t1, .Lresident_call
+    # sendto/recvfrom. The callback checks all six saved arguments.
+    addi.d $t0, $a7, -206
+    bltu $t0, $t1, .Lresident_call
+    ori $t0, $zero, 214
+    bne $a7, $t0, .Lidentity_miss
 .Lresident_call:
     st.d $s0, $sp, 23*8
     st.d $r1, $sp, 1*8
@@ -213,8 +277,7 @@ __trap_resident:
     bl __alpha_resident_io
     ld.d $t0, $s0, 32*8
     csrwr $t0, PRMD
-    ld.d $t0, $s0, 33*8
-    csrwr $t0, ERA
+    ld.d $t1, $s0, 33*8
     la.pcrel $t0, __trap_resident
     csrwr $t0, 0xc
     move $sp, $s0
@@ -236,6 +299,37 @@ __trap_resident:
     ld.d $r19, $sp, 19*8
     ld.d $r20, $sp, 20*8
     bltz $a0, .Lresident_miss
+    addi.d $t1, $t1, 4
+    csrwr $t1, ERA
+    ld.d $t0, $sp, 12*8
+    ld.d $t1, $sp, 13*8
+    csrwr $sp, KSAVE_CTX
+    ertn
+.Lresident_miss:
+    csrwr $t1, ERA
+    ld.d $a0, $sp, 4*8
+    b .Lidentity_miss
+
+# Only an uninterrupted FILE_IO slice can own this offset address.
+.Lfile_seek:
+    ld.d $t0, $sp, {recipe}+8
+    ori $t1, $zero, {file_io}
+    bne $t0, $t1, .Lresident_call
+    ld.d $t0, $sp, {recipe}
+    bne $a0, $t0, .Lidentity_miss
+    ld.d $t1, $sp, {recipe}+48
+    move $t0, $a1
+    beqz $a2, .Lseek_store
+    addi.d $t0, $a2, -1
+    bnez $t0, .Lidentity_miss
+    # SEEK_CUR. Check the current position and sum before storing.
+    ld.d $t0, $t1, 0
+    bltz $t0, .Lidentity_miss
+    add.d $t0, $t0, $a1
+.Lseek_store:
+    bltz $t0, .Lidentity_miss
+    st.d $t0, $t1, 0
+    move $a0, $t0
     csrrd $t0, ERA
     addi.d $t0, $t0, 4
     csrwr $t0, ERA
@@ -243,9 +337,6 @@ __trap_resident:
     ld.d $t1, $sp, 13*8
     csrwr $sp, KSAVE_CTX
     ertn
-.Lresident_miss:
-    ld.d $a0, $sp, 4*8
-    b .Lidentity_miss
 
     .globl __trap_from_user
     .globl __restore

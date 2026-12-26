@@ -47,6 +47,28 @@ int main(void) {
         int fd=open(s,O_RDONLY);
         CHECK(fd>=0 && read(fd,&v,sizeof v)==sizeof v && v==i && !close(fd) && !unlink(s));
     }
+    // Alternate two populated siblings, including a change of prefix
+    // length across a word boundary and a third, nonexistent directory.
+    static char siblings[2][96][64] __attribute__((aligned(4096)));
+    const char *parents[] = {BASE "/a", BASE "/longdir"};
+    for (int d=0;d<2;d++) {
+        CHECK(!mkdir(parents[d],0700));
+        for (int i=95;i>=0;i--) {
+            snprintf(siblings[d][i],64,"%s/%d",parents[d],i);
+            int f=open(siblings[d][i],O_WRONLY|O_CREAT|O_EXCL,0600), tag=d*100+i;
+            CHECK(f>=0 && write(f,&tag,sizeof tag)==sizeof tag && !close(f));
+        }
+    }
+    for(int i=0;i<96;i++) CHECK(!unlink(siblings[i&1][i]));
+    CHECK(unlink(BASE "/missing/3")<0 && errno==ENOENT);
+    for(int i=0;i<96;i++){
+        int d=1-(i&1),tag=-1;
+        int f=open(siblings[d][i],O_RDONLY);
+        CHECK(f>=0 && read(f,&tag,sizeof tag)==sizeof tag && tag==d*100+i && !close(f));
+    }
+    for (int i=95;i>=0;i--) CHECK(!unlink(siblings[1-(i&1)][i]));
+    CHECK(!rmdir(parents[0]) && !rmdir(parents[1]));
+    puts("SIBLING PASS alternating 192 entries, name lengths, misses and retained data");
     CHECK(!rmdir(BASE));
     puts("INDEX PASS 330 mixed keys, readdir, exclusive create, rename, hard links and held descriptor");
     return 0;

@@ -139,7 +139,11 @@ impl RunQueue {
         if !self.ready_hint.load(Ordering::Acquire) {
             return None;
         }
-        let mut ready = self.ready.lock();
+        self.fetch_locked(&mut self.ready.lock())
+    }
+
+    #[inline(always)]
+    fn fetch_locked(&self, ready: &mut ReadyQueues) -> Option<Runnable> {
         // Single peer handoff. Recheck both queues under the lock: a timer
         // may have enqueued a realtime task or another normal runnable.
         if ready.realtime.is_empty() && ready.normal.is_empty() {
@@ -148,7 +152,7 @@ impl RunQueue {
             self.ready_hint.store(false, Ordering::Release);
             return next;
         }
-        self.fetch_queued(&mut ready)
+        self.fetch_queued(ready)
     }
 
     // Keep RT and FIFO dequeue logic (including VecDeque index arithmetic)
@@ -337,6 +341,18 @@ pub fn do_shutdown() -> Result<(), ()> {
     }
 }
 
+#[cfg(not(feature = "smp"))]
+pub fn run_until_idle() -> usize {
+    let mut len = 0;
+    let mut next = local_queue().fetch();
+    while let Some(runnable) = next {
+        len += 1;
+        next = runnable.run_next();
+    }
+    len
+}
+
+#[cfg(feature = "smp")]
 pub fn run_until_idle() -> usize {
     let mut len = 0;
     while let Some(runnable) = local_queue().fetch() {
@@ -381,6 +397,10 @@ pub fn run_until_shutdown() {
                 Instruction::enable_interrupt();
             }
             crate::timer::timer::TIMER_MANAGER.check_idle(now);
+            #[cfg(not(feature = "smp"))]
+            if !has_runnable_task() {
+                crate::mm::allocator::scrub_idle_page();
+            }
             core::hint::spin_loop();
         }
     }

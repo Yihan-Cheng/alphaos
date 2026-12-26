@@ -18,11 +18,114 @@ use super::{socket::{PollState, SocketWaiters}, RCV_SHUTDOWN, SEND_SHUTDOWN, SHU
 pub(super) const LOOPBACK_TCP_BUF_LEN: usize = 1024 * 1024;
 // Short request/response pairs need only a small initial allocation.
 // Stream growth is geometric and keeps the same 1 MiB limit per direction.
-const LOOPBACK_TCP_INIT_LEN: usize = 512;
+const LOOPBACK_TCP_INIT_LEN: usize = 128;
 
-use crate::utils::page_stream::PageStream as Stream;
+use crate::utils::page_stream::PageStream;
 #[cfg(not(feature = "smp"))]
-use crate::mm::UserVmSpace;
+use crate::{mm::UserVmSpace, utils::page_stream::{LastRun,PageRun}};
+
+// Ordered FIFO: optional repeated full-page prefix, then ordinary stream.
+// Once a different write arrives no more repetitions can precede it.
+struct Stream {
+    rest: PageStream,
+    #[cfg(not(feature = "smp"))]
+    run: Option<Arc<PageRun>>,
+    #[cfg(not(feature = "smp"))]
+    last: LastRun,
+    prefix: usize,
+    offset: usize,
+}
+
+impl Stream {
+    fn new(initial: usize) -> Self {
+        Self {
+            rest: PageStream::new(LOOPBACK_TCP_BUF_LEN, initial),
+            #[cfg(not(feature = "smp"))]
+            run: None,
+            #[cfg(not(feature = "smp"))]
+            last: LastRun::default(),
+            prefix: 0,
+            offset: 0,
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize { self.prefix + self.rest.len() }
+    #[inline]
+    fn is_empty(&self) -> bool { self.prefix == 0 && self.rest.is_empty() }
+    #[inline]
+    fn is_full(&self) -> bool { self.len() == LOOPBACK_TCP_BUF_LEN || self.rest.is_full() }
+
+    #[inline]
+    fn write(&mut self, data: &[u8]) -> usize {
+        #[cfg(not(feature = "smp"))]
+        self.last.clear();
+        if self.prefix == 0 { return self.rest.write(data); }
+        self.rest.write(&data[..data.len().min(LOOPBACK_TCP_BUF_LEN - self.len())])
+    }
+
+    #[inline]
+    fn read(&mut self, data: &mut [u8]) -> usize {
+        #[cfg(not(feature = "smp"))]
+        if self.prefix != 0 { return self.read_prefix(data); }
+        self.rest.read(data)
+    }
+
+    // A read may stop anywhere in an earlier send. Never round it up
+    // to a page or let a later byte overtake the snapshot.
+    #[cfg(not(feature = "smp"))]
+    fn read_prefix(&mut self, data: &mut [u8]) -> usize {
+        let run = self.run.as_ref().unwrap();
+        let n = data.len().min(self.prefix);
+        let mut left = &mut data[..n];
+        while !left.is_empty() {
+            let part = left.len().min(run.len() - self.offset);
+            run.copy_to(self.offset, &mut left[..part]);
+            self.offset += part;
+            if self.offset == run.len() { self.offset = 0; }
+            left = &mut left[part..];
+        }
+        self.prefix -= n;
+        if self.prefix == 0 { self.run = None; }
+        n
+    }
+
+    #[cfg(not(feature = "smp"))]
+    fn transfer(&mut self, vm: &mut UserVmSpace, addr: usize, len: usize, send: bool) -> Option<usize> {
+        if send {
+            let n = len.min(LOOPBACK_TCP_BUF_LEN - self.len()).min(128 * 1024);
+            if self.rest.is_empty() && n >= 4 * crate::config::PAGE_SIZE {
+                if let Some(run) = &self.run {
+                    if run.matches(vm, addr, n) {
+                        self.prefix += n;
+                        return Some(n);
+                    }
+                } else {
+                    let run = self.last.take().filter(|block| block.matches(vm, addr, n))
+                        .or_else(|| Arc::try_new(PageRun::capture(vm, addr, n)?).ok());
+                    if let Some(block) = run {
+                        self.run = Some(block);
+                        self.prefix = n;
+                        return Some(n);
+                    }
+                }
+            }
+            return self.rest.transfer(vm, addr, n, true);
+        }
+        if let Some(run) = &self.run {
+            if self.offset != 0 || len < run.len() { return None; }
+            run.receive(vm, addr)?;
+            let n = run.len();
+            self.prefix -= n;
+            if self.prefix == 0 {
+                let block = self.run.take().unwrap();
+                if self.rest.is_empty() { self.last.retain(block); }
+            }
+            return Some(n);
+        }
+        self.rest.transfer(vm, addr, len, false)
+    }
+}
 
 struct LoopbackPair {
     /// Client -> Server stream buffer
@@ -48,8 +151,8 @@ pub struct LoopbackEnd {
 impl LoopbackEnd {
     pub fn new_pair() -> (Self, Self) {
         let pair = Arc::new(SpinLock::new(LoopbackPair {
-            c2s: Stream::new(LOOPBACK_TCP_BUF_LEN, LOOPBACK_TCP_INIT_LEN),
-            s2c: Stream::new(LOOPBACK_TCP_BUF_LEN, LOOPBACK_TCP_INIT_LEN),
+            c2s: Stream::new(LOOPBACK_TCP_INIT_LEN),
+            s2c: Stream::new(LOOPBACK_TCP_INIT_LEN),
             c_wr_closed: false,
             s_wr_closed: false,
             c_rd_closed: false,
@@ -70,6 +173,9 @@ impl LoopbackEnd {
     pub(super) fn transfer_pages(&self, vm: &mut UserVmSpace, addr: usize, len: usize, send: bool) -> Option<usize> {
         let mut guard = self.pair.lock();
         let p = &mut *guard;
+        // A peer may have closed its writer while queued data still
+        // remained. Draining that data must not re-arm an idle pin.
+        let eof_after_drain = !send && if self.is_client { p.s_wr_closed } else { p.c_wr_closed };
         let (stream, closed, peer) = match (self.is_client, send) {
             (true, true) => (&mut p.c2s, p.c_wr_closed || p.s_rd_closed, &mut p.s_read_waker),
             (false, true) => (&mut p.s2c, p.s_wr_closed || p.c_rd_closed, &mut p.c_read_waker),
@@ -78,10 +184,28 @@ impl LoopbackEnd {
         };
         if closed { return None; }
         let n = stream.transfer(vm, addr, len, send)?;
+        if eof_after_drain { stream.last.clear(); }
         let wake = peer.take();
         drop(guard);
         if let Some(w) = wake { w.wake(); }
         Some(n)
+    }
+
+    // A waiting peer needs the full path, which owns wakeups, signal
+    // delivery and scheduling. A resident hit cannot wake anyone.
+    #[cfg(not(feature = "smp"))]
+    pub(super) unsafe fn resident_bytes(&self, ptr: usize, len: usize, send: bool) -> Option<usize> {
+        let mut guard = self.pair.lock();
+        let p = &mut *guard;
+        let (stream, closed, peer) = match (self.is_client, send) {
+            (true, true) => (&mut p.c2s, p.c_wr_closed || p.s_rd_closed, &p.s_read_waker),
+            (false, true) => (&mut p.s2c, p.s_wr_closed || p.c_rd_closed, &p.c_read_waker),
+            (true, false) => (&mut p.s2c, p.c_rd_closed, &p.s_write_waker),
+            (false, false) => (&mut p.c2s, p.s_rd_closed, &p.c_write_waker),
+        };
+        if closed || !matches!(peer, SocketWaiters::Empty)
+            || stream.prefix != 0 || !stream.last.is_empty() { return None; }
+        unsafe { stream.rest.resident_bytes(ptr, len, send) }
     }
 
     #[inline]
@@ -244,20 +368,39 @@ impl LoopbackEnd {
         // task is sleeping on it. Wake both ends of each closed direction,
         // leaving the opposite direction's registrations intact.
         let mut wake = [None, None, None, None, None];
+        let mut discarded = None;
+        #[cfg(not(feature = "smp"))]
+        let mut idle = None;
         {
             let mut p = self.pair.lock();
             if mask & RCV_SHUTDOWN != 0 {
+                // The closed direction now returns EOF/EPIPE on both ends.
+                // Detach its queue atomically, even after a partial read.
+                // Zero initial storage keeps this path allocation-free.
                 if self.is_client {
-                    p.c_rd_closed = true;
+                    if !p.c_rd_closed {
+                        p.c_rd_closed = true;
+                        discarded = Some(core::mem::replace(&mut p.s2c, Stream::new(0)));
+                    }
                     wake[0] = p.c_read_waker.take();
                     wake[1] = p.s_write_waker.take();
                 } else {
-                    p.s_rd_closed = true;
+                    if !p.s_rd_closed {
+                        p.s_rd_closed = true;
+                        discarded = Some(core::mem::replace(&mut p.c2s, Stream::new(0)));
+                    }
                     wake[0] = p.s_read_waker.take();
                     wake[1] = p.c_write_waker.take();
                 }
             }
             if mask & SEND_SHUTDOWN != 0 {
+                // SHUT_WR preserves every queued byte until the peer
+                // drains it. Only an idle sender snapshot is redundant.
+                #[cfg(not(feature = "smp"))]
+                {
+                    let tx = if self.is_client { &mut p.c2s } else { &mut p.s2c };
+                    idle = Some(core::mem::take(&mut tx.last));
+                }
                 if self.is_client {
                     p.c_wr_closed = true;
                     wake[2] = p.c_write_waker.take();
@@ -272,6 +415,10 @@ impl LoopbackEnd {
                 wake[4] = p.hangup.take();
             }
         }
+        // Frame and page-budget release must run outside the pair lock.
+        drop(discarded);
+        #[cfg(not(feature = "smp"))]
+        drop(idle);
         for w in wake.into_iter().flatten() { w.wake(); }
     }
 }

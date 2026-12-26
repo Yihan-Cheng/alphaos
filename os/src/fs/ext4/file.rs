@@ -55,9 +55,134 @@ unsafe impl Sync for Ext4File {}
 impl Ext4File {
     #[cfg(not(feature = "smp"))]
     #[inline]
+    pub(crate) fn readable_cache(&self) -> Option<&crate::fs::page::cache::PageCache> {
+        if !self.regular_io(false) { return None; }
+        Some(self.ext4_inode.as_ref()?.resident_cache())
+    }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline]
     pub(crate) fn regular_io(&self, write: bool) -> bool {
         self.allows_stream(write) && self.ext4_inode.as_ref()
             .is_some_and(|inode| inode.inode_type() == InodeMode::FILE)
+    }
+
+    // Try the same direct page operation on initial access, before the
+    // caller creates a user slice. In particular two virtual aliases
+    // of a shared file page must not become overlapping Rust slices.
+    // Only resident, accessible pages qualify. Ordinary lookup handles
+    // missing mappings, COW, an uncached file or an append.
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(crate) fn try_initial(&self, task: &crate::task::task::TaskControlBlock,
+        fd: usize, addr: usize, len: usize, offset: Option<usize>, write: bool) -> Option<isize>
+    {
+        if len.wrapping_sub(1) >= PAGE_SIZE || !self.regular_io(write)
+            || self.flags().contains(OpenFlags::O_APPEND) { return None; }
+        let pos = offset.unwrap_or_else(|| self.pos());
+        if pos > isize::MAX as usize - len { return None; }
+        let vm = task.get_vm_space().lock();
+        let ram = vm.resident_buffer(addr, len, !write)?;
+        // SAFETY: the VM guard pins this exact user translation. The
+        // caller keeps the descriptor table stable until completion.
+        unsafe { self.ext4_inode.as_ref()?.resident_transfer(pos, ram, len, write)?; }
+        if offset.is_none() { self.set_pos(pos + len); }
+        self.remember_io(task, fd, addr, len, write, ram);
+        Some(len as isize)
+    }
+
+    // Install only a one-slice buffer translation. All other syscalls,
+    // faults, interrupts and handoffs leave this mode. The fd stays in
+    // the table throughout, and each read checks its file-page bounds.
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(crate) fn arm_io(&self, task: &crate::task::task::TaskControlBlock,
+        fd: usize, ptr: usize, len: usize, write: bool)
+    {
+        if !self.regular_io(write) || self.flags().contains(OpenFlags::O_APPEND) { return; }
+        let Some(ram) = task.get_vm_space().lock().resident_buffer(ptr, len, !write)
+            else { return; };
+        self.remember_io(task, fd, ptr, len, write, ram);
+    }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    fn remember_io(&self, task: &crate::task::task::TaskControlBlock,
+        fd: usize, ptr: usize, len: usize, write: bool, ram: usize)
+    {
+        let hint = &mut task.get_trap_cx().repeat;
+        hint.fd_or_signo = fd;
+        hint.address = ptr;
+        hint.extra = ram;
+        hint.data[0] = len;
+        hint.data[1] = write as usize;
+        hint.data[2] = self.file_inner().offset.as_ptr() as usize;
+        // Borrow from the very same descriptor that pins the offset.
+        // The entry rejects every operation capable of dropping the fd.
+        hint.data[3] = core::ptr::from_ref(self) as usize;
+        hint.data[4] = 0; // scalar Ext4File
+        hint.data[5] = 0; // invalidate the last read page
+        hint.kind = hal::trap::Repeat::FILE_IO;
+    }
+
+    // Safety: the direct-map translation and its length must come from
+    // arm_io in this exact task's uninterrupted userspace slice.
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    pub(crate) unsafe fn repeat_transfer(&self, ram: usize, len: usize, arg: usize, nr: usize,
+        window: &mut [usize])
+        -> Option<isize>
+    {
+        let positioned = nr >= 67;
+        let write = nr == 64 || nr == 68;
+        let pos = if positioned { arg } else { self.pos() };
+        if pos > isize::MAX as usize - len { return None; }
+        let inode = self.ext4_inode.as_deref()?;
+        if write {
+            unsafe { inode.resident_transfer(pos, ram, len, true)?; }
+        } else {
+            unsafe { inode.resident_cache().repeat_read(pos, ram, len, window)?; }
+        }
+        if !positioned { self.set_pos(pos + len); }
+        Some(len as isize)
+    }
+
+    /// Synchronous entry with IRQs masked on UP. The fd guard owns this
+    /// description, including its shared offset, even across dup aliases.
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn resident_op(&self, task: &crate::task::task::TaskControlBlock,
+        addr: usize, len: usize, arg: usize, nr: usize) -> Option<isize>
+    {
+        use crate::syscall::SyscallId::*;
+        let inode = self.ext4_inode.as_ref()?;
+        if inode.inode_type() != InodeMode::FILE || self.flags().contains(OpenFlags::O_PATH) {
+            return None;
+        }
+        if nr == SYSCALL_LSEEK as usize {
+            let pos = match len {
+                0 => addr,
+                1 => self.pos().checked_add_signed(addr as isize)?,
+                _ => return None,
+            };
+            if pos > isize::MAX as usize { return None; }
+            self.set_pos(pos);
+            return Some(pos as isize);
+        }
+        let write = nr == SYSCALL_WRITE as usize || nr == SYSCALL_PWRITE as usize;
+        let positioned = nr == SYSCALL_PREAD as usize || nr == SYSCALL_PWRITE as usize;
+        if len.wrapping_sub(1) >= PAGE_SIZE
+            || if write { !self.writable || self.flags().contains(OpenFlags::O_APPEND) }
+               else { !self.readable || !positioned && nr != SYSCALL_READ as usize }
+        { return None; }
+        let pos = if positioned { arg } else { self.pos() };
+        if pos > isize::MAX as usize - len { return None; }
+        let vm = task.get_vm_space().lock();
+        let ram = vm.resident_buffer(addr, len, !write)?;
+        // SAFETY: resident_buffer validated a single direct-mapped page.
+        // The VM guard remains live until the transfer is complete.
+        unsafe { inode.resident_transfer(pos, ram, len, write)?; }
+        if !positioned { self.set_pos(pos + len); }
+        Some(len as isize)
     }
 
     /// Construct an Ext4File from a dentry
@@ -198,5 +323,12 @@ impl File for Ext4File {
 
     async fn write_at(&self, offset: usize, buf: &[u8]) -> Result<usize, SysError> {
         self.write_cached(offset, buf)
+    }
+}
+
+
+impl Drop for Ext4File {
+    fn drop(&mut self) {
+        crate::syscall::ofd::release(self);
     }
 }

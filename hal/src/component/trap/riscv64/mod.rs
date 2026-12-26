@@ -15,6 +15,8 @@ core::arch::global_asm!(include_str!("trap.S"),
     action = const super::Repeat::ACTION,
     direct = const super::Repeat::DIRECT_ATTR,
     extended = const super::Repeat::EXTENDED_ATTR,
+    ready_set = const super::Repeat::READY_SET,
+    file_io = const super::Repeat::FILE_IO,
 );
 
 

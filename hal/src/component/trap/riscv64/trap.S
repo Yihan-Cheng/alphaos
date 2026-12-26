@@ -79,7 +79,11 @@ __trap_repeat_checked:
     addi t0, t0, -{attr}
     beqz t0, .Lattr_name
     addi t0, t0, {attr}-{extended}
-    bnez t0, .Lchecked_action
+    beqz t0, .Lextended_attr
+    addi t0, t0, {extended}-{ready_set}
+    beqz t0, .Lchecked_select
+    j .Lchecked_action
+.Lextended_attr:
     ld t0, 14*8(sp)
     bne a4, t0, .Lidentity_miss
     ld t0, 24(t1)
@@ -148,6 +152,55 @@ __trap_repeat_checked:
     j .Lidentity_miss
 
 
+    # Nonempty pselect over an unchanged, fully ready descriptor set.
+    # The caller has checked a0..a3. Check timeout and optional mask
+    # addresses and reread their contents before inspecting the set.
+    # The ordinary path clears unused high bits of the last word.
+    # Do this only after all comparisons have succeeded.
+.Lchecked_select:
+    ld t0, 14*8(sp)
+    bne a4, t0, .Lidentity_miss
+    ld t0, 15*8(sp)
+    bne a5, t0, .Lidentity_miss
+    ld t0, 24(t1)
+    ld t1, 0(t0)
+    bnez t1, .Lidentity_miss
+    ld t0, 8(t0)
+    bnez t0, .Lidentity_miss
+    ld t0, {recipe}+64(sp)
+    beqz t0, .Lselect_bits
+    ld t0, 0(t0)
+    bnez t0, .Lidentity_miss
+.Lselect_bits:
+    sd t2, 7*8(sp)
+    ld t2, {recipe}+72(sp)
+    ld t0, {recipe}+16(sp)
+    ld t0, 0(t0)
+    ld t1, {recipe}+32(sp)
+    bne t0, t1, .Laction_miss
+    addi t2, t2, -1
+    beqz t2, .Lselect_last
+    ld t0, {recipe}+16(sp)
+    ld t0, 8(t0)
+    ld t1, {recipe}+40(sp)
+    bne t0, t1, .Laction_miss
+    addi t2, t2, -1
+    beqz t2, .Lselect_last
+    ld t0, {recipe}+16(sp)
+    ld t0, 16(t0)
+    ld t1, {recipe}+48(sp)
+    bne t0, t1, .Laction_miss
+.Lselect_last:
+    ld t0, {recipe}+88(sp)
+    ld t2, 0(t0)
+    ld t1, {recipe}+80(sp)
+    and t2, t2, t1
+    ld t1, {recipe}+96(sp)
+    bne t2, t1, .Laction_miss
+    sd t2, 0(t0)
+    ld t2, 7*8(sp)
+    j .Lchecked_done
+
     # IRQs and faults always take the full entry. A resident operation
     # cannot sleep, fault in user pages, schedule or enable interrupts.
     # Keep the interrupted sp in the scratch CSR and the trap frame
@@ -164,11 +217,22 @@ __trap_resident:
     bne t0, t1, .Lidentity_miss
     li t0, 35
     beq a7, t0, .Lresident_call
-    li t0, 64
-    beq a7, t0, .Lresident_call
     srli t0, a7, 1
     li t1, 28
-    bne t0, t1, .Lidentity_miss
+    beq t0, t1, .Lresident_call
+    # lseek/read/write and positional read/write
+    addi t0, a7, -62
+    beqz t0, .Lfile_seek
+    li t1, 4                       # includes readv
+    bltu t0, t1, .Lresident_call
+    addi t0, a7, -67
+    li t1, 2
+    bltu t0, t1, .Lresident_call
+    # sendto/recvfrom. The callback checks all six saved arguments.
+    addi t0, a7, -206
+    bltu t0, t1, .Lresident_call
+    li t0, 214
+    bne a7, t0, .Lidentity_miss
 .Lresident_call:
     sd s0, 8*8(sp)
     sd x1, 1*8(sp)
@@ -201,8 +265,7 @@ __trap_resident:
     call __alpha_resident_io
     ld t0, 32*8(s0)
     csrw sstatus, t0
-    ld t0, 33*8(s0)
-    csrw sepc, t0
+    ld t1, 33*8(s0)
     lla t0, __trap_resident
     csrw stvec, t0
     mv sp, s0
@@ -222,6 +285,39 @@ __trap_resident:
     ld x30, 30*8(sp)
     ld x31, 31*8(sp)
     bltz a0, .Lresident_miss
+    addi t1, t1, 4
+    csrw sepc, t1
+    ld t0, 5*8(sp)
+    ld t1, 6*8(sp)
+    csrrw sp, sscratch, sp
+    sret
+.Lresident_miss:
+    csrw sepc, t1
+    ld a0, 10*8(sp)
+    j .Lidentity_miss
+
+# SEEK_SET/SEEK_CUR on the same pinned description. No other syscall that can
+# replace it is admitted by the FILE_IO entry. Do not cache the position.
+.Lfile_seek:
+    ld t0, {recipe}+8(sp)
+    li t1, {file_io}
+    bne t0, t1, .Lresident_call
+    ld t0, {recipe}(sp)
+    bne a0, t0, .Lidentity_miss
+    ld t1, {recipe}+48(sp)
+    mv t0, a1
+    beqz a2, .Lseek_store
+    addi t0, a2, -1
+    bnez t0, .Lidentity_miss
+    # SEEK_CUR with a non-negative current position. Negative sums
+    # include all possible signed overflows. Keep original args on miss.
+    ld t0, 0(t1)
+    bltz t0, .Lidentity_miss
+    add t0, t0, a1
+.Lseek_store:
+    bltz t0, .Lidentity_miss
+    sd t0, 0(t1)
+    mv a0, t0
     csrr t0, sepc
     addi t0, t0, 4
     csrw sepc, t0
@@ -229,9 +325,6 @@ __trap_resident:
     ld t1, 6*8(sp)
     csrrw sp, sscratch, sp
     sret
-.Lresident_miss:
-    ld a0, 10*8(sp)
-    j .Lidentity_miss
 
     .globl __trap_from_user
     .globl __restore

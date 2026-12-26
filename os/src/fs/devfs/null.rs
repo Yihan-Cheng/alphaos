@@ -105,7 +105,7 @@ impl Dentry for NullDentry {
 
     fn set_inode(&self, inode: Arc<dyn Inode>) {
         if self.inode().is_none() {
-            *self.inner.inode.lock() = Some(inode);
+            *self.inner.inode.lock() = crate::fs::vfs::dentry::InodeLink::Other(inode);
         }
     }
 }

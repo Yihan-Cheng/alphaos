@@ -233,6 +233,34 @@ fn select_regular(
     let Some(out) = UserSliceRaw::new(ptr as *mut u64, n).ensure_write(&mut vm)
         else { return Some(Err(SysError::EFAULT)); };
     out.to_mut().copy_from_slice(&words[..n]);
+    // No signal mask change, no sleep and no copying between sets. A
+    // repeated request must still read all inputs. Never arm after a COW
+    // fault until the final private, readable/writable span is verified.
+    #[cfg(not(feature = "smp"))]
+    if ready > 0 && immediate && timeout != 0 {
+        let set = vm.repeat_word(ptr, n * 8, true);
+        let time = vm.repeat_word(timeout, 16, false);
+        let desc = if mask == 0 { Some(0) } else { vm.repeat_word(mask, 16, false) };
+        if let (Some(set), Some(time), Some(desc), Some(read)) =
+            (set, time, desc, vm.repeat_word(ptr, n * 8, false))
+        {
+            if set == read {
+                let hint = &mut task.get_trap_cx().repeat;
+                hint.fd_or_signo = nfds;
+                hint.address = set;
+                hint.extra = time;
+                hint.data[..4].copy_from_slice(&words.map(|x| x as usize));
+                hint.data[4] = desc;
+                // Ignore bits above nfds on input, but clear them on
+                // output just like the ordinary copy of the masked set.
+                hint.data[5] = n - 1;
+                hint.data[6] = (u64::MAX >> (n * 64 - nfds)) as usize;
+                hint.data[7] = set + (n - 1) * 8;
+                hint.data[8] = words[n - 1] as usize;
+                hint.kind = hal::trap::Repeat::READY_SET;
+            }
+        }
+    }
     Some(Ok(ready))
 }
 

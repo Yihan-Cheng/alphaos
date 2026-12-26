@@ -1,9 +1,9 @@
 //! Detached user tasks on one CPU. Only the executor polls the pinned
 //! future. Wakers can run in interrupts but never touch the future.
-use alloc::{boxed::Box, sync::{Arc, Weak}, task::Wake};
+use alloc::{sync::{Arc, Weak}, task::Wake};
 use core::{future::Future, pin::Pin, sync::atomic::{AtomicUsize, Ordering}, task::{Context, Waker}};
-use crate::sync::mutex::SpinLock;
-use super::{AsyncRunnable, TaskControlBlock, UserTaskFuture, local_queue, refresh_policy_hint, NEED_RT_LOOKUP};
+use crate::sync::UPSafeCell;
+use super::{AsyncRunnable, TaskControlBlock, local_queue, refresh_policy_hint, NEED_RT_LOOKUP};
 
 pub(super) enum Runnable {
     User(Arc<User>),
@@ -12,10 +12,13 @@ pub(super) enum Runnable {
 
 impl Runnable {
     #[inline(always)]
-    pub(super) fn run(self) {
+    pub(super) fn run_next(self) -> Option<Self> {
         match self {
-            Self::User(task) => task.poll(),
-            Self::Kernel(task) => { task.run(); }
+            Self::User(task) => task.poll_next(),
+            Self::Kernel(task) => {
+                task.run();
+                if super::os_is_shutting_down() { None } else { local_queue().fetch() }
+            }
         }
     }
 }
@@ -27,7 +30,7 @@ const NOTIFIED: usize = 3;
 const DONE: usize = 4;
 
 struct Body {
-    future: Pin<Box<dyn Future<Output = ()> + Send>>,
+    future: crate::task::schedule::LocalUserFuture,
     waker: Waker,
 }
 
@@ -35,9 +38,9 @@ pub(super) struct User {
     pub(super) tid: usize,
     task: Weak<TaskControlBlock>,
     state: AtomicUsize,
-    // A detached user future installs a waker in the task during its
-    // first poll. On exit we must drop the body even if wakers survive.
-    body: SpinLock<Option<Body>>,
+    // The task receives its waker before the initial enqueue.
+    // On exit we must drop the body even if wakers survive.
+    body: UPSafeCell<Option<Body>>,
 }
 
 impl Wake for User {
@@ -70,10 +73,12 @@ impl User {
     #[inline(always)]
     fn enqueue(self: Arc<Self>, ready: &mut super::ReadyQueues, waking: bool) {
         self.state.store(QUEUED, Ordering::Relaxed);
-        if waking && ready.wakeup.is_none()
-            && NEED_RT_LOOKUP.get(self.tid).is_some_and(|hint| !hint.load(Ordering::Acquire))
-        {
-            ready.wakeup = Some(Runnable::User(self));
+        // Under the UP queue lock a normal task can use the exact
+        // same FIFO/wakeup placement as ReadyQueues::insert. An occupied
+        // wakeup slot still moves to the tail. A FIFO preemption token
+        // belongs only to an RT task requeued by the poller.
+        if NEED_RT_LOOKUP.get(self.tid).is_some_and(|hint| !hint.load(Ordering::Acquire)) {
+            ready.insert_normal(Runnable::User(self), waking);
         } else {
             self.enqueue_with_policy(ready, waking);
         }
@@ -88,44 +93,56 @@ impl User {
         if priority > 0 { local_queue().update_highest(ready); }
     }
 
-    #[inline]
-    fn poll(self: Arc<Self>) {
-        // A wake before this store is covered by the imminent poll. A
-        // later one sets NOTIFIED and is consumed after poll returns.
+    // Only the single executor can obtain a runnable and touch the body.
+    // QUEUED owns exactly one run token. During POLLING a wake (including
+    // from an IRQ) only sets NOTIFIED, never creating a second token.
+    #[inline(always)]
+    fn poll_next(self: Arc<Self>) -> Option<Runnable> {
+        debug_assert_eq!(self.state.load(Ordering::Relaxed), QUEUED);
         self.state.store(POLLING, Ordering::Relaxed);
-        // Move only the pinned handle and its stable waker. The queue
-        // never accesses this slot. No lock spans a poll or drop.
-        let mut body = self.body.lock().take().expect("queued user future");
-        if body.future.as_mut().poll(&mut Context::from_waker(&body.waker)).is_ready() {
+        let slot = self.body.exclusive_access();
+        let body = slot.as_mut().expect("queued user future");
+        if Pin::new(&mut body.future).poll(&mut Context::from_waker(&body.waker)).is_ready() {
             self.state.store(DONE, Ordering::Release);
-            return;
+            // Break the self-reference outside the queue critical section.
+            // Destructors may wake another task or complete shutdown.
+            drop(slot.take());
+            drop(self);
+            return if super::os_is_shutting_down() { None } else { local_queue().fetch() };
         }
-        *self.body.lock() = Some(body);
-        // A concurrent IRQ after successful disarm observes ASLEEP and
-        // enqueues directly. A self wake during poll uses FIFO placement.
-        if self.state.compare_exchange(POLLING, ASLEEP, Ordering::AcqRel, Ordering::Acquire).is_err() {
-            self.enqueue(&mut local_queue().ready.lock(), false);
+
+        // Disarm and select the successor in one IRQ-masked operation.
+        // No IRQ can slip between the notification test and ASLEEP.
+        // An in-poll notification keeps the ordinary FIFO/RT placement.
+        let queue = local_queue();
+        let mut ready = queue.ready.lock();
+        if self.state.load(Ordering::Relaxed) == POLLING {
+            self.state.store(ASLEEP, Ordering::Relaxed);
+            // Pending always retains its body waker, so this is never
+            // the final release and cannot invoke a destructor here.
+            drop(self);
+        } else {
+            self.enqueue(&mut ready, false);
         }
+        if super::os_is_shutting_down() { return None; }
+        queue.fetch_locked(&mut ready)
     }
 }
 
 // No join or cancellation handle escapes spawn_user_task. Signals and
 // group exit wake the existing future to run its normal cleanup path.
-pub(crate) fn spawn_detached<F>(future: UserTaskFuture<F>)
-where F: Future<Output = ()> + Send + 'static {
+pub(crate) fn spawn_detached(future: crate::task::schedule::LocalUserFuture) {
     refresh_policy_hint(&future.task);
     let user = Arc::new(User {
         tid: future.task.tid(),
         task: Arc::downgrade(&future.task),
         state: AtomicUsize::new(ASLEEP),
-        body: SpinLock::new(None),
+        body: UPSafeCell::new(None),
     });
-    // Reuse one waker for the lifetime of the user future. poll takes
-    // this slot before entering the future and never puts it back on
-    // completion, breaking the self reference before the final drop.
-    *user.body.lock() = Some(Body {
-        future: Box::pin(future),
-        waker: Waker::from(user.clone()),
-    });
+    // Install the same waker before enqueue, including for a task that
+    // never needs to instantiate its general syscall coroutine.
+    let waker = Waker::from(user.clone());
+    future.task.set_waker(waker.clone());
+    *user.body.exclusive_access() = Some(Body { future, waker });
     user.wake();
 }

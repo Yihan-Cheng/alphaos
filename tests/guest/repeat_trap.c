@@ -121,11 +121,25 @@ int main(void) {
     CHECK(!munmap(guard,PG*2));
     int other=open("/var/tmp/other",O_RDWR|O_CREAT|O_TRUNC,0600);
     CHECK(other>=0 && write(other,"a",1)==1);
+    // Reuse the same address for different absolute names and lengths.
+    // Match both path APIs against the open inode, including after unlink.
+    char absolute[32]="/var/tmp/repeat";
+    for(int i=0;i<8;i++) {
+        strcpy(absolute,i<4?"/var/tmp/repeat":"/var/tmp/other");
+        CHECK(!syscall(SYS_newfstatat,AT_FDCWD,absolute,fields,0));
+        CHECK(fields[6]==(i<4?6:1));
+        CHECK(!syscall(291,AT_FDCWD,absolute,0,2047,xb));
+        CHECK(xb[4]==fields[1] && xb[5]==fields[6] && (xb[4]==xa[4])==(i<4));
+    }
+    absolute[sizeof("/var/tmp/other")-2]='x';
+    CHECK(syscall(291,AT_FDCWD,absolute,0,2047,xb)==-1 && errno==ENOENT);
     CHECK(!syscall(291,fd,path,AT_EMPTY_PATH,2047,xb) && xb[5]==6);
     CHECK(dup2(other,fd)==fd && !close(other));
     CHECK(!syscall(291,fd,path,AT_EMPTY_PATH,2047,xb) && xb[5]==1 && xb[4]!=xa[4]);
     CHECK(!syscall(80,fd,fields) && fields[6]==1);
     CHECK(!close(fd) && !unlink("/var/tmp/repeat") && !unlink("/var/tmp/other"));
+    strcpy(absolute,"/var/tmp/repeat");
+    CHECK(syscall(SYS_newfstatat,AT_FDCWD,absolute,fields,0)==-1 && errno==ENOENT);
     static char files[96][64] __attribute__((aligned(8)));
     static unsigned char data[12288] __attribute__((aligned(4096)));
     static unsigned char dest[12288];

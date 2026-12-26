@@ -172,10 +172,7 @@ pub fn sys_socket(domain: usize, types: i32, protocol: usize) -> SysResult {
         flags: flags.into(),
     };
     let task = current_task().unwrap();
-    let fd = task.with_mut_fd_table(|t|t.alloc_fd())?;
-    task.with_mut_fd_table(|t| {
-        t.put_file(fd, fd_info).or_else(|e|Err(e))
-    })?;
+    let fd = task.with_mut_fd_table(|table| table.install(fd_info))?;
     log::debug!("[sys_socket]socket types:{:?}, fd: {}", types,fd);
     Ok(fd as isize)
 }
@@ -307,24 +304,21 @@ pub async fn sys_accept(fd: usize, addr: usize, addr_len: usize) -> SysResult {
     task.set_interruptable();
     let old_mask = task.sig_manager.lock().blocked_sigs;
     task.set_wake_up_sigs(!old_mask);
-    let accept_sk = socket_file.sk.accept().await?;
+    let accepted = socket_file.sk.accept().await;
     task.set_running();
+    let accept_sk = accepted?;
     log::debug!("get accept correct");
-    let peer_addr_endpoint = accept_sk.peer_addr().unwrap();
-    let peer_addr = SockAddr::from_endpoint(peer_addr_endpoint);
-    // log::info!("Accept a connection from {:?}", peer_addr);
-    // write to pointer
-   sockaddr_writer(task,addr, addr_len, peer_addr)?;
+    if addr != 0 {
+        let peer_addr = SockAddr::from_endpoint(accept_sk.peer_addr()?);
+        sockaddr_writer(task, addr, addr_len, peer_addr)?;
+    }
 
     let accept_socket = Arc::new(socket::Socket::from_another(&socket_file, Sock::TCP(accept_sk)));
     let fd_info = FdInfo {
         file: accept_socket,
         flags: OpenFlags::empty().into(),
     };
-    let new_fd = task.with_mut_fd_table(|t|t.alloc_fd())?;
-    task.with_mut_fd_table(|t| {
-        t.put_file(new_fd, fd_info)
-    })?;
+    let new_fd = task.with_mut_fd_table(|table| table.install(fd_info))?;
     Ok(new_fd as isize)
 }
 
@@ -565,15 +559,167 @@ pub async fn sys_sendto(
     result.map(|bytes| bytes as isize)
 }
 
-/// Single-core, no peer address requested. A None result must not have
+// UP resident vector only. A socket borrow and two direction-specific
+// sets of verified pages expire together at the next full trap. A
+// waiter, backpressure, resize or page fault must still miss before
+// committing any bytes.
+#[cfg(not(feature = "smp"))]
+pub(super) fn resident_socket_io(task: &TaskControlBlock, fd: usize, buf: usize, len: usize,
+    flags: usize, send: bool, addr: usize, alen: usize, proof: &mut [usize; 16]) -> Option<isize>
+{
+    if len == 0 || len > PAGE_SIZE || !(flags == 0 || send && flags == 0x4000) {
+        return None;
+    }
+    let i = if send { 0 } else { 2 };
+    // Verified bounds are inclusive. Subtract only after checking the
+    // upper bound so an overflowing user pointer cannot wrap into range.
+    let start = proof[i];
+    let last = proof[i + 1];
+    if start == 0 || buf < start || buf > last || len - 1 > last - buf {
+        if !task.get_vm_space().lock().resident_socket_span(buf, len, !send) { return None; }
+        // A rotating buffer can move within a page or enter the next
+        // one. Merge touching ranges only, never bridge an unchecked page.
+        // Keep zero as an invalid address even for a mapped first page.
+        let lo = (buf & !(PAGE_SIZE - 1)).max(1);
+        let hi = (buf + len - 1) | (PAGE_SIZE - 1);
+        if start != 0 && lo <= last + 1 && start <= hi + 1 {
+            proof[i] = start.min(lo);
+            proof[i + 1] = last.max(hi);
+        } else {
+            proof[i] = lo;
+            proof[i + 1] = hi;
+        }
+    }
+    if proof[4] == 0 || proof[5] != fd {
+        let table = task.fd_table.lock();
+        let socket = table.get_file_ref(fd).ok()?.downcast_ref::<socket::Socket>()?;
+        if socket.domain != SaFamily::AfInet || !matches!((&socket.sk, socket.sk_type),
+            (Sock::TCP(_), SocketType::STREAM) | (Sock::UDP(_), SocketType::DGRAM))
+        { return None; }
+        proof[4] = &socket.sk as *const Sock as usize;
+        proof[5] = fd;
+    }
+    // SAFETY: the descriptor retains the socket. LOCAL_IO only accepts
+    // sendto/recvfrom, without close, fd replacement, VM edits, task
+    // switch or interrupt. The enum tag comes from the live socket,
+    // never user input. Recheck peer, waiters and queue on every call.
+    let endpoint = unsafe { &*(proof[4] as *const Sock) };
+    let ptr = buf;
+    if let Sock::TCP(tcp) = endpoint {
+        if addr != 0 { return None; }
+        return unsafe { tcp.resident_bytes(ptr, len, send) }.map(|n| n as isize);
+    }
+    let Sock::UDP(udp) = endpoint else { return None; };
+    if send {
+        let to = if addr == 0 { None } else {
+            if alen < size_of::<SockAddrIn4>() || addr % mem::align_of::<SockAddrIn4>() != 0 {
+                return None;
+            }
+            // Address bytes are mutable. Only reuse the translation
+            // on this uninterrupted vector. Always re-read the port,
+            // family and host from the live sockaddr.
+            let raw = if proof[6] == addr { proof[7] } else {
+                let raw = task.get_vm_space().lock()
+                    .resident_buffer(addr, size_of::<SockAddrIn4>(), false)?;
+                proof[6] = addr;
+                proof[7] = raw;
+                raw
+            };
+            let name = unsafe { (raw as *const SockAddrIn4).read() };
+            if name.sin_family != SaFamily::AfInet as u16
+                || name.sin_addr != Ipv4Address::new(127, 0, 0, 1) { return None; }
+            Some(name.sin_port)
+        };
+        let data = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
+        return udp.append_resident(to, data).map(|n| n as isize);
+    }
+    if addr == 0 || (proof[8] == addr && proof[9] == alen) {
+        let output = (addr != 0).then_some((proof[10], proof[11]));
+        return copy_resident_udp(udp, ptr, len, output);
+    }
+    let vm = task.get_vm_space().lock();
+    pop_resident_udp(&vm, udp, ptr, len, addr, alen, Some(proof))
+}
+
+// The resident trap and a just-woken UDP reader can both drain a
+// preallocated packet in a single queue acquisition. All output
+// translations must survive until the copy. A waking reader holds
+// the VM lock throughout. None never consumes a packet or writes.
+#[cfg(not(feature = "smp"))]
+#[inline]
+fn pop_resident_udp(vm: &crate::mm::UserVmSpace, udp: &crate::net::udp::UdpSocket,
+    ptr: usize, len: usize, addr: usize, alen: usize, proof: Option<&mut [usize; 16]>) -> Option<isize>
+{
+    // Validate both output windows before dequeue. Reload socklen
+    // *after* the payload, so physical aliases observe the same order
+    // as receive_local_datagram. No Rust slice spans two output writes.
+    let output = if addr == 0 { None } else {
+        let lookup = || {
+            let count = vm.resident_length(alen)?;
+            let size = size_of::<SockAddrIn4>();
+            let name = if (addr ^ alen) < PAGE_SIZE && addr % PAGE_SIZE <= PAGE_SIZE - size {
+                (count & !(PAGE_SIZE - 1)) | (addr % PAGE_SIZE)
+            } else {
+                vm.resident_buffer(addr, size, true)?
+            };
+            Some((name, count))
+        };
+        let (name, count) = lookup()?;
+        if let Some(cache) = proof {
+            cache[8] = addr;
+            cache[9] = alen;
+            cache[10] = name;
+            cache[11] = count;
+        }
+        Some((name, count))
+    };
+    copy_resident_udp(udp, ptr, len, output)
+}
+
+// The masked UP entry also reaches this point with already verified
+// translations. Only addresses are cached, never socklen or payload.
+#[cfg(not(feature = "smp"))]
+#[inline]
+fn copy_resident_udp(udp: &crate::net::udp::UdpSocket, ptr: usize, len: usize,
+    output: Option<(usize, usize)>) -> Option<isize>
+{
+    let (n, source) = udp.pop_resident(unsafe {
+        core::slice::from_raw_parts_mut(ptr as *mut u8, len)
+    })?;
+    if let Some((name, count)) = output {
+        // Payload and socklen can also alias through distinct mappings.
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        // Every local inbox entry carries an IPv4 source. Write address
+        // and actual length sequentially, including when they alias.
+        unsafe {
+            let address = SockAddrIn4 {
+                sin_family: SaFamily::AfInet as u16, sin_port: source,
+                sin_addr: Ipv4Address::new(127, 0, 0, 1), sin_zero: [0; 8],
+            };
+            let size = size_of::<SockAddrIn4>();
+            let n = (count as *const u32).read() as usize;
+            if n >= size {
+                (name as *mut SockAddrIn4).write_unaligned(address);
+            } else {
+                core::ptr::copy_nonoverlapping((&address as *const SockAddrIn4).cast::<u8>(),
+                    name as *mut u8, n);
+            }
+            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+            (count as *mut u32).write(size as u32);
+        }
+    }
+    Some(n as isize)
+}
+
+/// Single-core local I/O, including recvfrom with a source address. None must not have
 /// consumed or enqueued anything. Keep the original open socket if the
 /// caller has to sleep. Do not retain a userspace borrow across a wait.
 #[cfg(not(feature = "smp"))]
-pub(crate) fn local_socket_io(task: &TaskControlBlock, fd: usize, ptr: usize, len: usize,
-    send: bool) -> Option<core::ops::ControlFlow<SysResult, super::StreamIo>>
+pub(crate) fn local_socket_io(task: &Arc<TaskControlBlock>, fd: usize, ptr: usize, len: usize,
+    send: bool, name: usize, namelen: usize) -> Option<core::ops::ControlFlow<SysResult, super::StreamIo>>
 {
     use core::ops::ControlFlow::{Break, Continue};
-    if ptr == 0 || len == 0 { return None; }
+    if ptr == 0 || len == 0 || name != 0 && send { return None; }
     task.with_fd_table(|table| {
         let file = table.get_file_ref(fd).ok()?;
         let f = file.downcast_ref::<socket::Socket>()?;
@@ -581,7 +727,7 @@ pub(crate) fn local_socket_io(task: &TaskControlBlock, fd: usize, ptr: usize, le
         if let Sock::UDP(udp) = &f.sk {
             if f.sk_type != SocketType::DGRAM { return None; }
             let cap = len.min(256 * 1024);
-            if cap >= 5 * PAGE_SIZE {
+            if name == 0 && cap >= 5 * PAGE_SIZE {
                 if let Some((n, yield_now)) = udp.transfer_datagram(task, ptr, cap, send) {
                     return Some(if yield_now {
                         Continue(super::StreamIo::Sent(n))
@@ -596,22 +742,17 @@ pub(crate) fn local_socket_io(task: &TaskControlBlock, fd: usize, ptr: usize, le
                     Continue(super::StreamIo::Sent(len))
                 } else { Break(Ok(len as isize)) });
             }
-            let size = match udp.loopback_datagram_len() {
+            let size = match udp.peek_or_wait(task.waker_ref().as_ref()?) {
+                Some(0) => return None,
                 Some(n) => n.min(cap),
                 None => {
-                    if !udp.arm_loopback_wait(task.waker_ref().as_ref()?) { return None; }
                     let socket = file.clone().downcast_arc::<socket::Socket>().ok()?;
-                    return Some(Continue(super::StreamIo::Datagram(socket, ptr, cap)));
+                    return Some(Continue(super::StreamIo::Datagram(socket, ptr, cap, name, namelen)));
                 }
             };
-            if size == 0 { return None; }
-            let Some(dst) = UserSliceRaw::new(ptr as *mut u8, size)
-                .ensure_write(&mut task.get_vm_space().lock()) else {
-                return Some(Break(Err(SysError::EFAULT)));
-            };
-            let (bytes, _) = udp.try_loopback_recv(dst.to_mut(), cap)?;
-            return Some(Break(Ok(bytes as isize)));
+            return receive_local_datagram(task, udp, ptr, size, cap, name, namelen).map(Break);
         }
+        if name != 0 { return None; }
         let Sock::TCP(tcp) = &f.sk else { return None; };
         if f.sk_type != SocketType::STREAM || !tcp.is_loopback() { return None; }
         if !send {
@@ -792,32 +933,72 @@ pub async fn sys_recvfrom(
 }
 
 #[cfg(not(feature = "smp"))]
-pub(super) fn take_datagram(socket: &socket::Socket, ptr: usize, cap: usize) -> Option<SysResult> {
+pub(super) fn take_datagram(socket: &socket::Socket, ptr: usize, cap: usize, name: usize, namelen: usize) -> Option<SysResult> {
     let Sock::UDP(udp) = &socket.sk else { return Some(Err(SysError::ENOTSOCK)); };
     let task = current_task().unwrap();
-    if cap >= 5 * PAGE_SIZE {
+    if name == 0 && cap >= 5 * PAGE_SIZE {
         if let Some((bytes, _)) = udp.transfer_datagram(task, ptr, cap, false) {
             return Some(Ok(bytes as isize));
         }
     }
-    if let Some(size) = udp.loopback_datagram_len().filter(|n| *n != 0) {
-        let Some(dst) = UserSliceRaw::new(ptr as *mut u8, cap.min(size))
-            .ensure_write(&mut task.get_vm_space().lock()) else {
-                return Some(Err(SysError::EFAULT));
-            };
-        if let Some((bytes, _)) = udp.try_loopback_recv(dst.to_mut(), cap) {
-            return Some(Ok(bytes as isize));
+    if cap <= PAGE_SIZE && cap != 0 {
+        // Address-space or permission changes while blocked are checked
+        // here, including a fork that left this destination COW-only.
+        let vm = task.get_vm_space().lock();
+        if vm.resident_socket_span(ptr, cap, true) {
+            if let Some(n) = pop_resident_udp(&vm, udp, ptr, cap, name, namelen, None) {
+                return Some(Ok(n));
+            }
         }
     }
-    None
+    let size = udp.loopback_datagram_len()?.min(cap);
+    receive_local_datagram(task, udp, ptr, size, cap, name, namelen)
+}
+
+// An IPv4 loopback source can be written under the same VM lock as
+// the payload. Keep the Linux order when the two outputs overlap:
+// payload, address up to the supplied length, then actual length.
+#[cfg(not(feature = "smp"))]
+fn receive_local_datagram(task: &TaskControlBlock, udp: &crate::net::udp::UdpSocket,
+    ptr: usize, size: usize, cap: usize, name: usize, namelen: usize) -> Option<SysResult>
+{
+    if size == 0 { return None; }
+    let mut vm = task.get_vm_space().lock();
+    let Some(out) = UserSliceRaw::new(ptr as *mut u8, size).ensure_write(&mut vm) else {
+        return Some(Err(SysError::EFAULT));
+    };
+    let (bytes, peer) = udp.try_loopback_recv(out.to_mut(), cap)?;
+    drop(out);
+    if name != 0 {
+        // No fall-through after consuming the datagram. Use byte
+        // slices so even an unaligned socklen_t is well-defined.
+        let address = SockAddrIn4::from(peer);
+        let Some(raw) = UserSliceRaw::new(namelen as *const u8, 4).ensure_read(&mut vm)
+            else { return Some(Err(SysError::EFAULT)); };
+        let limit = u32::from_ne_bytes(raw.to_ref().try_into().unwrap()) as usize;
+        drop(raw);
+        let Some(length) = UserSliceRaw::new(namelen as *mut u8, 4).ensure_write(&mut vm)
+            else { return Some(Err(SysError::EFAULT)); };
+        let actual = size_of::<SockAddrIn4>();
+        let n = limit.min(actual);
+        if n > 0 {
+            let Some(dst) = UserSliceRaw::new(name as *mut u8, n).ensure_write(&mut vm)
+                else { return Some(Err(SysError::EFAULT)); };
+            // The IPv4 structure initializes all 16 bytes, including sin_zero.
+            let bytes = unsafe { core::slice::from_raw_parts((&address as *const SockAddrIn4).cast::<u8>(), n) };
+            dst.to_mut().copy_from_slice(bytes);
+        }
+        length.to_mut().copy_from_slice(&(actual as u32).to_ne_bytes());
+    }
+    Some(Ok(bytes as isize))
 }
 
 #[cfg(not(feature = "smp"))]
-pub(crate) async fn resume_datagram(socket: Arc<socket::Socket>, ptr: usize, cap: usize) -> SysResult {
-    if let Some(result) = take_datagram(&socket, ptr, cap) { return result; }
+pub(crate) async fn resume_datagram(socket: Arc<socket::Socket>, ptr: usize, cap: usize, name: usize, namelen: usize) -> SysResult {
+    if let Some(result) = take_datagram(&socket, ptr, cap, name, namelen) { return result; }
     // External readiness, a competing reader and zero-length datagrams
     // must all retain the original socket and normal recv_flags semantics.
-    recv_buffered(socket, ptr, cap, 0, 0, 0).await
+    recv_buffered(socket, ptr, cap, 0, name, namelen).await
 }
 
 async fn recv_buffered(socket_file: Arc<socket::Socket>, buf: usize, cap: usize,

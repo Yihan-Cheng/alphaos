@@ -5,13 +5,13 @@
 .global alpha_copy_rv64
 .type alpha_copy_rv64, @function
 alpha_copy_rv64:
-    # Keep the hot path for exact sector multiples short. Also copy
+    # Keep the hot path for exact KiB multiples short. Also copy
     # residual whole words here when ordinary unaligned RAM is supported.
-    li a4, 512
+    li a4, 1024
     bltu a2, a4, .Lrv_tail
 .Lrv_copy:
     .set off, 0
-    .rept 8
+    .rept 16
     ld t0, off(a1)
     ld t1, off+8(a1)
     ld t2, off+16(a1)
@@ -30,13 +30,13 @@ alpha_copy_rv64:
     sd a3, off+56(a0)
     .set off, off+64
     .endr
-    addi a0, a0, 512
-    addi a1, a1, 512
-    addi a2, a2, -512
+    addi a0, a0, 1024
+    addi a1, a1, 1024
+    addi a2, a2, -1024
     bgeu a2, a4, .Lrv_copy
     beqz a2, .Lrv_done
 .Lrv_tail:
-    .irp amount,256,128,64,32,16,8
+    .irp amount,512,256,128,64,32,16,8
     andi t0, a2, \amount
     beqz t0, 1f
     .set tail_off, 0
@@ -76,23 +76,23 @@ memcpy:
     andi t0, t0, 7
     bnez t0, .Lmc_misaligned
 .Lmc_aligned:
-    li t0, 64
+    li t0, 256
     bltu a2, t0, .Lmc_words
 .Lmc_blocks:
     .set mc_off, 0
-    .rept 8
+    .rept 32
     ld t1, mc_off(a1)
     sd t1, mc_off(a3)
     .set mc_off, mc_off+8
     .endr
-    addi a1, a1, 64
-    addi a3, a3, 64
-    addi a2, a2, -64
+    addi a1, a1, 256
+    addi a3, a3, 256
+    addi a2, a2, -256
     bgeu a2, t0, .Lmc_blocks
     beqz a2, .Lmc_done
 .Lmc_words:
     # A 32/16/8 byte tail accounts for many small struct copies.
-    .irp size,32,16,8
+    .irp size,128,64,32,16,8
     andi t0, a2, \size
     beqz t0, 1f
     .set mc_off, 0

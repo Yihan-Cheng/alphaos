@@ -31,11 +31,11 @@ fn udp_file(file: &dyn File) -> Option<&crate::net::udp::UdpSocket> {
 }
 
 #[cold]
-fn stream_interrupted(task: &TaskControlBlock) -> bool {
+pub(super) fn stream_interrupted(task: &TaskControlBlock) -> bool {
     let mut manager = task.sig_manager.lock();
     let deliverable = !manager.get_sigmask();
     manager.wake_sigs = deliverable;
-    manager.check_pending_flag(deliverable)
+    manager.check_pending_flag(deliverable & !manager.ignored_sets())
 }
 
 async fn read_with_signals<T>(
@@ -77,12 +77,12 @@ pub(crate) enum StreamIo {
     SocketRead(Arc<dyn File>, usize, usize),
     // Both local and NIC receive wakers were registered before sleeping.
     #[cfg(not(feature = "smp"))]
-    Datagram(Arc<crate::net::socket::Socket>, usize, usize),
+    Datagram(Arc<crate::net::socket::Socket>, usize, usize, usize, usize),
     // Keep the original socket and address, never a live send buffer.
     #[cfg(not(feature = "smp"))]
     SocketWrite(Arc<dyn File>, usize, usize),
     #[cfg(not(feature = "smp"))]
-    PipeRead(Arc<dyn File>, UserSliceRaw<u8>),
+    PipeRead(Arc<crate::fs::pipefs::PipeFile>, UserSliceRaw<u8>),
     Read(Arc<dyn File>, crate::mm::UserSlice<u8, crate::mm::WriteMark>, bool),
     Write(Arc<dyn File>, crate::mm::UserSlice<u8, crate::mm::ReadMark>, bool),
 }
@@ -97,7 +97,10 @@ impl StreamIo {
                 #[cfg(not(feature = "smp"))]
                 Self::Datagram(..) | Self::SocketRead(..) | Self::SocketWrite(..) => {},
                 #[cfg(not(feature = "smp"))]
-                Self::PipeRead(file, _) => fanotify::emit(file, fanotify::ACCESS),
+                Self::PipeRead(file, _) => {
+                    let file: Arc<dyn File> = file.clone();
+                    fanotify::emit(&file, fanotify::ACCESS);
+                }
                 Self::Read(file, _, _) => fanotify::emit(file, fanotify::ACCESS),
                 Self::Write(file, _, _) => fanotify::emit(file, fanotify::MODIFY),
             }
@@ -125,6 +128,28 @@ impl StreamIo {
         }
     }
 
+    // Resume a pinned pipe directly, without entering socket dispatch or
+    // building a PollIo object. In particular the FIFO remains intact if
+    // an address was invalidated by a sibling during the wait.
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    pub(crate) fn retry_pipe(
+        file: &Arc<crate::fs::pipefs::PipeFile>, raw: UserSliceRaw<u8>,
+        task: &TaskControlBlock, cx: &mut core::task::Context<'_>,
+    ) -> Poll<SysResult> {
+        match file.retry_read(task, cx.waker(), raw) {
+            Poll::Ready(r) => {
+                if matches!(r, Ok(n) if n != 0) && fanotify::has_groups() {
+                    let file: Arc<dyn File> = file.clone();
+                    fanotify::emit(&file, fanotify::ACCESS);
+                }
+                task.set_running();
+                Poll::Ready(r.map(|n| n as isize))
+            }
+            Poll::Pending => Self::check_interrupted(task),
+        }
+    }
+
     // A registered poll operation owns the original file, not a live
     // user reference. Another thread may have replaced a VMA or forked
     // while we slept. Each new poll must revalidate the original range
@@ -133,7 +158,6 @@ impl StreamIo {
     #[inline]
     fn poll_registered(&mut self, task: &TaskControlBlock, cx: &mut core::task::Context<'_>) -> Poll<Result<usize, SysError>> {
         let (file, raw, write) = match self {
-            Self::PipeRead(f, raw) => (f, *raw, false),
             Self::Read(f, user, _) => (f, user.raw, false),
             Self::Write(f, user, _) => (f, user.raw, true),
             _ => unreachable!(),
@@ -187,6 +211,7 @@ impl StreamIo {
     {
         // Data or a completed write wins over a simultaneous signal.
         let result = match self {
+            Self::PipeRead(file, raw) => return Self::retry_pipe(file, *raw, task, cx),
             Self::SocketRead(file, ptr, cap) =>
                 super::net::poll_local_recv(file.as_ref(), *ptr, *cap, cx.waker()),
             Self::SocketWrite(file, ptr, len) =>
@@ -205,11 +230,11 @@ impl StreamIo {
     // Restore task state before accessing userspace or entering recv_flags.
     #[cfg(not(feature = "smp"))]
     pub(crate) fn finish_datagram_wait(&self) -> Option<SysResult> {
-        let Self::Datagram(socket, ptr, cap) = self else { unreachable!() };
+        let Self::Datagram(socket, ptr, cap, name, namelen) = self else { unreachable!() };
         let interrupted = crate::net::udp::check_socket_signal();
         current_task().unwrap().set_running();
         if let Err(e) = interrupted { return Some(Err(e)); }
-        super::net::take_datagram(socket, *ptr, *cap)
+        super::net::take_datagram(socket, *ptr, *cap, *name, *namelen)
     }
 
     pub(crate) async fn resume(mut self) -> SysResult {
@@ -227,7 +252,7 @@ impl StreamIo {
             }).await;
         }
         #[cfg(not(feature = "smp"))]
-        if let Self::Datagram(socket, ptr, cap) = self {
+        if let Self::Datagram(socket, ptr, cap, name, namelen) = self {
             // Do not hold a borrow of the current processor across a yield.
             current_task().unwrap().set_interruptable();
             let mut result = crate::net::udp::check_socket_signal();
@@ -237,7 +262,7 @@ impl StreamIo {
             }
             current_task().unwrap().set_running();
             result?;
-            return super::net::resume_datagram(socket, ptr, cap).await;
+            return super::net::resume_datagram(socket, ptr, cap, name, namelen).await;
         }
         let result = match &mut self {
             #[cfg(not(feature = "smp"))]
@@ -335,6 +360,43 @@ fn try_large_stream(task: &TaskControlBlock, file: &dyn File, ptr: usize, len: u
     tcp.try_stream_pages(&mut task.get_vm_space().lock(), ptr, len, write)
 }
 
+// Pipe tokens are usually followed by a blocking read. Avoid moving a
+// general StreamIo through start_stream on the immediate half. A miss
+// must not change the FIFO, consume data or register a waker.
+#[cfg(not(feature = "smp"))]
+#[inline(always)]
+pub(crate) fn small_pipe(task: &TaskControlBlock, fd: usize, addr: usize,
+    n: usize, write: bool) -> Option<core::ops::ControlFlow<isize, StreamIo>>
+{
+    if n.wrapping_sub(1) >= 8 || fanotify::has_groups() { return None; }
+    let table = task.fd_table.lock();
+    let file = table.get_file_ref(fd).ok()?;
+    let pipe = file.short_pipe(write)?;
+    let vm = task.get_vm_space().lock();
+    if !vm.resident_socket_span(addr, n, !write) { return None; }
+    if write {
+        // SAFETY: a readable user span, guarded until the last load.
+        let bytes = unsafe { core::slice::from_raw_parts(addr as *const u8, n) };
+        pipe.send_word(bytes).then_some(core::ops::ControlFlow::Break(n as isize))
+    } else {
+        let waker = task.waker_ref();
+        let w = waker.as_ref()?;
+        // SAFETY: all bytes are writable, including across a page edge.
+        let dst = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, n) };
+        Some(match pipe.read_bytes(w, dst) {
+            Poll::Ready(r) => core::ops::ControlFlow::Break(
+                r.map(|n| n as isize).unwrap_or_else(|e| -e.code())),
+            Poll::Pending => {
+                // The table guard pins this exact description until the
+                // reader owns its reference. No VM guard escapes the call.
+                let raw = UserSliceRaw::new(addr as *const u8, n);
+                let file = pipe.pin_reader().expect("live pipe description");
+                core::ops::ControlFlow::Continue(StreamIo::PipeRead(file, raw))
+            }
+        })
+    }
+}
+
 #[inline]
 pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: usize,
     write: bool) -> Result<core::ops::ControlFlow<isize, StreamIo>, SysError> {
@@ -396,6 +458,19 @@ pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: 
                     return Ok(Break(n as isize));
                 }
                 StreamTarget::Immediate(io) => {
+                    #[cfg(not(feature = "smp"))]
+                    if len <= PAGE_SIZE {
+                        if !write && file.as_tmp_file().is_some() {
+                            if let Some(n) = try_cache_read(task, fd, file.as_ref(), ptr, len, false) {
+                                return Ok(Break(n));
+                            }
+                        }
+                        if let Some(ext) = file.downcast_ref::<crate::fs::ext4::Ext4File>() {
+                            if let Some(n) = ext.try_initial(task, fd, ptr, len, None, write) {
+                                return Ok(Break(n));
+                            }
+                        }
+                    }
                     // No page transfer or wakeup is possible. Release the
                     // VM lock before the file operation, as for poll_io.
                     let raw = UserSliceRaw::new(ptr as *mut u8, len);
@@ -408,6 +483,12 @@ pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: 
                             .ok_or(SysError::EFAULT)?;
                         io.read_now(dst.to_mut())?
                     };
+                    #[cfg(not(feature = "smp"))]
+                    if n == len && n <= PAGE_SIZE {
+                        if let Some(ext) = file.downcast_ref::<crate::fs::ext4::Ext4File>() {
+                            ext.arm_io(task, fd, ptr, len, write);
+                        }
+                    }
                     return Ok(Break(n as isize));
                 }
                 StreamTarget::Pipe(pipe) => {
@@ -424,7 +505,7 @@ pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: 
                             if let Some(w) = task.waker_ref().as_ref() {
                                 if pipe.wait_shifted(&vm, ptr, len, w) {
                                     let raw = UserSliceRaw::new(ptr as *mut u8, len);
-                                    return Ok(Continue(StreamIo::PipeRead(file.clone(), raw)));
+                                    return Ok(Continue(StreamIo::PipeRead(pipe.pin_reader()?, raw)));
                                 }
                             }
                         }
@@ -448,6 +529,8 @@ pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: 
                             if let Poll::Ready(n) = pipe.read_bytes(w, user.to_mut()) {
                                 return Ok(Break(n? as isize));
                             }
+                            #[cfg(not(feature = "smp"))]
+                            return Ok(Continue(StreamIo::PipeRead(pipe.pin_reader()?, raw)));
                         }
                         Ok(Continue(StreamIo::Read(file.clone(), user, waker.is_some())))
                     };
@@ -785,7 +868,7 @@ fn open_new_leaf(task: &TaskControlBlock, parent: &Arc<dyn Dentry>, parent_entry
     // Resident tmpfs parents store the inode directly. Borrow it during
     // construction instead of upgrading a second reference for each open.
     let parent_inode = parent_entry.inode.lock();
-    let Some(dir) = parent_inode.as_ref().ok_or(SysError::ENOENT)?.as_tmp() else { return Ok(None); };
+    let Some(dir) = parent_inode.as_deref().ok_or(SysError::ENOENT)?.as_tmp() else { return Ok(None); };
     let (mode, gid) = creation_attrs(task, mode, InodeMode::FILE, dir);
     let key = dentry::EntryName::from(name);
     // Only the hash table needs a second owner of the name.
@@ -827,87 +910,212 @@ extern "C" fn __alpha_resident_io(a0: usize, a1: usize, a2: usize, a3: usize, nr
     { let _ = (a0, a1, a2, a3, nr); -1 }
     #[cfg(not(feature = "smp"))]
     {
-        use super::SyscallId::*;
-        use crate::fs::tmpfs::file::TmpFile;
-        // Arming checked scheduler, signal and fanotify state. All IRQs
-        // leave this vector before touching any of those sources.
-        let Some(task) = current_task() else { return -1; };
-        if nr == SYSCALL_UNLINKAT as usize {
-            if a2 != 0 || a1 & 7 != 0 || a1 % PAGE_SIZE > PAGE_SIZE - 64 { return -1; }
-            let vm = task.get_vm_space().lock();
-            if !vm.resident_input(a1, 64) { return -1; }
-            let _topology = MOUNT_TOPOLOGY.lock();
-            // SAFETY: aligned, mapped, single-page read under the VM
-            // guard. The lookup does not retain a reference to this window.
-            return if dentry::unlink_private(unsafe { &*(a1 as *const [u64; 8]) }) { 0 } else { -1 };
+        // Keep the two call frames separate. Large direct unlink paths
+        // would otherwise spill callee-saved registers on every descriptor op.
+        if nr == super::SyscallId::SYSCALL_UNLINKAT as usize {
+            if a2 != 0 { return -1; }
+            return resident_unlink(a1);
         }
-        if nr == SYSCALL_WRITE as usize {
-            if a2.wrapping_sub(1) >= 4 * PAGE_SIZE { return -1; }
-            let table = task.fd_table.lock();
-            let Some(file) = table.get_file_ref(a0).ok().and_then(|f| f.as_tmp_file()) else { return -1; };
-            let vm = task.get_vm_space().lock();
-            if !vm.resident_input(a1, a2) { return -1; }
-            // SAFETY: all source pages remain verified for this copy.
-            // Only a new private physical extent can be the destination.
-            let bytes = unsafe { core::slice::from_raw_parts(a1 as *const u8, a2) };
-            return if file.resident_first_write(bytes) { a2 as isize } else { -1 };
+        if nr == super::SyscallId::SYSCALL_BRK as usize {
+            return resident_brk(a0);
         }
-        if nr == SYSCALL_CLOSE as usize {
-            let mut table = task.fd_table.lock();
-            let Ok(file) = table.get_file_ref(a0) else { return -1; };
-            if !file.as_tmp_file().is_some_and(TmpFile::resident_close)
-                || TmpFile::spare_ready() || Arc::strong_count(file) != 1 || Arc::weak_count(file) != 0
-            { return -1; }
-            let file = table.take_file(a0).unwrap().file;
-            drop(table);
-            TmpFile::recycle_closed(file);
-            return 0;
-        }
-        if nr == SYSCALL_OPENAT as usize {
-            return resident_create(task, a1, OpenFlags::from_bits_truncate(a2 as i32), a3 as u32)
-                .unwrap_or(-1);
-        }
-        -1
+        resident_descriptor(a0, a1, a2, a3, nr)
     }
+}
+
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+fn resident_brk(addr: usize) -> isize {
+    let Some(task) = current_task() else { return -1; };
+    if task.get_trap_cx().repeat.kind != hal::trap::Repeat::HEAP_GROW { return -1; }
+    task.get_vm_space().lock().try_grow_break(addr).map_or(-1, |p| p as isize)
+}
+
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+fn resident_unlink(addr: usize) -> isize {
+    let Some(task) = current_task() else { return -1; };
+    let hint = &mut task.get_trap_cx().repeat;
+    // Never consume a descriptor translation as a name window.
+    if hint.kind != 0 { return -1; }
+    hint.data[12] = 0; // the target may be the just-created file
+    let Some(words) = resident_name(task, hint, addr) else { return -1; };
+    // unlink_private refuses interruptible callers. This UP vector
+    // cannot yield to a topology writer. A miss returns through the
+    // normal entry, which takes MOUNT_TOPOLOGY before looking up the name.
+    if dentry::unlink_private(words, &mut hint.data[7]) { 0 } else { -1 }
+}
+
+// Keep descriptor setup and indirect calls off the private unlink path.
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+fn resident_descriptor(a0: usize, a1: usize, a2: usize, a3: usize, nr: usize) -> isize {
+    use super::SyscallId::*;
+    use crate::fs::tmpfs::file::TmpFile;
+    // Arming checked scheduler, signal and fanotify state. All IRQs
+    // leave this vector before touching any of those sources.
+    let Some(task) = current_task() else { return -1; };
+    // This vector may handle many operations before the full handler
+    // runs again. While a translation is armed, NEVER accept close,
+    // open, unlink or another descriptor, including a tmpfs write.
+    if task.get_trap_cx().repeat.kind == hal::trap::Repeat::LOCAL_IO {
+        use hal::trap::TrapContextHal;
+        if !matches!(nr, 206 | 207) { return -1; }
+        let cx = task.get_trap_cx();
+        let addr = cx.syscall_arg_nth(4);
+        let alen = cx.syscall_arg_nth(5);
+        return super::net::resident_socket_io(task, a0, a1, a2, a3, nr == 206,
+            addr, alen, &mut cx.repeat.data).unwrap_or(-1);
+    }
+    let hint = &mut task.get_trap_cx().repeat;
+    if hint.kind == hal::trap::Repeat::HEAP_GROW { return -1; }
+    if hint.kind == hal::trap::Repeat::FILE_IO {
+        if a0 != hint.fd_or_signo || a1 != hint.address || a2 != hint.data[0] { return -1; }
+        // Only a cache read can arm this variant. An intervening full
+        // entry, close, signal or descriptor change revokes the borrow.
+        if hint.data[4] != 0 {
+            let vector = hint.data[1] == 2;
+            if nr != if vector { SYSCALL_READV as usize } else { SYSCALL_READ as usize } {
+                return -1;
+            }
+            // SAFETY: the original live fd owns the cache and shared
+            // offset. Lseek may change the offset but cannot drop either.
+            let cache = unsafe { &*(hint.data[4] as *const crate::fs::page::cache::PageCache) };
+            let offset = unsafe { &*(hint.data[2] as *const core::sync::atomic::AtomicUsize) };
+            let pos = offset.load(core::sync::atomic::Ordering::Relaxed);
+            let n = if vector {
+                // The array itself can be overwritten by the last read.
+                // A mismatch has not written anything. Resolve it again
+                // under the VM lock, just like the first call.
+                unsafe { repeat_vector(cache, pos, hint.extra, a2, &hint.data) }
+                    .or_else(|| {
+                        let vm = task.get_vm_space().lock();
+                        unsafe { read_cached_vector(&vm, cache, pos, hint.extra, a2, &mut hint.data) }
+                    })
+            } else {
+                unsafe { cache.repeat_read(pos, hint.extra, a2, &mut hint.data[5..8]) }.map(|_| a2)
+            };
+            let Some(n) = n else { return -1; };
+            offset.store(pos + n, core::sync::atomic::Ordering::Relaxed);
+            return n as isize;
+        }
+        if !matches!(nr, 63 | 64 | 67 | 68)
+            || (nr == 64 || nr == 68) as usize != hint.data[1] { return -1; }
+        // SAFETY: only the scalar ext4 transfer records this variant.
+        let ext = unsafe { &*(hint.data[3] as *const crate::fs::ext4::Ext4File) };
+        return unsafe { ext.repeat_transfer(hint.extra, a2, a3, nr, &mut hint.data[5..8]) }.unwrap_or(-1);
+    }
+    if nr == SYSCALL_CLOSE as usize {
+        // A close always revokes the proof, including a close miss.
+        let issued = hint.data[12] != 0 && hint.data[12] == a0.wrapping_add(1);
+        hint.data[11] = 0;
+        hint.data[12] = 0;
+        return if TmpFile::close_cached(&mut task.fd_table.lock(), a0, issued).is_some() { 0 } else { -1 };
+    }
+    if matches!(nr, 62..=64 | 67..=68) {
+        // Only a freshly created descriptor can reach this branch. A
+        // close, full trap or successful first write clears the proof.
+        // Unlink does not invalidate the open file, but revokes the
+        // independent proof that a close cannot destroy the inode.
+        if nr == SYSCALL_WRITE as usize && hint.data[11] != 0
+            && hint.data[11] == a0.wrapping_add(1)
+        {
+            // SAFETY: this vector cannot replace a description or
+            // execute a user task between installation and this write.
+            let tmp = unsafe { &*(hint.data[13] as *const TmpFile) };
+            hint.data[11] = 0;
+            return first_tmp_write(task, hint, tmp, a1, a2, true);
+        }
+        let table = task.fd_table.lock();
+        let Ok(file) = table.get_file_ref(a0) else { return -1; };
+        if nr == SYSCALL_WRITE as usize {
+            if let Some(tmp) = file.as_tmp_file() {
+                // Other descriptions still check flags, offset, mount
+                // and inode, even if the address was validated earlier.
+                hint.data[11] = 0;
+                return first_tmp_write(task, hint, tmp, a1, a2, false);
+            }
+        }
+        return file.downcast_ref::<crate::fs::ext4::Ext4File>()
+            .and_then(|ext| ext.resident_op(task, a1, a2, a3, nr)).unwrap_or(-1);
+    }
+    if nr == SYSCALL_OPENAT as usize {
+        return resident_create(task, hint, a1, OpenFlags::from_bits_truncate(a2 as i32), a3 as u32)
+            .unwrap_or(-1);
+    }
+    -1
+}
+
+#[cfg(not(feature = "smp"))]
+#[inline(always)]
+fn first_tmp_write(task: &TaskControlBlock, hint: &mut hal::trap::Repeat,
+    tmp: &crate::fs::tmpfs::file::TmpFile, addr: usize, len: usize, fresh: bool) -> isize
+{
+    if len.wrapping_sub(1) >= 4 * PAGE_SIZE { return -1; }
+    // PTE edits, even COW faults in an otherwise identical buffer,
+    // force the full handler. Mutable bytes are always copied again.
+    if hint.extra != addr || addr == 0 || hint.data[0] != len {
+        let vm = task.get_vm_space().lock();
+        if !vm.resident_input(addr, len) { return -1; }
+        let bytes = unsafe { core::slice::from_raw_parts(addr as *const u8, len) };
+        hint.extra = addr;
+        hint.data[0] = len;
+        hint.data[1] = if len >= 512 { vm.nonzero_prefix(bytes) } else { len };
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(addr as *const u8, len) };
+    if tmp.resident_first_write(bytes, hint.data[1], &mut hint.data, fresh) { len as isize } else { -1 }
+}
+
+// The caller may rewrite the name or move it within a checked page.
+// Cache the verified page, never a pathname or a lookup result.
+// All full traps (including IRQs and faults) revoke the page before
+// another resident operation. No resident operation replaces a PTE.
+#[cfg(not(feature = "smp"))]
+#[inline(always)]
+fn resident_name<'a>(task: &'a TaskControlBlock, hint: &mut hal::trap::Repeat,
+    addr: usize) -> Option<&'a [u64; 8]>
+{
+    // On a hit, one unsigned bound checks the page, alignment and
+    // extent. Underflow and any nonzero low bits rotate out of range.
+    // A zero hint never authorizes a read, even on page zero.
+    if hint.address == 0
+        || addr.wrapping_sub(hint.address).rotate_right(3) > (PAGE_SIZE - 64) / 8
+    {
+        let offset = addr & (PAGE_SIZE - 1);
+        if offset.rotate_right(3) > (PAGE_SIZE - 64) / 8 { return None; }
+        if !task.get_vm_space().lock().resident_input(addr, 64) { return None; }
+        hint.address = addr - offset;
+    }
+    // SAFETY: the 64 bytes are aligned, on one readable user page.
+    // The UP resident entry has interrupts masked until all loads finish.
+    Some(unsafe { &*(addr as *const [u64; 8]) })
 }
 
 // Only reuse existing storage. The normal entry handles an empty pool,
 // a full fd table, a new directory index, quota, or a non-vacant name.
 #[cfg(not(feature = "smp"))]
 #[inline(never)]
-fn resident_create(task: &TaskControlBlock, addr: usize, flags: OpenFlags, mode: u32) -> Option<isize> {
-    use crate::fs::tmpfs::file::TmpFile;
+fn resident_create(task: &TaskControlBlock, hint: &mut hal::trap::Repeat, addr: usize, flags: OpenFlags, mode: u32) -> Option<isize> {
     if !flags.contains(OpenFlags::O_CREAT)
         || flags.intersects(OpenFlags::O_DIRECTORY | OpenFlags::O_TMPFILE | OpenFlags::O_PATH)
-        || addr & 7 != 0 || addr % PAGE_SIZE > PAGE_SIZE - 64
     { return None; }
-    let (parent, leaf) = {
-        let vm = task.get_vm_space().lock();
-        if !vm.resident_input(addr, 64) { return None; }
-        // SAFETY: same aligned read window as cached_window, no fault-in.
-        dentry::short_child(unsafe { &*(addr as *const [u64; 8]) })?
-    };
-    let (name, number) = dentry::Component::Window(&leaf).for_create()?;
-    let entry = parent.dentry_inner();
-    let mut slot = entry.children.lock();
-    let map = slot.as_mut()?;
-    let mut table = task.fd_table.lock();
-    if !table.ready_slot() || !TmpFile::spare_ready() || !dentry::spare_ready() { return None; }
-    if !entry.inode.lock().as_ref()?.as_tmp()?.unmetered_dir() { return None; }
-    let file = if let Some(index) = number {
-        let vacant = map.vacancy(index, name)?;
-        let (child, file) = open_new_leaf(task, &parent, entry, name, flags, mode, None).ok()??;
-        vacant.publish(child);
-        file
-    } else {
-        // Inline names do not allocate. Only use the regular hash path
-        // when it cannot need to grow the table.
-        if map.names.len() >= map.names.capacity() { return None; }
-        create_named(task, &parent, entry, map, name, flags, mode).ok()??
-    };
-    // The prepared descriptor is stable on UP. No fallible operation
-    // after publishing the new child.
-    Some(table.install(FdInfo { file, flags: flags.into() }).unwrap() as isize)
+    let words = resident_name(task, hint, addr)?;
+    // The resident name vector only reuses existing allocations. Check
+    // the heap watermark at the first create of a slice, then on reentry.
+    if hint.data[2] == 0 && !crate::mm::allocator::heap_allocator::metadata_headroom() { return None; }
+    let fd = task.fd_table.lock().install_tmp(flags.into(), || {
+        let file = dentry::create_cached(words, flags, mode, &mut hint.data, |parent| {
+            let (effective, gid) = creation_attrs(task, mode, InodeMode::FILE, parent);
+            (effective, task.euid() as u32, gid)
+        })?;
+        // The concrete file owns this inode, and the descriptor owns
+        // the file until close. No pointer to a table slot is retained.
+        hint.data[13] = Arc::as_ptr(&file) as usize;
+        Some(file)
+    })?;
+    hint.data[12] = fd as usize + 1;
+    hint.data[11] = if flags.writable() { fd as usize + 1 } else { 0 };
+    Some(fd)
 }
 
 /// syscall: openat
@@ -1081,6 +1289,24 @@ fn create_entry(
     Ok(0)
 }
 
+// Plain names under a fully resident tmpfs directory. The prefix hint
+// accepts only stable directory edges. Root may search every directory,
+// other credentials must use the component-by-component permission walk.
+// Resolve the final name again even when the caller reused its path buffer.
+#[cfg(not(feature = "smp"))]
+#[inline]
+fn resident_stat_inode(task: &TaskControlBlock, path: &str) -> Option<Arc<dyn Inode>> {
+    if !path.starts_with('/') || path.len() >= 64 || task.euid() != 0 { return None; }
+    let (prefix, name) = split_parent(path)?;
+    if prefix.is_empty() || matches!(name, "" | "." | "..") { return None; }
+    let parent = dentry::resident_parent(prefix)?;
+    let child = parent.get_child(name)?.mounted_view();
+    if child.is_negative() { return None; }
+    let inode = child.inode()?;
+    if inode.as_tmp().is_none() || inode.inode_type() != InodeMode::FILE { return None; }
+    Some(inode)
+}
+
 /// syscall: fstatat
 pub fn sys_fstatat(dirfd: isize, pathname: *const u8, stat_buf: usize, flags: i32) -> SysResult {
     let _sum_guard= SumGuard::new();
@@ -1105,6 +1331,10 @@ pub fn sys_fstatat(dirfd: isize, pathname: *const u8, stat_buf: usize, flags: i3
     } else {
         user_path_to_stack(&mut storage, UserPtrRaw::new(pathname), &mut task.get_vm_space().lock())?
     };
+    #[cfg(not(feature = "smp"))]
+    if let Some(inode) = resident_stat_inode(task, path.as_str()) {
+        return write_stat(task, stat_buf, &inode.getattr());
+    }
     let stat = if path.as_str().is_empty() && at_flags.contains(AtFlags::AT_EMPTY_PATH) {
         if dirfd as i32 != AtFlags::AT_FDCWD.bits() {
             // libc can implement fstat via newfstatat(fd, "", AT_EMPTY_PATH).
@@ -1399,7 +1629,13 @@ pub fn sys_statx(dirfd: isize, pathname: *const u8, flags: i32, mask: u32, statx
     } else {
         user_path_to_stack(&mut storage, UserPtrRaw::new(pathname), &mut task.get_vm_space().lock())?
     };
-    let inode = if path.as_str().is_empty() && at_flags.contains(AtFlags::AT_EMPTY_PATH) {
+    #[cfg(not(feature = "smp"))]
+    let resident = resident_stat_inode(task, path.as_str());
+    #[cfg(feature = "smp")]
+    let resident: Option<Arc<dyn Inode>> = None;
+    let inode = if let Some(inode) = resident {
+        inode
+    } else if path.as_str().is_empty() && at_flags.contains(AtFlags::AT_EMPTY_PATH) {
         descriptor_inode(task, dirfd)?
     } else {
         resolve_search_path(task, dirfd, path.as_str(), at_flags.contains(AtFlags::AT_SYMLINK_NOFOLLOW),
@@ -2263,7 +2499,7 @@ const FAST_IOV_STACK: usize = 16;
 // data or changed an offset and can use the regular descriptor path.
 #[cfg(not(feature = "smp"))]
 #[inline]
-fn positioned_ext4<const WRITE: bool, const VECTOR: bool>(
+pub(crate) fn positioned_ext4<const WRITE: bool, const VECTOR: bool>(
     task: &TaskControlBlock, fd: usize, addr: usize, count: usize, offset: usize,
 ) -> Option<SysResult> {
     use crate::fs::ext4::Ext4File;
@@ -2273,16 +2509,30 @@ fn positioned_ext4<const WRITE: bool, const VECTOR: bool>(
     task.with_fd_table(|table| {
         let file = table.get_file_ref(fd).ok()?.downcast_ref::<Ext4File>()?;
         if !file.regular_io(WRITE) { return None; }
-        let mut vm = task.get_vm_space().lock();
+        // Only the full vector dispatcher knows whether RWF_NOAPPEND
+        // overrides O_APPEND for this individual call.
+        if VECTOR && WRITE && file.flags().contains(OpenFlags::O_APPEND) { return None; }
+        if !VECTOR {
+            if let Some(n) = file.try_initial(task, fd, addr, count, Some(offset), WRITE) {
+                return Some(Ok(n));
+            }
+        }
         // Snapshot the pair before a read can overwrite the vector itself.
         let (addr, len) = if VECTOR {
-            let Some(p) = UserPtrRaw::new(addr as *const IoVec).ensure_read(&mut vm)
-                else { return Some(Err(SysError::EFAULT)); };
-            let v = *p.to_ref();
+            let v = {
+                let mut vm = task.get_vm_space().lock();
+                let Some(p) = UserPtrRaw::new(addr as *const IoVec).ensure_read(&mut vm)
+                    else { return Some(Err(SysError::EFAULT)); };
+                *p.to_ref()
+            };
+            if let Some(n) = file.try_initial(task, fd, v.base, v.len, Some(offset), WRITE) {
+                return Some(Ok(n));
+            }
             (v.base, v.len)
         } else {
             (addr, count)
         };
+        let mut vm = task.get_vm_space().lock();
         if len == 0 { return Some(Ok(0)); }
         if len > isize::MAX as usize - offset { return Some(Err(SysError::EINVAL)); }
         let slice = UserSliceRaw::new(addr as *mut u8, len);
@@ -2295,6 +2545,9 @@ fn positioned_ext4<const WRITE: bool, const VECTOR: bool>(
             drop(vm);
             file.sync_read_at(offset, buf.to_mut())?
         };
+        if !VECTOR && len <= PAGE_SIZE && done == Ok(len) {
+            file.arm_io(task, fd, addr, len, WRITE);
+        }
         Some(done.map(|n| n as isize))
     })
 }
@@ -2357,6 +2610,115 @@ fn finish_vector(file: &Arc<dyn File>, n: usize, write: bool) -> SysResult {
     Ok(n as isize)
 }
 
+// The fd table is locked during the initial operation. Only already
+// published cache objects qualify. No promotion or allocation here.
+#[cfg(not(feature = "smp"))]
+fn try_cache_read(task: &TaskControlBlock, fd: usize, file: &dyn File, ptr: usize,
+    len: usize, vector: bool) -> Option<isize>
+{
+    if len == 0 || len > if vector { 2 } else { PAGE_SIZE } { return None; }
+    let cache = if let Some(tmp) = file.as_tmp_file() {
+        tmp.readable_cache()?
+    } else {
+        file.downcast_ref::<crate::fs::ext4::Ext4File>()?.readable_cache()?
+    };
+    let pos = file.pos();
+    let vm = task.get_vm_space().lock();
+    let bytes = if vector { len * size_of::<IoVec>() } else { len };
+    let ram = vm.resident_buffer(ptr, bytes, !vector)?;
+    let done = if vector {
+        // SAFETY: the descriptor array occupies one readable user page.
+        let hint = &mut task.get_trap_cx().repeat;
+        unsafe { read_cached_vector(&vm, cache, pos, ram, len, &mut hint.data)? }
+    } else {
+        // SAFETY: the complete writable output is pinned by the VM guard.
+        unsafe { cache.transfer_one(pos, ram, len, false)?; }
+        len
+    };
+    file.set_pos(pos + done);
+    let hint = &mut task.get_trap_cx().repeat;
+    hint.fd_or_signo = fd;
+    hint.address = ptr;
+    hint.extra = ram;
+    hint.data[0] = len;
+    hint.data[1] = if vector { 2 } else { 0 };
+    hint.data[2] = file.file_inner().offset.as_ptr() as usize;
+    hint.data[4] = core::ptr::from_ref(cache) as usize;
+    hint.data[5] = 0; // no page survives re-arming
+    hint.kind = hal::trap::Repeat::FILE_IO;
+    Some(done as isize)
+}
+
+// Safety: FILE_IO keeps the fd, iovec page and both checked translations
+// valid for this uninterrupted UP slice. Check the full array before the
+// first copy, even when it aliases a destination or the file itself.
+#[cfg(not(feature = "smp"))]
+#[inline]
+unsafe fn repeat_vector(cache: &crate::fs::page::cache::PageCache, pos: usize,
+    array: usize, count: usize, proof: &[usize; 16]) -> Option<usize>
+{
+    if proof[6] != count || !(1..=2).contains(&count) { return None; }
+    let base = array as *const IoVec;
+    let a = unsafe { base.read_unaligned() };
+    if a.base != proof[7] || a.len != proof[8] { return None; }
+    if count == 1 {
+        if pos > isize::MAX as usize - a.len { return None; }
+        unsafe { cache.transfer_one(pos, proof[11], a.len, false)?; }
+        return Some(a.len);
+    }
+    let b = unsafe { base.add(1).read_unaligned() };
+    if b.base != proof[9] || b.len != proof[10] { return None; }
+    unsafe { cache.read_fragments(pos, &[(proof[11], a.len), (proof[12], b.len)]) }
+}
+
+// Safety: 'array' addresses a verified single page for the exact count
+// in this UP slice. Resolve every destination before the first store.
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+unsafe fn read_cached_vector(vm: &crate::mm::vm::UserVmSpace,
+    cache: &crate::fs::page::cache::PageCache, pos: usize, array: usize, count: usize,
+    proof: &mut [usize; 16])
+    -> Option<usize>
+{
+    if !(1..=2).contains(&count) { return None; }
+    let mut fragments = [(0, 0); 4];
+    // A full trap, including a fault or address-space change, drops
+    // this recipe. Never publish a partially validated translation.
+    proof[6] = 0;
+    let mut used = 0;
+    let mut remaining = PAGE_SIZE;
+    for i in 0..count {
+        let v = unsafe { (array as *const IoVec).add(i).read_unaligned() };
+        proof[7 + 2*i] = v.base;
+        proof[8 + 2*i] = v.len;
+        if v.len == 0 { continue; }
+        remaining = remaining.checked_sub(v.len)?;
+        let n = v.len.min(PAGE_SIZE - v.base % PAGE_SIZE);
+        fragments[used] = (vm.resident_buffer(v.base, n, true)?, n);
+        used += 1;
+        if v.len != n {
+            fragments[used] = (vm.resident_buffer(v.base.checked_add(n)?, v.len - n, true)?, v.len - n);
+            used += 1;
+        }
+    }
+    // A one-page piece can be repeated without another page-table
+    // walk. Split and empty pieces keep the general validation path.
+    if used == count && (0..count).all(|i| fragments[i].1 == proof[8 + 2*i]) {
+        proof[11] = fragments[0].0;
+        proof[12] = fragments[1].0;
+        proof[6] = count;
+    }
+    if used == 1 {
+        let (addr, len) = fragments[0];
+        if pos > isize::MAX as usize - len { return None; }
+        // SAFETY: the destination is writable. The cache checks EOF,
+        // page overlap and aliasing before copying any bytes.
+        unsafe { cache.transfer_one(pos, addr, len, false)?; }
+        return Some(len);
+    }
+    unsafe { cache.read_fragments(pos, &fragments[..used]) }
+}
+
 #[inline]
 pub fn try_sync_readv(fd: usize, iov: usize, count: usize) -> Option<SysResult> {
     try_vector::<false>(fd, iov, count)
@@ -2382,6 +2744,11 @@ fn try_vector<const WRITE: bool>(fd: usize, iov: usize, count: usize) -> Option<
                 Ok(file) => file,
                 Err(e) => return Some(Err(e)),
             };
+            if !WRITE && count <= 2 {
+                if let Some(n) = try_cache_read(task, fd, file.as_ref(), iov, count, true) {
+                    return Some(Ok(n));
+                }
+            }
             vector_dispatch::<WRITE>(task, file.as_ref(), iov, count)
                 .map(|result| result.map(|n| n as isize))
         });
@@ -2612,6 +2979,7 @@ pub fn try_sync_pwritev(fd: usize, iov: usize, iovcnt: usize, offset: usize) -> 
         Ok(f) => f,
         Err(e) => return Some(Err(e)),
     };
+    if file.flags().contains(OpenFlags::O_APPEND) { return None; }
     match file.inode() {
         Ok(inode) if inode.inode_type() == InodeMode::DIR => return Some(Err(SysError::EISDIR)),
         Err(e) => return Some(Err(e)),
@@ -2842,6 +3210,7 @@ pub async fn sys_pwrite(fd: usize, buf: usize, count: usize, offset: usize) -> S
 ///  It performs the same task as readv(), but adds a fourth argument, offset, 
 /// which specifies the file offset at which the input operation is to be performed.
 pub async fn sys_preadv(fd: usize, iov: usize, iovcnt: usize, offset: usize) -> SysResult {
+    if (offset as isize) < 0 { return Err(SysError::EINVAL); }
     sys_preadv2(fd, iov, iovcnt, offset, 0).await
 }
 
@@ -2849,129 +3218,99 @@ pub async fn sys_preadv(fd: usize, iov: usize, iovcnt: usize, offset: usize) -> 
 /// It performs the same task as writev(), but adds a fourth argument, offset, 
 /// which specifies the file offset at which the output operation is to be performed.
 pub async fn sys_pwritev(fd: usize, iov: usize, iovcnt: usize, offset: usize) -> SysResult {
+    if (offset as isize) < 0 { return Err(SysError::EINVAL); }
     sys_pwritev2(fd, iov, iovcnt, offset, 0).await
 }
 
 
-/// These system calls are similar to preadv() and pwritev() calls,
-/// but add a fifth argument, flags, which modifies the behavior on a
-/// per-call basis.
+/// Only v2 uses -1 for the open description's shared offset. In the
+/// raw 64-bit ABI the offset is argument 3 and flags are argument 5.
 pub async fn sys_preadv2(fd: usize, iov: usize, iovcnt: usize, offset: usize, flags: i32) -> SysResult {
-    let task = current_task().unwrap().clone();
-    let file = task.with_fd_table(|t| t.get_readable_file(fd))?;
-    let flags = RwfFlags::from_bits_truncate(flags);
-    log::debug!("preadv2 using flags: {:?}", flags);
-    file.inode()?.inode_type().is_dir_err()?;
-    if iovcnt > IOV_MAX {
-        return Err(SysError::EINVAL);
-    }
-    if (offset as isize) < 0 && !flags.contains(RwfFlags::RWF_APPEND) {
-        return Err(SysError::EINVAL);
-    }
-    let iovs = UserSliceRaw::new(iov as *const IoVec, iovcnt)
-        .ensure_read(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?;
-    let mut totol_len = 0usize;
-    let mut current_offset = offset;
-    for (i, iov) in iovs.to_ref().iter().enumerate() {
-        if iov.len == 0 {
-            continue;
-        }
-        if (iov.len as isize) < 0 {
-            return Err(SysError::EINVAL);
-        }
-        log::debug!("[sys_preadv]: iov[{}], ptr: {:#x}, len: {}, read from file pos {current_offset}", i, iov.base, iov.len);
-        
-        let iov_buf =
-            UserSliceRaw::new(iov.base as *mut u8, iov.len)
-                .ensure_write(&mut task.get_vm_space().lock())
-                .ok_or(SysError::EFAULT)?;
-        let ret = if flags.contains(RwfFlags::RWF_APPEND) {
-            let old_pos = file.pos();
-            let read_size = match file.sync_read_at(old_pos, iov_buf.to_mut()) {
-                Some(res) => res?,
-                None => file.read_at(old_pos, iov_buf.to_mut()).await?,
-            };
-            if (offset as isize) == -1 {
-                file.set_pos(old_pos + read_size);
-            }
-            read_size
-        } else {
-            match file.sync_read_at(current_offset, iov_buf.to_mut()) {
-                Some(res) => res?,
-                None => file.read_at(current_offset, iov_buf.to_mut()).await?,
-            }
-        };
-        if ret == 0 {
-            break;
-        }
-        totol_len += ret;
-        current_offset += ret;
-    }
-    // assert!(offset == file.pos());
-    Ok(totol_len as isize)
+    vector_v2::<false>(fd, iov, iovcnt, offset, flags).await
 }
 
-
-
 pub async fn sys_pwritev2(fd: usize, iov: usize, iovcnt: usize, offset: usize, flags: i32) -> SysResult {
+    vector_v2::<true>(fd, iov, iovcnt, offset, flags).await
+}
+
+async fn vector_v2<const WRITE: bool>(
+    fd: usize, iov: usize, count: usize, offset: usize, flags: i32,
+) -> SysResult {
+    let shared = offset == usize::MAX;
+    if !shared && (offset as isize) < 0 { return Err(SysError::EINVAL); }
     let task = current_task().unwrap().clone();
-    let file = task.with_fd_table(|t| t.get_writable_file(fd))?;
-    let flags = RwfFlags::from_bits_truncate(flags);
-    log::debug!("pwritev2 using flags {:?}", flags);
-    
-    if file.inode()?.inode_type() == InodeMode::DIR {
-            return Err(SysError::EISDIR);
+    let file = task.with_fd_table(|table| table.get_file(fd))?;
+    // Positioned operations require a seekable description even if this
+    // is the wrong end of the pipe. -1 retains the ordinary stream rules.
+    if !shared && file.downcast_ref::<crate::fs::pipefs::PipeFile>().is_some() {
+        return Err(SysError::ESPIPE);
+    }
+    if !file.allows_stream(WRITE) { return Err(SysError::EBADF); }
+    let flags = RwfFlags::from_bits(flags).ok_or(SysError::EOPNOTSUPP)?;
+    if flags.intersects(RwfFlags::RWF_NOWAIT | RwfFlags::RWF_ATOMIC | RwfFlags::RWF_DONTCACHE) {
+        return Err(SysError::EOPNOTSUPP);
+    }
+    if flags.contains(RwfFlags::RWF_APPEND | RwfFlags::RWF_NOAPPEND) {
+        return Err(SysError::EINVAL);
+    }
+    let append = WRITE && flags.contains(RwfFlags::RWF_APPEND);
+    let suppress = WRITE && flags.contains(RwfFlags::RWF_NOAPPEND);
+    let sync = WRITE && flags.intersects(RwfFlags::RWF_SYNC | RwfFlags::RWF_DSYNC);
+    if shared && !append && !suppress && !sync {
+        // Keep non-seekable I/O, pipe atomicity, notifications, vector
+        // snapshots and partial transfers identical to readv/writev.
+        drop(file);
+        if let Some(result) = try_vector::<WRITE>(fd, iov, count) { return result; }
+        return if WRITE { sys_writev(fd, iov, count).await } else { sys_readv(fd, iov, count).await };
     }
 
-    let iovs = UserSliceRaw::new(iov as *const IoVec, iovcnt)
-        .ensure_read(&mut task.get_vm_space().lock())
-        .ok_or(SysError::EFAULT)?;
-    let mut total_len = 0usize;
-    
-    if (offset as isize) < 0 && !flags.contains(RwfFlags::RWF_APPEND) {
-        return Err(SysError::EINVAL)
-    }
-
-    let mut current_offset = offset;
-    for (i, iov) in iovs.to_ref().iter().enumerate() {
-        if iov.len == 0 {
-            continue;
-        }
-        if (iov.len as isize) < 0 {
-            return Err(SysError::EINVAL);
-        }
-        if total_len + iov.len < total_len {
-            return Err(SysError::EINVAL);
-        }
-        log::debug!("[sys_pwritev]: iov[{}], ptr: {:#x}, len: {:#x}, file pos {}", i, iov.base, iov.len, file.pos());
-
-        let iov_buf =
-            UserSliceRaw::new(iov.base as *const u8, iov.len)
-                .ensure_read(&mut task.get_vm_space().lock())
-                .ok_or(SysError::EFAULT)?;
-
-        let ret = if flags.contains(RwfFlags::RWF_APPEND) {
-            let old_pos = file.pos();
-            let write_size = match file.sync_write_at(old_pos, iov_buf.to_ref()) {
-                Some(res) => res?,
-                None => file.write_at(old_pos, iov_buf.to_ref()).await?,
-            };
-            if (offset as isize) == -1 {
-                file.set_pos(old_pos + write_size);
+    let inode = file.inode()?;
+    inode.inode_type().is_dir_err()?;
+    let entries = snapshot_vector(iov, count)?;
+    // Append selects EOF only once. A positioned append leaves f_pos
+    // untouched, while -1 publishes the position after the bytes written.
+    let at_end = append || (WRITE && !suppress && file.flags().contains(OpenFlags::O_APPEND));
+    let mut pos = if at_end { file.size() } else if shared { file.pos() } else { offset };
+    let mut done = 0;
+    for v in entries {
+        let result = if pos > isize::MAX as usize - v.len {
+            Err(SysError::EINVAL)
+        } else if WRITE {
+            let src = UserSliceRaw::new(v.base as *const u8, v.len)
+                .ensure_read(&mut task.get_vm_space().lock());
+            match src {
+                None => Err(SysError::EFAULT),
+                Some(src) => match file.sync_write_at(pos, src.to_ref()) {
+                    Some(result) => result,
+                    None => file.write_at(pos, src.to_ref()).await,
+                },
             }
-            write_size
         } else {
-            match file.sync_write_at(current_offset, iov_buf.to_ref()) {
-                Some(res) => res?,
-                None => file.write_at(current_offset, iov_buf.to_ref()).await?,
+            let dst = UserSliceRaw::new(v.base as *mut u8, v.len)
+                .ensure_write(&mut task.get_vm_space().lock());
+            match dst {
+                None => Err(SysError::EFAULT),
+                Some(dst) => match file.sync_read_at(pos, dst.to_mut()) {
+                    Some(result) => result,
+                    None => file.read_at(pos, dst.to_mut()).await,
+                },
             }
         };
-        total_len += ret;
-        current_offset += ret;
-
+        match result {
+            Ok(n) => {
+                done += n;
+                pos += n;
+                if n < v.len { break; }
+            }
+            Err(error) if done == 0 => return Err(error),
+            Err(_) => break,
+        }
     }
-    Ok(total_len as isize)
+    if done != 0 {
+        if shared { file.set_pos(pos); }
+        if sync { inode.sync()?; }
+    }
+    finish_vector(&file, done, WRITE)
 }
 
 /// If fd is opened for writing, the vmsplice() system call maps
@@ -3934,11 +4273,11 @@ pub fn sys_umask(mask: i32) -> SysResult {
     Ok(previous as isize)
 }
 
-fn creation_attrs(
+fn creation_attrs<I: crate::fs::vfs::Inode + ?Sized>(
     task: &TaskControlBlock,
     requested: u32,
     kind: InodeMode,
-    parent: &dyn crate::fs::vfs::Inode,
+    parent: &I,
 ) -> (InodeMode, u32) {
     let mut mode = kind | InodeMode::from_bits_truncate(requested & 0o7777 & !*task.fs.umask.lock());
     let mut gid = task.egid() as u32;

@@ -10,6 +10,56 @@
 #define CHECK(x) do { if (!(x)) { printf("POSITION FAIL line %d errno %d\n",__LINE__,errno); return 1; } } while (0)
 
 static unsigned char src[8193], dst[8193];
+#ifndef SYS_preadv2
+#define SYS_preadv2 286
+#endif
+#ifndef SYS_pwritev2
+#define SYS_pwritev2 287
+#endif
+// Raw 64-bit ABI. Make the offset-high argument different from flags.
+#define V2(nr, fd, vec, count, off, flags) \
+    syscall((nr), (fd), (vec), (long)(count), (long)(off), 0L, (long)(flags))
+
+static int check_v2(int fd, int alias) {
+    enum { APPEND = 0x10, NOAPPEND = 0x20 };
+    char data[8] = {0};
+    struct iovec out[] = {{data, 3}, {NULL, 0}, {data + 3, 5}};
+    struct iovec in[] = {{"ABC", 3}, {NULL, 0}, {"defgh", 5}};
+    const off_t end = sizeof src;
+    CHECK(lseek(fd, 17, SEEK_SET) == 17);
+    CHECK(V2(SYS_preadv2, alias, out, 3, -1, 0) == 8 && !memcmp(data, src + 17, 8));
+    CHECK(lseek(fd, 0, SEEK_CUR) == 25);
+    CHECK(V2(SYS_pwritev2, fd, in, 3, -1, 0) == 8);
+    CHECK(lseek(alias, 0, SEEK_CUR) == 33);
+    CHECK(V2(SYS_preadv2, alias, out, 3, 25, 0) == 8 && !memcmp(data, "ABCdefgh", 8));
+    CHECK(pwrite(fd, src + 25, 8, 25) == 8);
+    CHECK(V2(SYS_pwritev2, alias, in, 3, 0, APPEND) == 8);
+    CHECK(lseek(fd, 0, SEEK_CUR) == 33);
+    CHECK(pread(fd, data, 8, end) == 8 && !memcmp(data, "ABCdefgh", 8));
+    CHECK(V2(SYS_pwritev2, fd, in, 3, -1, APPEND) == 8);
+    CHECK(lseek(alias, 0, SEEK_CUR) == end + 16);
+    CHECK(lseek(alias, -5, SEEK_CUR) == end + 11);
+    CHECK(V2(SYS_preadv2, fd, out, 3, -1, 0) == 5 && !memcmp(data, "defgh", 5));
+    CHECK(preadv(fd, out, 3, -1) == -1 && errno == EINVAL);
+    CHECK(pwritev(fd, in, 3, -1) == -1 && errno == EINVAL);
+    CHECK(V2(SYS_pwritev2, fd, in, 3, -2, APPEND) == -1 && errno == EINVAL);
+    CHECK(V2(SYS_preadv2, fd, out, 1, 0, -1) == -1 && errno == EOPNOTSUPP);
+    CHECK(V2(SYS_pwritev2, fd, in, 1, 0, -1) == -1 && errno == EOPNOTSUPP);
+    CHECK(V2(SYS_pwritev2, fd, in, -1, 0, 0) == -1 && errno == EINVAL);
+    CHECK(lseek(alias, 0, SEEK_CUR) == end + 16);
+    int flags = fcntl(fd, F_GETFL);
+    CHECK(flags >= 0 && !fcntl(fd, F_SETFL, flags | O_APPEND));
+    CHECK(lseek(alias, end, SEEK_SET) == end);
+    CHECK(V2(SYS_pwritev2, fd, in, 3, -1, NOAPPEND) == 8);
+    CHECK(lseek(alias, 0, SEEK_CUR) == end + 8 && lseek(fd, 0, SEEK_END) == end + 16);
+    CHECK(!fcntl(fd, F_SETFL, flags) && !ftruncate(alias, end));
+    int pipes[2];
+    CHECK(pipe(pipes) == 0);
+    CHECK(V2(SYS_pwritev2, pipes[0], in, 1, 0, 0) == -1 && errno == ESPIPE);
+    CHECK(!close(pipes[0]) && !close(pipes[1]));
+    puts("V2 PASS shared offsets, explicit positions, append flags, short read and errors");
+    return 0;
+}
 
 int main(void) {
     const char *path = "/musl/position.tmp";
@@ -65,6 +115,7 @@ int main(void) {
     CHECK(readv(fd,v,2)==2 && !memcmp(dst,src+sizeof src-2,2));
     CHECK(munmap(p,8192)==0);
     puts("VECTOR PASS snapshot, unaligned, empty piece, second fault, offset and short read");
+    CHECK(check_v2(fd, alias) == 0);
     CHECK(close(alias) == 0 && close(fd) == 0);
     fd=open(path,O_RDONLY);
     CHECK(fd>=0 && pwrite(fd,"!",1,0)==-1 && errno==EBADF);
