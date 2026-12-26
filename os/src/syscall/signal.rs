@@ -156,13 +156,13 @@ pub(crate) fn kill_from(cur_task: &Arc<crate::task::task::TaskControlBlock>, pid
 // Callers validate the exact extent under the VM guard before either form.
 #[cold]
 #[inline(never)]
-unsafe fn read_packed_action<T: Copy>(p: *const T) -> T {
+unsafe fn read_packed_signal<T: Copy>(p: *const T) -> T {
     unsafe { p.read_unaligned() }
 }
 
 #[cold]
 #[inline(never)]
-unsafe fn write_packed_action<T: Copy>(p: *mut T, value: T) {
+unsafe fn write_packed_signal<T: Copy>(p: *mut T, value: T) {
     unsafe { p.write_unaligned(value) }
 }
 
@@ -200,7 +200,7 @@ pub(crate) fn rt_sigaction_from(task: &crate::task::task::TaskControlBlock, sign
         let base = if action & 7 == 0 {
             *checked.to_ref()
         } else {
-            unsafe { read_packed_action(action as *const KernelSigActionNoRestorer) }
+            unsafe { read_packed_signal(action as *const KernelSigActionNoRestorer) }
         };
         let (sa_restorer, mut mask) = if base.sa_flags as u32 & SigActionFlag::SA_RESTORER.bits() != 0 {
             let last = action + size_of::<KernelSigActionNoRestorer>();
@@ -213,7 +213,7 @@ pub(crate) fn rt_sigaction_from(task: &crate::task::task::TaskControlBlock, sign
             }
             let bits = unsafe {
                 let ptr = last as *const SigSet;
-                if last & 7 == 0 { ptr.read() } else { read_packed_action(ptr) }
+                if last & 7 == 0 { ptr.read() } else { read_packed_signal(ptr) }
             };
             (base.sa_mask[0].bits(), bits)
         } else {
@@ -255,12 +255,12 @@ pub(crate) fn rt_sigaction_from(task: &crate::task::task::TaskControlBlock, sign
         // Check the precise extent before the first store, even if act
         // and oldact overlap. The input has already been copied above.
         if long {
-            put_action(&mut vm, old_action, KernelSigActionWithRestorer {
+            put_signal_value(&mut vm, old_action, KernelSigActionWithRestorer {
                 sa_handler: old_sa.sa_handler, sa_flags: old_sa.sa_flags,
                 sa_restorer: old_sa.sa_restorer, sa_mask: old_sa.sa_mask,
             })?;
         } else {
-            put_action(&mut vm, old_action, KernelSigActionNoRestorer {
+            put_signal_value(&mut vm, old_action, KernelSigActionNoRestorer {
                 sa_handler: old_sa.sa_handler, sa_flags: old_sa.sa_flags, sa_mask: old_sa.sa_mask,
             })?;
         }
@@ -305,13 +305,13 @@ pub(crate) fn rt_sigaction_from(task: &crate::task::task::TaskControlBlock, sign
 }
 
 #[inline(always)]
-fn put_action<T: Copy>(vm: &mut crate::mm::vm::UserVmSpace, addr: usize, value: T) -> Result<(), SysError> {
+fn put_signal_value<T: Copy>(vm: &mut crate::mm::vm::UserVmSpace, addr: usize, value: T) -> Result<(), SysError> {
     let ptr = addr as *mut T;
     let checked = UserPtrRaw::new(ptr).ensure_write(vm).ok_or(SysError::EFAULT)?;
     if ptr.is_aligned() {
         checked.write(value);
     } else {
-        unsafe { write_packed_action(ptr, value); }
+        unsafe { write_packed_signal(ptr, value); }
     }
     Ok(())
 }
@@ -365,44 +365,47 @@ pub(crate) fn rt_sigprocmask_from(task: &crate::task::task::TaskControlBlock, ho
     if sigsetsize != core::mem::size_of::<SigSet>() {
         return Err(SysError::EINVAL);
     }
-    // set and old_set may be the same user address. Copy the input
-    // before writing the previous mask, and lock this VM just once.
+    // Queries ignore how. A completely empty query needs no locks.
+    if set.is_null() {
+        if old_set.is_null() { return Ok(0); }
+    } else if !matches!(how, SIGBLOCK | SIGUNBLOCK | SIGSETMASK) {
+        return Err(SysError::EINVAL);
+    }
+
     let mut sig_manager = task.sig_manager.lock();
     let mut vm = task.get_vm_space().lock();
-    let mask = if set.is_null() {
+    let old = sig_manager.blocked_sigs;
+    let _sum_guard = SumGuard::new();
+    const { assert!(size_of::<SigSet>() == size_of::<usize>()); }
+    // Copy first. Even partially overlapping addresses must exchange
+    // the original masks. An aligned native word cannot straddle pages.
+    let next = if set.is_null() {
         None
     } else {
-        if !matches!(how, SIGBLOCK | SIGUNBLOCK | SIGSETMASK) {
-            return Err(SysError::EINVAL);
-        }
-        let bits = *UserPtrRaw::new(set as *const usize)
-            .ensure_read(&mut vm).ok_or(SysError::EFAULT)?.to_ref();
-        Some(SigSet::from_bits_truncate(bits))
+        let word = set.cast::<usize>();
+        let bits = if word.is_aligned() {
+            vm.ensure_read_page(word as usize).map_err(|_| SysError::EFAULT)?;
+            unsafe { word.read() }
+        } else {
+            let _checked = UserPtrRaw::new(word).ensure_read(&mut vm).ok_or(SysError::EFAULT)?;
+            unsafe { read_packed_signal(word) }
+        };
+        let mask = SigSet::from_bits_truncate(bits);
+        Some(match how {
+            SIGBLOCK => old | mask,
+            SIGUNBLOCK => old - mask,
+            _ => mask,
+        })
     };
     if !old_set.is_null() {
-        UserPtrRaw::new(old_set)
-            .ensure_write(&mut vm)
-            .ok_or(SysError::EFAULT)?
-            .write(sig_manager.blocked_sigs);
+        // Check the full output span before publishing a new mask.
+        put_signal_value(&mut vm, old_set as usize, old)?;
     }
-    let Some(new_sig_mask) = mask else { return Ok(0); };
-
-    match how {
-        SIGBLOCK => {
-            sig_manager.blocked_sigs |= new_sig_mask;
-        }
-        SIGUNBLOCK => {
-            sig_manager.blocked_sigs.remove(new_sig_mask);
-        }
-        SIGSETMASK => {
-            sig_manager.blocked_sigs = new_sig_mask;
-        }
-        _ => {
-            return Err(SysError::EINVAL);
-        }
+    if let Some(mut mask) = next {
+        mask.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
+        sig_manager.blocked_sigs = mask;
+        sig_manager.wake_sigs = !mask;
     }
-    sig_manager.blocked_sigs.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
-    sig_manager.wake_sigs = !sig_manager.blocked_sigs;
     Ok(0)
 }
 
@@ -421,8 +424,9 @@ pub(crate) fn rt_sigreturn_from(task: &crate::task::task::TaskControlBlock) -> S
     if ucontext_ptr == 0 {
         return Err(SysError::EINVAL);
     }
+    let mut vm = task.get_vm_space().lock();
     let frame = UserPtrRaw::new(ucontext_ptr as *const UContext)
-        .ensure_read(&mut task.get_vm_space().lock())
+        .ensure_read(&mut vm)
         .ok_or(SysError::EFAULT)?;
     // Read the saved mask, PC, integer and floating-point registers in place.
     let ucontext = frame.to_ref();
@@ -431,10 +435,11 @@ pub(crate) fn rt_sigreturn_from(task: &crate::task::task::TaskControlBlock) -> S
     restored_mask.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
     sig_manager.blocked_sigs = restored_mask;
     sig_manager.wake_sigs = !restored_mask;
-    drop(sig_manager);
-
+    // Keep the VM pinned until the last register has been read.
     let cx = task.get_trap_cx();
-    ucontext.restore_old_context(cx);
+    unsafe { ucontext.restore_old_context(cx) };
+    drop(vm);
+    drop(sig_manager);
     Ok(cx.ret_nth(0) as isize)
 }
 

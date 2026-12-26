@@ -235,16 +235,11 @@ pub struct FloatContext {
     pub signal_dirty: u8,
 }
 
-impl FloatContextHal for FloatContext {
-    fn new() -> Self{
-        Self { need_restore: 1, ..unsafe { core::mem::zeroed() } }
-    }
-    fn save(&mut self) {
-        if self.need_save == 0 {
-            return;
-        }
-        self.need_save = 0;
-        //log::warn!("FP save");
+impl FloatContext {
+    // Safety: FP enabled, current task owns the registers, and base
+    // addresses the complete aligned kernel or pinned user FP image.
+    #[inline(always)]
+    pub(crate) unsafe fn spill_fp(base: *mut u8) {
         unsafe {
             let mut _t: usize = 1; // as long as not x0
             asm!("
@@ -282,32 +277,16 @@ impl FloatContextHal for FloatContext {
             fsd f31, 31*8({0})
             csrr {1}, fcsr
             sw  {1}, 32*8({0})
-        ", in(reg) self,
+        ", in(reg) base,
            inout(reg) _t
             );
         };
     }
-    fn yield_task(&mut self) {
-        if self.need_save != 0 {
-            self.save();
-            self.need_restore = 1;
-        } else if self.signal_dirty != 0 {
-            self.need_restore = 1;
-        }
-    }
 
-    fn encounter_signal(&mut self){
-        self.save();
-    }
-
-    #[inline]
-    fn restore(&mut self) {
-        if self.need_restore == 0 {
-            return;
-        }
-        self.need_restore = 0;
-        //log::warn!("FP restore");
-        //println!("{:#x}", self as *mut Self as usize);
+    // Safety: FP enabled, current task owns the registers, and base
+    // addresses the complete aligned kernel or pinned user FP image.
+    #[inline(always)]
+    pub(crate) unsafe fn reload_fp(base: *const u8) {
         unsafe {
             let mut _t: usize = 1; // as long as not x0
             asm!("
@@ -345,10 +324,47 @@ impl FloatContextHal for FloatContext {
             fld f31, 31*8({0})
             lw  {1}, 32*8({0})
             csrw fcsr, {1}
-        ", in(reg) self,
+        ", in(reg) base,
            inout(reg) _t
             );
         }
+    }
+}
+
+impl FloatContextHal for FloatContext {
+    fn new() -> Self{
+        Self { need_restore: 1, ..unsafe { core::mem::zeroed() } }
+    }
+    fn save(&mut self) {
+        if self.need_save == 0 {
+            return;
+        }
+        self.need_save = 0;
+        //log::warn!("FP save");
+        unsafe { Self::spill_fp(core::ptr::from_mut(self).cast()) }
+    }
+    fn yield_task(&mut self) {
+        if self.need_save != 0 {
+            self.save();
+            self.need_restore = 1;
+        } else if self.signal_dirty != 0 {
+            self.need_restore = 1;
+        }
+    }
+
+    fn encounter_signal(&mut self){
+        self.save();
+    }
+
+    #[inline]
+    fn restore(&mut self) {
+        if self.need_restore == 0 {
+            return;
+        }
+        self.need_restore = 0;
+        //log::warn!("FP restore");
+        //println!("{:#x}", self as *mut Self as usize);
+        unsafe { Self::reload_fp(core::ptr::from_ref(self).cast()) }
     }
 }
 

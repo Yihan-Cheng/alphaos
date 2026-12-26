@@ -44,29 +44,32 @@ impl TmpFile {
     }
 
     // The fd table stays locked throughout. Prove unique ownership
-    // once, before taking anything from the file. A failed close leaves
-    // the fd, poll bits, offset and pool untouched. Only TmpFile opts
-    // into both unique_tmp_file and the owning conversion below.
+    // before detaching anything from the file. A failed close leaves
+    // the fd, poll bits, offset and pool untouched.
     #[cfg(not(feature = "smp"))]
     #[inline(never)]
     pub(crate) fn close_cached(table: &mut crate::task::fs::FdTable, fd: usize, newly_linked: bool) -> Option<()> {
         let mut slot = LAST_CLOSED.lock();
         if slot.is_some() { return None; }
         let desc = table.fd_table.get_mut(fd)?;
-        let info = desc.as_mut()?;
-        let tmp = crate::fs::vfs::dentry::exclusive_leaf::<_, false>(&mut info.file)?.unique_tmp_file()?;
-        // A successful create on this entry published the child and inode
-        // in a live directory. A full trap, another close, or any unlink
-        // revokes the new-link proof. The description itself must still
-        // be exclusive, even when no link or mount can have disappeared.
-        if !newly_linked && !tmp.resident_close() { return None; }
-        debug_assert!(!newly_linked || tmp.created_leaf && tmp.resident_close());
-        // All three references have other owners. None of these
-        // releases can invoke an inode, mount or dentry destructor.
+        // The uninterrupted create vector proves both the concrete type
+        // and the live link. Otherwise check those before consuming the
+        // descriptor. Only TmpFile implements the owning conversion.
+        if !newly_linked && !desc.as_ref()?.file.as_tmp_file()?.resident_close() { return None; }
+        debug_assert!(!newly_linked || desc.as_ref()?.file.as_tmp_file().is_some_and(|tmp|
+            tmp.created_leaf && tmp.resident_close()));
+        let mut info = desc.take()?;
+        let mut file = info.file.into_tmp_file().unwrap();
+        // Check exclusivity on the actual typed owner. Restore the exact
+        // descriptor (including flags) on a dup or weak-reference miss.
+        let Some(tmp) = crate::fs::vfs::dentry::exclusive_leaf::<_, false>(&mut file) else {
+            info.file = file;
+            *desc = Some(info);
+            return None;
+        };
         let detached = (tmp.inner.take(), tmp.inode.take(), tmp.mount.take());
-        let file = desc.take().unwrap().file;
         table.mark_free(fd);
-        *slot = Some(file.into_tmp_file().unwrap());
+        *slot = Some(file);
         drop(slot);
         drop(detached);
         Some(())
@@ -81,16 +84,19 @@ impl TmpFile {
 
     #[cfg(not(feature = "smp"))]
     #[inline]
-    pub(crate) fn resident_first_write(&self, buf: &[u8], copy: usize, proof: &mut [usize; 16], fresh: bool) -> bool {
+    pub(crate) fn resident_first_write(&self, buf: &[u8], copy: usize, proof: &mut [usize; 16],
+        issued: Option<&super::inode::TmpInode>) -> bool {
         use crate::fs::vfs::fstype::MountFlags;
-        let Some(tmp) = self.inode.as_deref().and_then(Inode::as_tmp) else { return false; };
-        if !fresh && (!self.allows_stream(true) || self.pos() != 0
+        let Some(tmp) = issued.or_else(|| self.inode.as_deref().and_then(Inode::as_tmp)) else {
+            return false;
+        };
+        if issued.is_none() && (!self.allows_stream(true) || self.pos() != 0
             || tmp.inode_type() != crate::fs::vfs::inode::InodeMode::FILE
             || !self.mount.as_ref().is_some_and(|m| !m.inner().mount_flags().contains(MountFlags::MS_RDONLY)))
             || !tmp.try_write_resident(buf, copy) { return false; }
         // Creation on this vector already installed this tick's mtime.
         // An IRQ or clock syscall expires the creation proof.
-        if !fresh {
+        if issued.is_none() {
             tmp.inode_inner().set_mtime(crate::fs::vfs::inode::resident_time(proof));
         }
         self.set_pos(buf.len());
@@ -166,14 +172,22 @@ impl TmpFile {
         debug_assert!(tmp.inner.is_none() && tmp.inode.is_none() && tmp.mount.is_none());
         debug_assert!(!created_leaf || inode.as_tmp().is_some_and(|tmp|
             tmp.inode_type() == crate::fs::vfs::inode::InodeMode::FILE));
-        tmp.created_leaf = created_leaf;
-        tmp.inode = Some(inode);
-        tmp.mount = Some(mount);
-        tmp.inner = Some(UPSafeCell::new(FileInner {
-            offset: AtomicUsize::new(0),
-            dentry,
-            flags: crate::fs::vfs::file::FileFlags::new(flags),
-        }));
+        // The close path clears all three owning fields before placing
+        // this shell in LAST_CLOSED. Initialize them as a single fresh
+        // description, without running three redundant old-owner drops.
+        let fresh = Self {
+            created_leaf,
+            inode: Some(inode),
+            mount: Some(mount),
+            inner: Some(UPSafeCell::new(FileInner {
+                offset: AtomicUsize::new(0),
+                dentry,
+                flags: crate::fs::vfs::file::FileFlags::new(flags),
+            })),
+        };
+        // tmp is exclusive and contains only empty options and a bool.
+        // No live FileInner, inode or mount is lost by forgetting it.
+        core::mem::forget(core::mem::replace(tmp, fresh));
         file
     }
 

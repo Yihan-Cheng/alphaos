@@ -10,6 +10,10 @@ use crate::{fs::vfs::Inode, mm::{allocator::{frames_alloc, FrameAllocator}, Fram
 pub struct Page {
     /// page frame state or attribute
     pub is_dirty: AtomicBool,
+    // A hint about the actual bytes, independent of writeback state.
+    // 0 unknown, 1 verified all zero, 2 contains data. UP only.
+    #[cfg(not(feature = "smp"))]
+    pub(super) contents: core::sync::atomic::AtomicU8,
     /// offset in a file (if is owned by file)
     pub index: usize, 
     /// the physical frame it owns
@@ -21,6 +25,29 @@ unsafe impl Sync for Page {}
 
 pub const PAGE_SIZE: usize = Constant::PAGE_SIZE;
 impl Page {
+    #[inline(always)]
+    fn forget_contents(&self) {
+        #[cfg(not(feature = "smp"))]
+        self.contents.store(0, Ordering::Relaxed);
+    }
+
+    // Only called for complete, locked tmpfs pages. A writable alias
+    // can change bytes without a write syscall. Never scan or trust a
+    // page with another frame owner. frame() revokes before each export.
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn all_zero(&self) -> bool {
+        if self.frame.get_owners() != 1 { return false; }
+        match self.contents.load(Ordering::Relaxed) {
+            1 => true,
+            2 => false,
+            _ => {
+                let zero = self.get_slice::<u64>().iter().all(|&w| w == 0);
+                self.contents.store(if zero { 1 } else { 2 }, Ordering::Relaxed);
+                zero
+            }
+        }
+    }
+
     /// create a Page by allocating a frame
     pub fn new(index: usize) -> Arc<Self> {
         Self::try_new(index).expect("[Page]: allocating page failed")
@@ -31,6 +58,8 @@ impl Page {
         // clean up the page with 64B unrolled zeroing
         crate::utils::fast_zero(frame.range_ppn.get_slice_mut::<u8>());
         Some(Arc::new(Self {
+            #[cfg(not(feature = "smp"))]
+            contents: core::sync::atomic::AtomicU8::new(0),
             is_dirty: AtomicBool::new(false), // need more flags
             index,
             frame: StrongArc::new(frame),
@@ -44,6 +73,7 @@ impl Page {
     }
 
     pub(crate) fn zero_tail(&self, from: usize) {
+        self.forget_contents();
         crate::utils::fast_zero(&mut self.frame.range_ppn.get_slice_mut::<u8>()[from..]);
     }
 
@@ -60,6 +90,8 @@ impl Page {
 
     pub(crate) fn from_frame(index: usize, frame: FrameTracker) -> Arc<Self> {
         Arc::new(Self {
+            #[cfg(not(feature = "smp"))]
+            contents: core::sync::atomic::AtomicU8::new(0),
             is_dirty: AtomicBool::new(false),
             index,
             frame: StrongArc::new(frame),
@@ -67,6 +99,7 @@ impl Page {
     }
     /// return the mutable slice of the raw data the page points to
     pub fn get_slice_mut<T>(&mut self) -> &mut [T] {
+        self.forget_contents();
         self.frame.range_ppn.get_slice_mut::<T>()
     }
     /// return the immutable slice of the raw data the page points to
@@ -79,6 +112,7 @@ impl Page {
     }
     /// return the physical frame
     pub fn frame(&self) -> StrongArc<FrameTracker> {
+        self.forget_contents();
         self.frame.clone()
     }
     // The cache has already delimited each fragment. Only the ordinary
@@ -100,6 +134,7 @@ impl Page {
     /// so page should be set dirty and wait for Inode to flush itself
     /// as the page dont hold any info about the inode
     pub fn write_at(&self, offset: usize, buf: &[u8]) -> usize {
+        self.forget_contents();
         assert!(offset < PAGE_SIZE);
         let write_size = cmp::min(PAGE_SIZE - offset, buf.len());
         let page_slice = self.frame.range_ppn.get_slice_mut::<u8>();
@@ -118,6 +153,7 @@ impl Page {
     /// we assert that the offset should be page-aligned
     /// load the inode data into the page
     pub fn read_from(&mut self, inode: Arc<dyn Inode>, offset: usize) -> usize {
+        self.forget_contents();
         assert!(offset % PAGE_SIZE == 0);
         let page_slice = self.frame.range_ppn.get_slice_mut::<u8>();
         let read_size = inode.read_at(offset, page_slice).expect("inode read failed");
@@ -136,6 +172,7 @@ impl Page {
     }
     /// set the page dirty
     pub fn set_dirty(&self) {
+        self.forget_contents();
         self.is_dirty.store(true, Ordering::Release);
     }
     /// set the page clean

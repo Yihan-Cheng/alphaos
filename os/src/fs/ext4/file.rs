@@ -121,7 +121,7 @@ impl Ext4File {
         // The entry rejects every operation capable of dropping the fd.
         hint.data[3] = core::ptr::from_ref(self) as usize;
         hint.data[4] = 0; // scalar Ext4File
-        hint.data[5] = 0; // invalidate the last read page
+        hint.data[5] = 0; // invalidate the last read/write page
         hint.kind = hal::trap::Repeat::FILE_IO;
     }
 
@@ -139,7 +139,7 @@ impl Ext4File {
         if pos > isize::MAX as usize - len { return None; }
         let inode = self.ext4_inode.as_deref()?;
         if write {
-            unsafe { inode.resident_transfer(pos, ram, len, true)?; }
+            unsafe { inode.transfer_with_window(pos, ram, len, true, Some(window))?; }
         } else {
             unsafe { inode.resident_cache().repeat_read(pos, ram, len, window)?; }
         }

@@ -750,6 +750,7 @@ impl TmpInode {
         drop(pages);
         #[cfg(not(feature = "smp"))]
         if let Some((pos, page)) = last_insert { cache.index_written(pos, page); }
+        else if written > PAGE_SIZE { cache.index_run(offset, offset + written); }
         Ok(written)
     }
 }

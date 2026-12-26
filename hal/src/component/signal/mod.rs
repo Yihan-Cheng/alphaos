@@ -18,12 +18,53 @@ fn copy_registers(dst: &mut [usize; 32], src: &[usize; 32]) {
           16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31);
 }
 
+// All frame padding has a fixed length. Issue native stores instead
+// of entering a variable length memset twice on every delivery.
+#[inline(always)]
+fn clear_words<const N: usize>(words: &mut [usize; N]) {
+    const { assert!(N <= 66) };
+    macro_rules! clear {
+        ($($i:literal),*) => {$(
+            if $i < N {
+                unsafe { words.as_mut_ptr().add($i).write_volatile(0) }
+            }
+        )*};
+    }
+    clear!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+           16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+           32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+           48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+           64, 65);
+}
+
+impl UContext {
+    #[inline(always)]
+    pub fn init_header(&mut self, link: usize, stack: SigStack) {
+        self.uc_flags = 0;
+        self.uc_link = link;
+        self.uc_stack.ss_sp = stack.ss_sp;
+        // Write flags plus their four ABI padding bytes. Don't copy
+        // uninitialized padding from the kernel's alternate stack.
+        const FLAGS: usize = core::mem::offset_of!(SigStack, ss_flags);
+        const { assert!(FLAGS == 8 && core::mem::offset_of!(SigStack, ss_size) == 16) };
+        unsafe {
+            core::ptr::from_mut(&mut self.uc_stack).cast::<usize>().add(1)
+                .write(stack.ss_flags as u32 as usize);
+        }
+        self.uc_stack.ss_size = stack.ss_size;
+        clear_words(&mut self.uc_sig);
+        self.__uc_pad = 0;
+    }
+}
+
 pub trait UContextHal {
-    /// save current signal context
-    /// include: blocked signals, current user_x
-    fn save_current_context(&mut self, old_blocked_sigs: usize, cx: &TrapContext);
-    /// restore to old trap context using the ucontext
-    fn restore_old_context(&self, cx: &mut TrapContext);
+    /// # Safety
+    /// cx must belong to the running thread, without a possible task
+    /// switch while accessing the pinned, aligned user frame.
+    unsafe fn save_current_context(&mut self, old_blocked_sigs: usize, cx: &TrapContext);
+    /// # Safety
+    /// Same as save_current_context. May update live user FP registers.
+    unsafe fn restore_old_context(&self, cx: &mut TrapContext);
 }
 
 #[cfg(target_arch = "riscv64")]

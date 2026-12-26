@@ -343,11 +343,24 @@ impl PipeFile {
         // page transfer, shift accounting, and long copies out of the
         // ordinary small read wake path. Validate the *whole* original
         // destination before consuming anything, including on EOF.
-        if raw.range().1 >= 4 * crate::config::PAGE_SIZE {
-            return self.retry_large(task, waker, raw);
+        let (_, len) = raw.range();
+        if len <= 8 {
+            let mut vm = task.get_vm_space().lock();
+            // The reader may now have a different VM or a protected
+            // destination. Revalidate even a single word on every wake.
+            let dst = raw.ensure_write(&mut vm).ok_or(SysError::EFAULT)?;
+            drop(vm);
+            // In the one-waiter case consume the word directly. Do not
+            // repeat the initial wait/EOF checks or construct a waiter.
+            let mut meta = self.pipe.pipe_meta.lock();
+            let n = meta.word_len;
+            if n == len && n != 0 && meta.write_waker.first.is_none() {
+                Self::take_word(&mut meta, dst.to_mut(), n);
+                return Poll::Ready(Ok(n));
+            }
+            return self.read_locked(meta, waker, dst.to_mut());
         }
-        let dst = raw.ensure_write(&mut task.get_vm_space().lock()).ok_or(SysError::EFAULT)?;
-        self.read_bytes(waker, dst.to_mut())
+        self.retry_large(task, waker, raw)
     }
 
     #[cfg(not(feature = "smp"))]
@@ -379,7 +392,13 @@ impl PipeFile {
     #[inline(always)]
     pub(crate) fn read_bytes(&self, waker: &Waker, buf: &mut [u8]) -> Poll<Result<usize, SysError>> {
         debug_assert!(self.operate && !buf.is_empty());
-        let mut meta = self.pipe.pipe_meta.lock();
+        self.read_locked(self.pipe.pipe_meta.lock(), waker, buf)
+    }
+
+    #[inline(always)]
+    fn read_locked(&self, mut meta: PipeGuard<'_>, waker: &Waker,
+        buf: &mut [u8]) -> Poll<Result<usize, SysError>>
+    {
         #[cfg(not(feature = "smp"))]
         if meta.word_len != 0 {
             let n = meta.word_len;

@@ -30,7 +30,9 @@ trait FrameAllocatorTrait {
 const FRAME_CACHE_CAP: usize = 32768;
 // Free pages scrubbed while the run queue is empty. These are included
 // in last, and ordinary allocations may consume them under pressure.
-const CLEAN_CAP: usize = 8192;
+// Up to 128 MiB of still-free pages on machines with abundant RAM.
+// No page is pinned: take_fragment and large allocations drain them.
+const CLEAN_CAP: usize = 32768;
 // Keep returned short extents intact. Entries are free, not a reservation.
 // A burst of short-file unlinks can otherwise overflow into the single
 // stack, where unrelated frees break up the range on the next allocation.
@@ -321,7 +323,9 @@ pub fn init_frame_allocator() {
 #[cfg(not(feature = "smp"))]
 pub(crate) fn scrub_idle_page() {
     let mut a = FRAME_ALLOCATOR.lock();
-    if a.clean_len == CLEAN_CAP || a.last <= 16384 + a.clean_len { return; }
+    // Keep most free memory outside the single-page pool so that
+    // contiguous allocations need not drain it during normal operation.
+    if a.clean_len >= CLEAN_CAP.min(a.last / 4) || a.last <= 16384 + a.clean_len { return; }
     let n = if a.cache_len > 128 {
         a.cache_len -= 1;
         a.free_cache[a.cache_len]
@@ -458,6 +462,31 @@ mod page_owners {
         // Drop publishes the initialized prefix under the pool lock.
     }
 
+    // Pull a complete batch only when every page is already scrubbed
+    // and every owner is available. As in take_cached_owner, always lock
+    // POOL before FRAME_ALLOCATOR. Nothing allocates or releases memory
+    // under the locks. On a miss, leave the caller's array unchanged.
+    #[inline(never)]
+    pub(crate) fn take_clean_run(out: &mut [Option<StrongArc<FrameTracker>>]) -> bool {
+        let count = out.len();
+        debug_assert!((2..=32).contains(&count) && out.iter().all(Option::is_none));
+        let mut pool = POOL.lock();
+        let Some(base) = pool.n.checked_sub(count) else { return false; };
+        let mut a = super::FRAME_ALLOCATOR.lock();
+        if a.last < 16384 + count || a.clean_len < count { return false; }
+        let first = a.clean_len - count;
+        let owners = &mut pool.entries[base..base + count];
+        for ((dst, owner), &page) in out.iter_mut().zip(owners).zip(&a.clean[first..a.clean_len]) {
+            let start = super::PhysPageNum(page);
+            let frame = FrameTracker::new_in(start..start + 1, super::FrameAllocator);
+            *dst = Some(owner.take().unwrap().initialize(frame));
+        }
+        pool.n = base;
+        a.clean_len = first;
+        a.last -= count;
+        true
+    }
+
     // One free frame and one recycled owner. Keep both counters intact
     // on a miss. Never call the heap, bitmap allocator or reclaim from a
     // resident trap. The caller clears dirty storage outside these locks.
@@ -502,7 +531,7 @@ mod page_owners {
 }
 
 #[cfg(not(feature = "smp"))]
-pub(crate) use page_owners::{try_page_owner, take_cached_owner, replenish_heap_owners};
+pub(crate) use page_owners::{take_clean_run, try_page_owner, take_cached_owner, replenish_heap_owners};
 
 #[cfg(feature = "smp")]
 #[inline(always)]
@@ -535,18 +564,18 @@ pub(crate) fn release_detached(slots: &mut [Option<hal::util::smart_point::Stron
     if n != 0 { return_singles(&pages[..n]); }
 }
 
-// Replenish at most 8 MiB at teardown, or 16 MiB on an otherwise
-// idle core with ample unallocated memory. The extra work stops at
-// the next 32-page boundary if the scheduler reports a runnable peer.
+// Replenish at most 8 MiB at teardown, or 32 MiB only on an
+// otherwise idle core with ample unallocated memory. Stop additional
+// scrubbing at a batch boundary if a peer becomes runnable.
 // The stack is bounded, fully drainable and included in free memory.
 #[cfg(not(feature = "smp"))]
 pub(crate) fn exit_scrub_budget() -> usize {
     let a = FRAME_ALLOCATOR.lock();
     let headroom = a.last.saturating_sub(16384 + a.clean_len);
     let limit = if headroom >= 65536 && !crate::executor::has_runnable_task() {
-        4096
+        8192
     } else { 2048 };
-    (CLEAN_CAP - a.clean_len).min(limit).min(headroom)
+    CLEAN_CAP.min(a.last / 4).saturating_sub(a.clean_len).min(limit).min(headroom)
 }
 
 // Only the last owner of a single private page can scrub and release
@@ -573,8 +602,9 @@ pub(crate) fn release_exited(slots: &mut [Option<hal::util::smart_point::StrongA
         if n == ready.len() {
             return_clean(&ready);
             n = 0;
-            if *credit > 2048 && crate::executor::has_runnable_task() {
-                *credit = 2048;
+            if crate::executor::has_runnable_task() {
+                *credit = 0;
+                break;
             }
         }
     }
