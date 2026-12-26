@@ -385,7 +385,10 @@ pub(crate) fn rt_sigprocmask_from(task: &crate::task::task::TaskControlBlock, ho
         let word = set.cast::<usize>();
         let bits = if word.is_aligned() {
             vm.ensure_read_page(word as usize).map_err(|_| SysError::EFAULT)?;
-            unsafe { word.read() }
+            // Take one snapshot from the aligned, checked user word. Without
+            // volatile the RV64 backend can merge this with the packed load
+            // and generate eight byte loads even on a native stack.
+            unsafe { word.read_volatile() }
         } else {
             let _checked = UserPtrRaw::new(word).ensure_read(&mut vm).ok_or(SysError::EFAULT)?;
             unsafe { read_packed_signal(word) }
@@ -399,7 +402,15 @@ pub(crate) fn rt_sigprocmask_from(task: &crate::task::task::TaskControlBlock, ho
     };
     if !old_set.is_null() {
         // Check the full output span before publishing a new mask.
-        put_signal_value(&mut vm, old_set as usize, old)?;
+        // The input was copied above even if both pointers alias.
+        if old_set.cast::<usize>().is_aligned() {
+            vm.ensure_write_page(old_set as usize).map_err(|_| SysError::EFAULT)?;
+            // SAFETY: one native word fits the page. The VM and SUM
+            // guards cover the store and COW was resolved above.
+            unsafe { old_set.write(old); }
+        } else {
+            put_signal_value(&mut vm, old_set as usize, old)?;
+        }
     }
     if let Some(mut mask) = next {
         mask.remove(SigSet::SIGKILL | SigSet::SIGSTOP);

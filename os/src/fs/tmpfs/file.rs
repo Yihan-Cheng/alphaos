@@ -48,16 +48,12 @@ impl TmpFile {
     // the fd, poll bits, offset and pool untouched.
     #[cfg(not(feature = "smp"))]
     #[inline(never)]
-    pub(crate) fn close_cached(table: &mut crate::task::fs::FdTable, fd: usize, newly_linked: bool) -> Option<()> {
+    pub(crate) fn close_cached(table: &mut crate::task::fs::FdTable, fd: usize) -> Option<()> {
         let mut slot = LAST_CLOSED.lock();
         if slot.is_some() { return None; }
         let desc = table.fd_table.get_mut(fd)?;
-        // The uninterrupted create vector proves both the concrete type
-        // and the live link. Otherwise check those before consuming the
-        // descriptor. Only TmpFile implements the owning conversion.
-        if !newly_linked && !desc.as_ref()?.file.as_tmp_file()?.resident_close() { return None; }
-        debug_assert!(!newly_linked || desc.as_ref()?.file.as_tmp_file().is_some_and(|tmp|
-            tmp.created_leaf && tmp.resident_close()));
+        // An installed description may have outlived its directory entry.
+        if !desc.as_ref()?.file.as_tmp_file()?.resident_close() { return None; }
         let mut info = desc.take()?;
         let mut file = info.file.into_tmp_file().unwrap();
         // Check exclusivity on the actual typed owner. Restore the exact
@@ -84,23 +80,33 @@ impl TmpFile {
 
     #[cfg(not(feature = "smp"))]
     #[inline]
-    pub(crate) fn resident_first_write(&self, buf: &[u8], copy: usize, proof: &mut [usize; 16],
-        issued: Option<&super::inode::TmpInode>) -> bool {
+    pub(crate) fn resident_first_write(&self, buf: &[u8], copy: usize, proof: &mut [usize; 16]) -> bool {
         use crate::fs::vfs::fstype::MountFlags;
-        let Some(tmp) = issued.or_else(|| self.inode.as_deref().and_then(Inode::as_tmp)) else {
-            return false;
-        };
-        if issued.is_none() && (!self.allows_stream(true) || self.pos() != 0
+        let Some(tmp) = self.inode.as_deref().and_then(Inode::as_tmp) else { return false; };
+        if !self.allows_stream(true) || self.pos() != 0
             || tmp.inode_type() != crate::fs::vfs::inode::InodeMode::FILE
-            || !self.mount.as_ref().is_some_and(|m| !m.inner().mount_flags().contains(MountFlags::MS_RDONLY)))
+            || !self.mount.as_ref().is_some_and(|m| !m.inner().mount_flags().contains(MountFlags::MS_RDONLY))
             || !tmp.try_write_resident(buf, copy) { return false; }
-        // Creation on this vector already installed this tick's mtime.
-        // An IRQ or clock syscall expires the creation proof.
-        if issued.is_none() {
-            tmp.inode_inner().set_mtime(crate::fs::vfs::inode::resident_time(proof));
-        }
+        tmp.inode_inner().set_mtime(crate::fs::vfs::inode::resident_time(proof));
         self.set_pos(buf.len());
         true
+    }
+
+    // vector_dispatch has checked stream permissions and both iovecs.
+    // The offset must already equal EOF, so O_APPEND agrees with it.
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(crate) fn try_append_pair(&self, left: &[u8], right: &[u8]) -> Option<usize> {
+        use crate::fs::vfs::fstype::MountFlags;
+        if self.mount.as_ref()?.inner().mount_flags().contains(MountFlags::MS_RDONLY) {
+            return None;
+        }
+        let tmp = self.inode.as_deref()?.as_tmp()?;
+        let pos = self.pos();
+        let n = tmp.append_pair_in_page(pos, left, right)?;
+        tmp.inode_inner().update_mtime();
+        self.set_pos(pos + n);
+        Some(n)
     }
 
     /// Construct an TmpFile from a dentry
@@ -148,6 +154,10 @@ impl TmpFile {
         }
         Self::allocate_open(dentry, flags, inode, mount)
     }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    pub(crate) fn spare_ready() -> bool { LAST_CLOSED.lock().is_some() }
 
     #[cfg(not(feature = "smp"))]
     #[inline(always)]

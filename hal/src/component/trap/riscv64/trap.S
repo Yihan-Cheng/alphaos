@@ -201,41 +201,8 @@ __trap_repeat_checked:
     ld t2, 7*8(sp)
     j .Lchecked_done
 
-    # IRQs and faults always take the full entry. A resident operation
-    # cannot sleep, fault in user pages, schedule or enable interrupts.
-    # Keep the interrupted sp in the scratch CSR and the trap frame
-    # pointer in a callee-saved register. The kernel continuation saved
-    # in this frame by __restore is not consumed on a hit.
-    .globl __trap_resident
-    .balign 4
-__trap_resident:
-    csrrw sp, sscratch, sp
-    sd t0, 5*8(sp)
-    sd t1, 6*8(sp)
-    csrr t0, scause
-    li t1, 8
-    bne t0, t1, .Lidentity_miss
-    li t0, 35
-    beq a7, t0, .Lresident_call
-    srli t0, a7, 1
-    li t1, 28
-    beq t0, t1, .Lresident_call
-    # lseek/read/write and positional read/write
-    addi t0, a7, -62
-    beqz t0, .Lfile_seek
-    li t1, 1
-    beq t0, t1, .Lread_cached
-    li t1, 4                       # includes readv
-    bltu t0, t1, .Lresident_call
-    addi t0, a7, -67
-    li t1, 2
-    bltu t0, t1, .Lresident_call
-    # sendto/recvfrom. The callback checks all six saved arguments.
-    addi t0, a7, -206
-    bltu t0, t1, .Lresident_call
-    li t0, 214
-    bne a7, t0, .Lidentity_miss
-.Lresident_call:
+    # Use the same user ABI for each bounded kernel callback.
+    .macro RESIDENT_SAVE
     sd s0, 8*8(sp)
     sd x1, 1*8(sp)
     sd x4, 4*8(sp)
@@ -267,7 +234,48 @@ __trap_resident:
     # The user a5 is saved above and restored on both exits.
     # Only the kernel trap-frame base supplies this pointer.
     addi a5, s0, {recipe}
+    .endm
+    # IRQs and faults always take the full entry. A resident operation
+    # cannot sleep, fault in user pages, schedule or enable interrupts.
+    # Keep the interrupted sp in the scratch CSR and the trap frame
+    # pointer in a callee-saved register. The kernel continuation saved
+    # in this frame by __restore is not consumed on a hit.
+    .globl __trap_resident
+    .balign 4
+__trap_resident:
+    csrrw sp, sscratch, sp
+    sd t0, 5*8(sp)
+    sd t1, 6*8(sp)
+    csrr t0, scause
+    li t1, 8
+    bne t0, t1, .Lidentity_miss
+    li t0, 35
+    beq a7, t0, .Lresident_unlink
+    li t0, 56
+    beq a7, t0, .Lresident_call
+    li t0, 57
+    beq a7, t0, .Lclose_created
+    # lseek/read/write and positional read/write
+    addi t0, a7, -62
+    beqz t0, .Lfile_seek
+    # Only 63/64 and 67/68. Leave readv (65) to Rust.
+    addi t0, a7, -63
+    andi t0, t0, -5
+    li t1, 2
+    bltu t0, t1, .Lfile_cached
+    li t0, 65
+    beq a7, t0, .Lresident_call
+    li t0, 66
+    beq a7, t0, .Lresident_call
+    # sendto/recvfrom. The callback checks all six saved arguments.
+    addi t0, a7, -206
+    bltu t0, t1, .Lresident_socket
+    li t0, 214
+    bne a7, t0, .Lidentity_miss
+.Lresident_call:
+    RESIDENT_SAVE
     call __alpha_resident_io
+.Lresident_restore:
     ld t0, 32*8(s0)
     csrw sstatus, t0
     ld t1, 33*8(s0)
@@ -301,6 +309,33 @@ __trap_resident:
     ld a0, 10*8(sp)
     j .Lidentity_miss
 
+.Lresident_unlink:
+    RESIDENT_SAVE
+    call __alpha_resident_unlink
+    j .Lresident_restore
+
+# Pass the last two syscall arguments from the saved frame. RESIDENT_SAVE
+# uses their original registers for the syscall number and kernel recipe.
+.Lresident_socket:
+    RESIDENT_SAVE
+    ld a6, 14*8(s0)
+    ld a7, 15*8(s0)
+    call __alpha_resident_socket
+    j .Lresident_restore
+    .purgem RESIDENT_SAVE
+
+# Only the current single-owner staged fd can close without dismantling
+# an installed file. Any other fd must first publish the staged one.
+.Lclose_created:
+    ld t0, {recipe}+8(sp)
+    li t1, {tmp_open}
+    bne t0, t1, .Lresident_call
+    ld t0, {recipe}+{tmp_fd}(sp)
+    bne a0, t0, .Lidentity_miss
+    sd zero, {recipe}+8(sp)
+    mv a0, zero
+    j .Lfile_done
+
 # SEEK_SET/SEEK_CUR on the same pinned description. No other syscall that can
 # replace it is admitted by the FILE_IO entry. Do not cache the position.
 .Lfile_seek:
@@ -332,16 +367,18 @@ __trap_resident:
     csrrw sp, sscratch, sp
     sret
 
-    # A scalar read may reuse the disjoint, direct-mapped page established
-    # by PageCache::repeat_read. Check all three user arguments, the live
-    # position and valid prefix before touching either page. The initial
-    # transfer, page changes, short reads and aliases use the Rust callback.
-.Lread_cached:
+    # Only the uninterrupted UP scalar FILE_IO recipe can pin these
+    # disjoint user and file frames. For writes Rust must first check
+    # the mount and flags, dirty the page and publish its data and EOF
+    # addresses. Page changes, aliases and holes go through Rust.
+.Lfile_cached:
     ld t0, {recipe}+8(sp)
     li t1, {file_io}
     bne t0, t1, .Lresident_call
     ld t0, {recipe}+40(sp)
-    bnez t0, .Lresident_call
+    addi t1, a7, -63
+    andi t1, t1, 1
+    bne t0, t1, .Lresident_call
     ld t0, {recipe}+72(sp)
     beqz t0, .Lresident_call
     ld t0, {recipe}(sp)
@@ -353,8 +390,20 @@ __trap_resident:
     andi t0, a2, 255
     bnez t0, .Lresident_call
     beqz a2, .Lresident_call
+    li t0, 67
+    bltu a7, t0, .Lfile_current
+    ld t0, {recipe}+64(sp)
+    bnez t0, .Lresident_call         # read-only cache permits read, not pread
+    mv t0, a3
+    j .Lfile_position
+.Lfile_current:
     ld t0, {recipe}+48(sp)
     ld t0, 0(t0)
+.Lfile_position:
+    add t1, t0, a2
+    bltz t1, .Lresident_call         # signed offset overflow
+    andi t1, a7, 1
+    beqz t1, .Lfile_write
     ld t1, {recipe}+80(sp)
     sub t0, t0, t1
     ld t1, {recipe}+88(sp)
@@ -367,6 +416,22 @@ __trap_resident:
     ld t1, {recipe}+72(sp)
     add t0, t0, t1
     ld t1, {recipe}+24(sp)
+    j .Lfile_copy
+.Lfile_write:
+    ld t1, {recipe}+88(sp)
+    bltu t1, t0, .Lresident_call     # absolute EOF, no holes
+    ld t1, {recipe}+80(sp)
+    sub t0, t0, t1
+    li t1, 4096
+    sub t1, t1, a2                  # armed length in 1..=PAGE_SIZE
+    bltu t1, t0, .Lresident_call
+    or t1, t0, a1
+    andi t1, t1, 7
+    bnez t1, .Lresident_call
+    ld t1, {recipe}+96(sp)
+    add t1, t0, t1
+    ld t0, {recipe}+24(sp)
+.Lfile_copy:
     sd t2, 7*8(sp)
     sd t3, 28*8(sp)
     add t3, t1, a2
@@ -382,10 +447,25 @@ __trap_resident:
     bne t1, t3, .Lread_run
     ld t2, 7*8(sp)
     ld t3, 28*8(sp)
+    li t0, 67
+    bgeu a7, t0, .Lfile_positioned
     ld t0, {recipe}+48(sp)
     ld t1, 0(t0)
     add t1, t1, a2
     sd t1, 0(t0)
+    j .Lfile_size
+.Lfile_positioned:
+    add t1, a3, a2                  # leave open-file offset untouched
+.Lfile_size:
+    andi t0, a7, 1
+    bnez t0, .Lfile_complete
+    ld t0, {recipe}+88(sp)
+    bgeu t0, t1, .Lfile_complete
+    sd t1, {recipe}+88(sp)
+    ld t0, {recipe}+104(sp)
+    fence rw, w
+    sd t1, 0(t0)
+.Lfile_complete:
     mv a0, a2
     j .Lfile_done
 

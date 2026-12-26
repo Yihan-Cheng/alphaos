@@ -29,7 +29,7 @@ const RUN_LTP: &str = include_str!("contest_ltp.sh");
 const EXTRA_LTP_CASES: &str = include_str!("contest_ltp_extra.txt");
 const EINTR: isize = -4;
 
-fn run_stage(mode: &str, directory: &str) -> i32 {
+fn run_stage(mode: &str, directory: &str, runtime: &str) -> i32 {
     let child = fork();
     if child == 0 {
         for path in BUSYBOX_PATHS {
@@ -45,6 +45,7 @@ fn run_stage(mode: &str, directory: &str) -> i32 {
                     directory,
                     RUN_LTP,
                     EXTRA_LTP_CASES,
+                    runtime,
                 ],
                 &["PATH=/bin:/usr/bin", "HOME=/", "TERM=dumb", ARCH_ENV],
             );
@@ -129,13 +130,23 @@ fn main() -> i32 {
     if !install_file("/tmp/libalpha_sched.so\0", include_bytes!(env!("ALPHAOS_SCHED_COMPAT"))) {
         user_lib::println!("[contest-init] failed to install LA64 scheduler support");
     }
-    let mut overall_status = run_stage("setup", "/");
+    // Never select a stale or partially installed runtime as an interpreter.
+    #[cfg(embedded_musl_rt)]
+    let runtime = if install_file("/tmp/alphaos-musl.so\0", include_bytes!(env!("ALPHAOS_MUSL_RT"))) {
+        "/tmp/alphaos-musl.so"
+    } else {
+        user_lib::println!("[contest-init] cannot install musl, using image runtime");
+        "/musl/lib/libc.so"
+    };
+    #[cfg(not(embedded_musl_rt))]
+    let runtime = "/musl/lib/libc.so";
+    let mut overall_status = run_stage("setup", "/", runtime);
     if overall_status != 0 {
         user_lib::println!("[contest-init] setup failed with status: {}", overall_status);
     } else {
         for group in GROUPS {
             for dir in DIRS {
-                let st = run_stage(group, dir);
+                let st = run_stage(group, dir, runtime);
                 if st != 0 {
                     overall_status = st;
                 }
@@ -149,7 +160,7 @@ fn main() -> i32 {
     }
 }
 
-#[cfg(any(embedded_mkfs_ext, embedded_sched_compat))]
+#[cfg(any(embedded_mkfs_ext, embedded_sched_compat, embedded_musl_rt))]
 fn install_file(path: &str, bytes: &[u8]) -> bool {
     use user_lib::{close, open_with_mode, write, OpenFlags};
 

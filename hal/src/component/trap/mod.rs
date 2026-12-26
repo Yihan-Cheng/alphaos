@@ -141,6 +141,12 @@ impl Repeat {
     pub const HEAP_GROW: usize = 9;
     /// Nonempty single-set pselect with only always-ready descriptors.
     pub const READY_SET: usize = 10;
+    /// One new private tmpfs open on UP. A full trap must materialize
+    /// its descriptor before resetting this discriminator.
+    pub const TMP_OPEN: usize = 11;
+    /// Identical checked writev ranges, in-page appends to a private
+    /// tmpfs page only. No fd, VM or namespace changes between hits.
+    pub const TMP_IOV: usize = 12;
 }
 
 impl TrapContext {

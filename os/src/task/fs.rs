@@ -191,6 +191,14 @@ impl FdTable {
 
     #[cfg(not(feature = "smp"))]
     #[inline(always)]
+    pub(crate) fn vacant_tmp_fd(&self) -> Option<usize> {
+        let fd = self.first_free;
+        if fd >= self.rlimit.rlim_cur || fd >= self.rlimit.rlim_max { return None; }
+        self.fd_table.get(fd)?.is_none().then_some(fd)
+    }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
     pub(crate) fn install_tmp(&mut self, flags: FdFlags,
         create: impl FnOnce() -> Option<Arc<crate::fs::tmpfs::file::TmpFile>>) -> Option<isize>
     {

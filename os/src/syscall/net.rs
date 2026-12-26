@@ -559,12 +559,30 @@ pub async fn sys_sendto(
     result.map(|bytes| bytes as isize)
 }
 
+// Safety: only the resident trap vectors supply this pointer, derived
+// from the kernel-owned trap frame. No lookup through the current task
+// is necessary until a new descriptor or a new mapping needs validation.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __alpha_resident_socket(fd: usize, buf: usize, len: usize, flags: usize,
+    nr: usize, recipe: *mut hal::trap::Repeat, addr: usize, alen: usize) -> isize
+{
+    #[cfg(feature = "smp")]
+    { let _ = (fd, buf, len, flags, nr, recipe, addr, alen); -1 }
+    #[cfg(not(feature = "smp"))]
+    {
+        let hint = unsafe { &mut *recipe };
+        if hint.kind != hal::trap::Repeat::LOCAL_IO || !matches!(nr, 206 | 207) { return -1; }
+        resident_socket_io(fd, buf, len, flags, nr == 206, addr, alen, &mut hint.data)
+            .unwrap_or(-1)
+    }
+}
+
 // UP resident vector only. A socket borrow and two direction-specific
 // sets of verified pages expire together at the next full trap. A
 // waiter, backpressure, resize or page fault must still miss before
 // committing any bytes.
 #[cfg(not(feature = "smp"))]
-pub(super) fn resident_socket_io(task: &TaskControlBlock, fd: usize, buf: usize, len: usize,
+fn resident_socket_io(fd: usize, buf: usize, len: usize,
     flags: usize, send: bool, addr: usize, alen: usize, proof: &mut [usize; 16]) -> Option<isize>
 {
     if len == 0 || len > PAGE_SIZE || !(flags == 0 || send && flags == 0x4000) {
@@ -576,7 +594,7 @@ pub(super) fn resident_socket_io(task: &TaskControlBlock, fd: usize, buf: usize,
     let start = proof[i];
     let last = proof[i + 1];
     if start == 0 || buf < start || buf > last || len - 1 > last - buf {
-        if !task.get_vm_space().lock().resident_socket_span(buf, len, !send) { return None; }
+        if !current_task()?.get_vm_space().lock().resident_socket_span(buf, len, !send) { return None; }
         // A rotating buffer can move within a page or enter the next
         // one. Merge touching ranges only, never bridge an unchecked page.
         // Keep zero as an invalid address even for a mapped first page.
@@ -591,7 +609,7 @@ pub(super) fn resident_socket_io(task: &TaskControlBlock, fd: usize, buf: usize,
         }
     }
     if proof[4] == 0 || proof[5] != fd {
-        let table = task.fd_table.lock();
+        let table = current_task()?.fd_table.lock();
         let socket = table.get_file_ref(fd).ok()?.downcast_ref::<socket::Socket>()?;
         if socket.domain != SaFamily::AfInet || !matches!((&socket.sk, socket.sk_type),
             (Sock::TCP(_), SocketType::STREAM) | (Sock::UDP(_), SocketType::DGRAM))
@@ -619,7 +637,7 @@ pub(super) fn resident_socket_io(task: &TaskControlBlock, fd: usize, buf: usize,
             // on this uninterrupted vector. Always re-read the port,
             // family and host from the live sockaddr.
             let raw = if proof[6] == addr { proof[7] } else {
-                let raw = task.get_vm_space().lock()
+                let raw = current_task()?.get_vm_space().lock()
                     .resident_buffer(addr, size_of::<SockAddrIn4>(), false)?;
                 proof[6] = addr;
                 proof[7] = raw;
@@ -637,7 +655,7 @@ pub(super) fn resident_socket_io(task: &TaskControlBlock, fd: usize, buf: usize,
         let output = (addr != 0).then_some((proof[10], proof[11]));
         return copy_resident_udp(udp, ptr, len, output);
     }
-    let vm = task.get_vm_space().lock();
+    let vm = current_task()?.get_vm_space().lock();
     pop_resident_udp(&vm, udp, ptr, len, addr, alen, Some(proof))
 }
 

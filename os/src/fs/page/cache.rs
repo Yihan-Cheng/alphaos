@@ -63,7 +63,7 @@ pub struct PageCache {
     /// notice that it may need to update when 
     /// cache write, as it may lead to expand the file
     end: AtomicUsize,
-    // Only for newly created UP snapshot-root files. While true, the
+    // For UP snapshot files and sequential, unmetered tmpfs files. While true, the
     // direct array is the complete set of pages, all dirty. Publish
     // the ordered index once, before exposing the tree to any caller.
     #[cfg(not(feature = "smp"))]
@@ -87,6 +87,64 @@ impl PageCache {
         let mut cache = Self::new();
         *cache.dense.get_mut() = true;
         cache
+    }
+
+    // Before a promoted short extent becomes visible, its pages are
+    // already ordered, dirty and gapless. No tree reader exists yet.
+    pub(crate) fn push_initial(&self, offset: usize, page: Arc<Page>) {
+        #[cfg(not(feature = "smp"))]
+        if self.dense.load(Ordering::Relaxed) {
+            let mut direct = self.direct.wlock();
+            assert_eq!(offset, direct.len() * PAGE_SIZE);
+            direct.push(Some(page));
+            return;
+        }
+        self.insert_page(offset, page);
+    }
+
+    // Two checked writev fragments straddle EOF's last resident page.
+    // The next frame is prepared before changing visible bytes. A miss
+    // leaves both fragments to the normal, possibly short, write path.
+    #[cfg(not(feature = "smp"))]
+    #[inline(never)]
+    pub(crate) fn append_split(&self, pos: usize, left: &[u8], right: &[u8]) -> Option<usize> {
+        let n = left.len().checked_add(right.len())?;
+        let within = pos % PAGE_SIZE;
+        let head = PAGE_SIZE - within;
+        let idx = pos / PAGE_SIZE;
+        if !self.dense.load(Ordering::Relaxed) || self.end() != pos
+            || within == 0 || n <= head || n > PAGE_SIZE || idx + 1 >= DIRECT_MAX_PAGES
+            || self.direct.rlock().len() != idx + 1
+        { return None; }
+        let next = Page::try_new_uninit((idx + 1) * PAGE_SIZE)?;
+        let mut direct = self.direct.wlock();
+        if !self.dense.load(Ordering::Relaxed) || self.end() != pos
+            || direct.len() != idx + 1 || direct.try_reserve(1).is_err()
+        { return None; }
+        let old = direct[idx].as_ref()?;
+        if old.frame.get_owners() != 1 { return None; }
+        // The old frame has no user aliases. The new one is unpublished.
+        // Copy in iovec order, then clear the uninitialized suffix.
+        let a = &mut old.frame.range_ppn.get_slice_mut::<u8>()[within..];
+        let b = next.frame.range_ppn.get_slice_mut::<u8>();
+        use crate::utils::fast_copy;
+        if left.len() >= head {
+            let (front, back) = left.split_at(head);
+            fast_copy(a, front);
+            fast_copy(&mut b[..back.len()], back);
+            fast_copy(&mut b[back.len()..n-head], right);
+        } else {
+            let (front, back) = right.split_at(head - left.len());
+            fast_copy(&mut a[..left.len()], left);
+            fast_copy(&mut a[left.len()..], front);
+            fast_copy(&mut b[..back.len()], back);
+        }
+        crate::utils::fast_zero(&mut b[n-head..]);
+        old.set_dirty();
+        next.set_dirty();
+        direct.push(Some(next));
+        self.end.store(pos+n, Ordering::Release);
+        Some(n)
     }
 
     #[inline]
@@ -355,6 +413,11 @@ impl PageCache {
                 words[0] = core::ptr::from_ref(page) as usize;
                 words[1] = base;
                 words[2] = end.max(offset + len);
+                // A write hit in __trap_resident requires the same file,
+                // RAM, direction and length. With no intervening kernel
+                // work this page remains dirty with unknown contents.
+                words[3] = bytes.as_mut_ptr() as usize;
+                words[4] = self.end.as_ptr() as usize;
             }
         } else {
             let src = page.get_slice::<u8>().get(within..within + len)?;
@@ -468,7 +531,8 @@ impl PageCache {
     // or alias must be resolved by the full write path.
     #[cfg(not(feature = "smp"))]
     #[inline(never)]
-    pub(crate) fn append_resident(&self, base: usize, src: &[u8]) -> Option<*const Page> {
+    pub(crate) fn append_resident(&self, base: usize, src: &[u8],
+        window: Option<&mut [usize]>) -> Option<()> {
         let idx = base / PAGE_SIZE;
         if idx >= DIRECT_MAX_PAGES || base % PAGE_SIZE != 0 || src.is_empty()
             || src.len() > PAGE_SIZE || !self.dense.load(Ordering::Relaxed)
@@ -482,6 +546,7 @@ impl PageCache {
         let (head, tail) = bytes.split_at_mut(src.len());
         copy_resident(head, src);
         crate::utils::fast_zero(tail);
+        let addr = bytes.as_mut_ptr() as usize;
         let page = Arc::try_new(Page {
             is_dirty: core::sync::atomic::AtomicBool::new(true), index: base, frame,
             contents: core::sync::atomic::AtomicU8::new(0),
@@ -489,7 +554,16 @@ impl PageCache {
         let ptr = Arc::as_ptr(&page);
         direct.push(Some(page));
         self.end.store(base + src.len(), Ordering::Release);
-        Some(ptr)
+        if let Some(words) = window {
+            // Same layout as transfer_window. The newly allocated frame
+            // cannot alias the pinned user page. It starts dirty.
+            words[0] = ptr as usize;
+            words[1] = base;
+            words[2] = base + src.len();
+            words[3] = addr;
+            words[4] = self.end.as_ptr() as usize;
+        }
+        Some(())
     }
 
     // Sequential extension of a cache-only file. The common first write
@@ -572,6 +646,15 @@ impl PageCache {
             !evict
         });
         removed
+    }
+
+    // Asking for st_blocks must not permanently switch a sequential
+    // file to BTreeMap insertion. Dense slots have no holes, even when
+    // an ftruncate extension makes EOF larger than the allocated prefix.
+    pub(crate) fn resident_count(&self) -> usize {
+        #[cfg(not(feature = "smp"))]
+        if self.dense.load(Ordering::Relaxed) { return self.direct.rlock().len(); }
+        self.pages.rlock().len()
     }
 
     /// get the cache inner
