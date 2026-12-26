@@ -175,7 +175,7 @@ impl Resident {
     // One allocation for each doubling. Keep the allocator out of
     // inlined single-page fault and anonymous prefill code.
     #[inline(never)]
-    fn grow_slots(slots: &mut Vec<Option<Frame>>, n: usize) -> bool {
+    pub(super) fn grow_slots(slots: &mut Vec<Option<Frame>>, n: usize) -> bool {
         slots.try_reserve_exact(n.next_power_of_two().max(4) - slots.len()).is_ok()
     }
 

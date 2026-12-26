@@ -891,9 +891,13 @@ impl TaskControlBlock {
                 let n = self.forks_since_exec.load(Ordering::Relaxed);
                 if n < 6 {
                     self.forks_since_exec.store(n + 1, Ordering::Relaxed);
-                    if n == 5 {
-                        if let Some(inode) = elf.as_ref().and_then(|f| f.inode().ok()) {
+                    if let (5, Some(image)) = (n, elf.as_ref()) {
+                        if let Ok(inode) = image.inode() {
                             if let Some(ext) = inode.downcast_ref::<crate::fs::ext4::Ext4Inode>() {
+                                // Only share existing hits before reading more pages.
+                                if let Some(cache) = inode.cache() {
+                                    self.with_mut_vm_space(|vm| vm.share_cached_text(image, &cache));
+                                }
                                 ext.readahead_executable();
                             }
                         }

@@ -69,8 +69,9 @@ impl LocalUserFuture {
     #[inline(always)]
     fn poll_current(task: &Arc<TaskControlBlock>, continuation: &mut Option<Continuation>,
         cx: &mut Context<'_>) -> Poll<()> {
-        let parked = matches!(task.slice.get_ref(), SliceState::Pipe(..) | SliceState::Waiting(..));
-        // Pending stream operations are already inside run_slice. They
+        let parked = matches!(task.slice.get_ref(),
+            SliceState::Pipe(..) | SliceState::Waiting(..) | SliceState::Futex(..));
+        // Parked operations are already inside run_slice. They
         // must resume at their original await even if a signal arrived.
         // A new task instead observes all the usual entry checks.
         if parked || (continuation.is_none() && !leave_user_loop(task)
@@ -142,7 +143,7 @@ impl<F: Future<Output = ()> + Send + 'static> Future for KernelTaskFuture<F> {
     }
 }
 
-// A task never owns more than one stream operation. Idle also covers
+// A task never owns more than one parked operation. Idle also covers
 // every ordinary async wait. Returned is consumed before run_tasks can
 // execute another syscall or park for a signal.
 #[cfg(not(feature = "smp"))]
@@ -151,6 +152,7 @@ pub(super) enum SliceState {
     // Park just the open file and the original coordinates. Large network
     // and buffered operations keep their general stream representation.
     Pipe(usize, Arc<crate::fs::pipefs::PipeFile>, crate::mm::UserSliceRaw<u8>),
+    Futex(usize, crate::syscall::futex::FutexHashKey),
     Waiting(usize, crate::syscall::StreamIo),
     Returned(usize, Option<crate::trap::PendingTrap>),
 }
@@ -189,6 +191,11 @@ fn poll_slice(task: &Arc<TaskControlBlock>, cx: &mut Context<'_>)
         // the pin before checking for preemption or returning to userspace.
         let old_a0 = *saved;
         let result = core::task::ready!(StreamIo::retry_pipe(file, *raw, current, cx));
+        *slot = SliceState::Idle;
+        Some((old_a0, result))
+    } else if let SliceState::Futex(saved, key) = slot {
+        let old_a0 = *saved;
+        let result = crate::syscall::futex::finish_wait(current, *key);
         *slot = SliceState::Idle;
         Some((old_a0, result))
     } else if let SliceState::Waiting(saved, op) = slot {
@@ -240,6 +247,12 @@ fn poll_slice(task: &Arc<TaskControlBlock>, cx: &mut Context<'_>)
                 current.set_running();
                 current.get_trap_cx().set_ret_nth(0, (-SysError::EINTR.code()) as usize);
                 return Poll::Ready((old_a0, Some(PendingTrap::Interrupted)));
+            }
+            Some(PendingTrap::Futex(key)) => {
+                // start_wait already installed the waker. As with
+                // suspend_now, the very next poll completes this wait.
+                *task.slice.exclusive_access() = SliceState::Futex(old_a0, key);
+                return Poll::Pending;
             }
             Some(PendingTrap::Pipe(file, raw))
             | Some(PendingTrap::Stream(StreamIo::PipeRead(file, raw))) => {

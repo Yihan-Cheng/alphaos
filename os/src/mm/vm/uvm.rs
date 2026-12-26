@@ -527,9 +527,9 @@ impl UserVmSpace {
         }
     }
 
-    // UP only. At most one zeroed page may be installed at the
-    // new tail. Keep all capacity changes, reclaim, ordinary allocation
-    // and stride prediction outside the interrupt-masked path.
+    // UP only. The new tail and at most one learned interior page
+    // may be installed, with existing storage, page tables and credit.
+    // Capacity changes, reclaim and longer runs use the full path.
     #[cfg(not(feature = "smp"))]
     #[inline(always)]
     pub(crate) fn try_grow_break(&mut self, addr: usize) -> Option<usize> {
@@ -538,19 +538,30 @@ impl UserVmSpace {
             || (addr | delta) & (PAGE_SIZE - 1) != 0
             || self.brk.start >= self.brk.end || addr >= Constant::USER_ADDR_SPACE.end
             || addr >= Constant::USER_SHARE_BEG.min(Constant::USER_FILE_BEG)
-            || delta > PAGE_SIZE && self.heap_writes.stride != 0
         { return None; }
         let old = VirtPageNum(self.brk.end.0 >> Constant::PAGE_SIZE_BITS);
         let end = VirtPageNum(addr >> Constant::PAGE_SIZE_BITS);
-        let budget = &mut self.heap_writes.budget;
+        let writes = &mut self.heap_writes;
+        let interior = if delta == PAGE_SIZE { None } else { writes.next_in(end.0) };
+        if let Some((page, step)) = interior {
+            let following = writes.next[step as usize];
+            if writes.budget.left > 2 && following & HeapWrites::CONFIDENT != 0
+                && page + (following & !HeapWrites::CONFIDENT) as usize + 1 < end.0
+            { return None; }
+        }
+        // Inline both providers on this path. Otherwise an aligned
+        // break extension saves the same VM state in two more frames.
         let ok = self.areas.grow_tail_with(old, end,
-            |area| area.vma_type == UserVmAreaType::Heap, |heap| {
+            |area| area.vma_type == UserVmAreaType::Heap, #[inline(always)] |heap| {
                 heap.range_va.end = VirtAddr(addr);
                 self.brk.end = VirtAddr(addr);
-                if budget.left != 0 && heap.map_perm == (MapPerm::R | MapPerm::W | MapPerm::U)
+                if writes.budget.left != 0 && heap.map_perm == (MapPerm::R | MapPerm::W | MapPerm::U)
                     && heap.file.is_none() && heap.map_flags.is_empty()
                 {
-                    budget.append_cached(heap, &mut self.page_table, old, end);
+                    writes.budget.append_cached(heap, &mut self.page_table, old, end);
+                    if let Some((page, step)) = interior {
+                        writes.fill_cached_hole(heap, &mut self.page_table, page, step);
+                    }
                 }
             });
         ok.then_some(addr)
@@ -683,6 +694,58 @@ impl UserVmSpace {
         }
     }
     
+    // On a fork server, pages reached only by a child remain in the
+    // executable cache, but each later child would have to clone the
+    // entire frozen resident index to install even one of those pages.
+    // Populate a bounded set of clean hits once in the parent. No disk
+    // reads, new frames, or new leaf tables. Leave a shared index alone.
+    #[cfg(not(feature = "smp"))]
+    #[inline(never)]
+    pub(crate) fn share_cached_text(&mut self, image: &Arc<dyn File>,
+        cache: &crate::fs::page::cache::PageCache)
+    {
+        if crate::mm::allocator::frame_counts().1 < 65536 { return; }
+        for (_, area) in self.areas.iter_mut().take(16) {
+            if area.range_va.start.0 % PAGE_SIZE != 0 || area.vma_type != UserVmAreaType::Data
+                || !area.map_flags.is_empty()
+                || area.map_perm != (MapPerm::U | MapPerm::R | MapPerm::X)
+                || area.offset % PAGE_SIZE != 0
+                || !matches!(&area.file, UserVmFile::File(file) if Arc::ptr_eq(file, image))
+            { continue; }
+            let first = area.range_va.start.floor().0;
+            let count = (area.len / PAGE_SIZE).min(area.range_va.end.floor().0 - first);
+            if !(8..=512).contains(&count) { continue; }
+            let Some(end) = area.offset.checked_add(count * PAGE_SIZE) else { return };
+            let end = end.min(cache.end() / PAGE_SIZE * PAGE_SIZE);
+            if end <= area.offset { return; }
+            let perm = area.map_perm;
+            let Resident::Frozen(index) = &mut area.frames else { return };
+            let Some(Resident::Linear { base, slots, live }) = Arc::get_mut(index) else { return };
+            let mut budget = 32;
+            for (&offset, page) in cache.get_pages().rlock().range(area.offset..end) {
+                let vpn = VirtPageNum(first + (offset - area.offset) / PAGE_SIZE);
+                let Some(slot) = slots.get_mut(vpn.0.wrapping_sub(*base)) else { continue };
+                if offset % PAGE_SIZE != 0 || slot.is_some() || page.is_dirty()
+                    || !self.page_table.small_entries_from(vpn)
+                    .is_some_and(|entries| entries[0].bits == 0)
+                { continue; }
+                // The VM lock protects the existing leaf. Publish its
+                // backing owner first, exactly as for ELF fault-around.
+                self.page_table.map_vacant_run(vpn, 1, perm, false, |_| {
+                    let frame = page.frame();
+                    let ppn = frame.range_ppn.start;
+                    *slot = Some(frame);
+                    *live += 1;
+                    Some(ppn)
+                });
+                unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
+                budget -= 1;
+                if budget == 0 { break; }
+            }
+            return;
+        }
+    }
+
     pub fn from_existed(uvm_space: &mut Self) -> Self {
         let mut ret = KVMSPACE.lock().to_user();
         ret.brk = uvm_space.brk.clone();
@@ -993,7 +1056,10 @@ impl UserVmSpace {
                             // only untouched pages. Skip upper-level walks and
                             // TLB work when the whole interval is already empty.
                             if slots[lo..hi].iter().all(Option::is_none) {
-                                if hi == slots.len() { slots.truncate(lo); }
+                                if hi == slots.len() {
+                                    // SAFETY: lo <= len and all discarded slots are None.
+                                    unsafe { slots.set_len(lo); }
+                                }
                                 return Ok(end);
                             }
                             let retired = UserVmArea::detach_linear(
@@ -1003,7 +1069,10 @@ impl UserVmSpace {
                             // all surviving pages. A suffix can be truncated,
                             // reducing work on a subsequent fork or discard.
                             if hi == slots.len() {
-                                slots.truncate(lo);
+                                // SAFETY: detach_linear consumed the whole
+                                // suffix, including shared and COW owners.
+                                debug_assert!(slots[lo..].iter().all(Option::is_none));
+                                unsafe { slots.set_len(lo); }
                             }
                             *live -= retired;
                             return Ok(end);
@@ -1603,6 +1672,21 @@ impl UserVmSpace {
         self.verify_pages(vpn, vpn + 1, PageFaultAccessType::READ)
     }
 
+    /// Validate the page of a naturally aligned word. The caller must
+    /// ensure the store fits within this page. A read hit is insufficient
+    /// here because a fork may have made this mapping copy-on-write.
+    #[inline(always)]
+    pub(crate) fn ensure_write_page(&mut self, addr: usize) -> Result<(), ()> {
+        if addr >= Constant::USER_ADDR_SPACE.end {
+            return Err(());
+        }
+        let vpn = VirtAddr(addr).floor();
+        if self.verified_write.iter().any(|r| r.contains(&vpn.0)) {
+            return Ok(());
+        }
+        self.verify_pages(vpn, vpn + 1, PageFaultAccessType::WRITE)
+    }
+
     #[inline]
     pub fn ensure_access(&mut self, va: VirtAddr, len: usize, access_type: PageFaultAccessType) -> Result<(), ()> {
         let limit = Constant::USER_ADDR_SPACE.end;
@@ -2024,7 +2108,11 @@ impl UserVmArea {
         // runs, even when the VMA contains a much larger unmapped tail.
         if tail.len() < 8 || *live < 8 { return false; }
         *live -= Self::detach_linear(table, asid, VirtPageNum(*base + lo), tail);
-        slots.truncate(lo);
+        // SAFETY: lo < len. After release_detached all slots in the
+        // removed suffix are None, including any shared or COW pages.
+        // Do not walk the same sparse suffix again to drop empty slots.
+        debug_assert!(slots[lo..].iter().all(Option::is_none));
+        unsafe { slots.set_len(lo); }
         true
     }
 
@@ -2643,12 +2731,19 @@ impl WriteBudget {
             || step > 1 && new_len - 1 > (*live + 1) * 16
         { return; }
         let tail = VirtPageNum(end.0 - 1);
-        if !table.try_fill_private(tail, heap.map_perm, || {
+        if !table.try_fill_private(tail, heap.map_perm, #[inline(always)] || {
+            // Work in spare storage so even the sparse case cannot
+            // call Vec growth or truncation after acquiring the page.
+            let spare = slots.spare_capacity_mut().get_mut(..step)?;
+            let (last, holes) = spare.split_last_mut()?;
             let (frame, clean) = crate::mm::allocator::take_cached_owner()?;
             if !clean { zero_anon_frame(&frame); }
             let ppn = frame.range_ppn.start;
-            if step != 1 { slots.resize_with(new_len - 1, || None); }
-            slots.push(Some(frame));
+            for hole in holes { hole.write(None); }
+            last.write(Some(frame));
+            // SAFETY: the checked spare slice covers exactly len..new_len.
+            // Every slot there was initialized and no live slot was touched.
+            unsafe { slots.set_len(new_len); }
             *live += 1;
             Some(ppn)
         }) { return; }
@@ -2670,7 +2765,7 @@ impl WriteBudget {
             return;
         }
         if !crate::mm::allocator::heap_allocator::metadata_headroom()
-            || !table.try_fill_private(vpn, heap.map_perm, || {
+            || !table.try_fill_private(vpn, heap.map_perm, #[inline(always)] || {
                 let (frame, clean) = private_owner()?;
                 if !clean { zero_anon_frame(&frame); }
                 let ppn = frame.range_ppn.start;
@@ -2762,26 +2857,105 @@ impl SparseWrites {
                 let _ = slots.try_reserve_exact(size - slots.len());
             }
         }
-        let mut left = 7;
-        // try_fill_private_run may stop at any PTE. The committed prefix
-        // is independent of the demand page, which has already succeeded.
-        table.try_fill_private_run(first, area.map_perm, |at| {
-            if !area.frames.prepare(at, 1) { return None; }
-            let Resident::Linear { base, slots, live } = &mut area.frames else { return None };
-            let slot = &mut slots[at.0 - *base];
+        let mut plan = [first; 7];
+        let mut len = 1;
+        while len < plan.len() {
+            let Some(at) = next() else { break; };
+            plan[len] = at;
+            len += 1;
+        }
+        install_sparse(area, table, &plan[..len]);
+    }
+}
+
+// Fill only the selected addresses. A failed speculative insertion leaves
+// any installed prefix intact. Unpublished owners drop after the leaf walk.
+// The VMA and leaf bounds were checked when building the increasing plan.
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+fn install_sparse(area: &mut UserVmArea, table: &mut PageTable, plan: &[VirtPageNum]) -> usize {
+    debug_assert!((1..=15).contains(&plan.len()));
+    let Resident::Linear { base, slots, live } = &mut area.frames else { return 0; };
+    // Reserve the gaps once for increasing, in-capacity batches.
+    // Restrict this to offsets already admissible at the original
+    // density, so the optimization cannot pre-authorize a sparse jump.
+    let old_len = slots.len();
+    let last = plan[plan.len() - 1].0.wrapping_sub(*base);
+    if plan.len() >= 2 && last >= old_len && last < slots.capacity()
+        && last < super::resident::MAX_SLOTS && last <= (*live + 1) * 16
+    {
+        slots.resize_with(last + 1, || None);
+    }
+    let mut batch = [const { None }; 15];
+    let prefix = if plan.len() >= 2 {
+        crate::mm::allocator::take_owner_run(&mut batch[..plan.len()])
+    } else { None };
+    // The warm batch owns every frame and its whole index span is
+    // already present. Keep capacity growth, single-frame allocations
+    // and partial reserve fallback out of this leaf walk. An occupied
+    // slot or PTE ends the run. Only installed owners are counted.
+    if let Some(clean) = prefix.filter(|_| last < slots.len()) {
+        let mut done = 0;
+        table.try_fill_private_run(plan[0], area.map_perm, |vpn| {
+            let slot = slots.get_mut(vpn.0.wrapping_sub(*base))?;
             if slot.is_some() { return None; }
-            let (frame, clean) = private_owner()?;
-            if !clean { zero_anon_frame(&frame); }
+            let frame = batch[done].take()?;
+            if done >= clean { zero_anon_frame(&frame); }
             let ppn = frame.range_ppn.start;
             *slot = Some(frame);
-            *live += 1;
-            left -= 1;
-            Some((ppn, if left == 0 { None } else { next() }))
+            done += 1;
+            Some((ppn, plan.get(done).copied()))
         }, |_page| {
             #[cfg(target_arch = "loongarch64")]
             invalidate_installed_pairs(_page, 1);
         });
+        *live += done;
+        if done < plan.len() && slots.len() != old_len {
+            let keep = if done == 0 { old_len } else {
+                old_len.max(plan[done - 1].0 - *base + 1)
+            };
+            slots.truncate(keep);
+        }
+        return done;
     }
+    let mut done = 0;
+    table.try_fill_private_run(plan[0], area.map_perm, |vpn| {
+        let offset = vpn.0.wrapping_sub(*base);
+        if offset >= super::resident::MAX_SLOTS { return None; }
+        if offset >= slots.len() {
+            if offset > (*live + 1) * 16 { return None; }
+            if offset >= slots.capacity() && !Resident::grow_slots(slots, offset + 1) {
+                return None;
+            }
+        } else if slots[offset].is_some() { return None; }
+        let (frame, clean) = match prefix {
+            Some(n) => (batch[done].take()?, done < n),
+            None => private_owner()?,
+        };
+        if !clean { zero_anon_frame(&frame); }
+        let ppn = frame.range_ppn.start;
+        if offset >= slots.len() {
+            slots.resize_with(offset, || None);
+            slots.push(Some(frame));
+        } else {
+            slots[offset] = Some(frame);
+        }
+        *live += 1;
+        done += 1;
+        Some((ppn, plan.get(done).copied()))
+    }, |_page| {
+        #[cfg(target_arch = "loongarch64")]
+        invalidate_installed_pairs(_page, 1);
+    });
+    if done != plan.len() {
+        // Revert only vacant padding. Neither a failed slot nor any
+        // later slot received an owner from this increasing plan.
+        let keep = if done == 0 { old_len } else {
+            old_len.max(plan[done - 1].0 - *base + 1)
+        };
+        slots.truncate(keep);
+    }
+    done
 }
 
 // Allocation headers often touch only separated pages in a growing
@@ -2818,14 +2992,50 @@ impl HeapWrites {
         }
     }
 
-    fn predict(&mut self, heap: &mut UserVmArea, table: &mut PageTable, limit: usize) {
-        if self.stride == 0 || self.cursor < heap.range_va.start.floor().0
-            || self.budget.left == 0 { return; }
+    // A stride alone need not force a full trap. The learned transition
+    // must actually target an interior page below this new break.
+    #[inline]
+    fn next_in(&self, limit: usize) -> Option<(usize, u8)> {
+        if self.stride == 0 || self.budget.left == 0 { return None; }
         let first = self.next[self.stride as usize];
-        if first & Self::CONFIDENT == 0 { return; }
+        if first & Self::CONFIDENT == 0 { return None; }
         let step = first & !Self::CONFIDENT;
         let page = self.cursor + step as usize;
-        if page + 1 >= limit { return; }
+        (page + 1 < limit).then_some((page, step))
+    }
+
+    // The normal break-extension path fills the tail before trying an
+    // interior stride. Only fill an existing hole here. A missed tail,
+    // exhausted reserve, stale stride or occupied PTE is harmless: the
+    // VMA has grown and a later real fault still owns the work.
+    #[inline(never)]
+    fn fill_cached_hole(&mut self, heap: &mut UserVmArea, table: &mut PageTable,
+        page: usize, step: u8)
+    {
+        if self.budget.left == 0 || self.cursor < heap.range_va.start.floor().0
+            || page + 1 >= heap.range_va.end.ceil().0 { return; }
+        let Resident::Linear { base, slots, live } = &mut heap.frames else { return };
+        let Some(slot) = slots.get_mut(page.wrapping_sub(*base)) else { return };
+        if slot.is_some() { return; }
+        let vpn = VirtPageNum(page);
+        if !table.try_fill_private(vpn, heap.map_perm, #[inline(always)] || {
+            let (frame, clean) = crate::mm::allocator::take_cached_owner()?;
+            if !clean { zero_anon_frame(&frame); }
+            let ppn = frame.range_ppn.start;
+            *slot = Some(frame);
+            *live += 1;
+            Some(ppn)
+        }) { return; }
+        #[cfg(target_arch = "loongarch64")]
+        invalidate_installed_pairs(vpn, 1);
+        self.budget.left -= 1;
+        self.cursor = page;
+        self.stride = step;
+    }
+
+    fn predict(&mut self, heap: &mut UserVmArea, table: &mut PageTable, limit: usize) {
+        if self.cursor < heap.range_va.start.floor().0 { return; }
+        let Some((page, step)) = self.next_in(limit) else { return; };
         // A small extension commonly fits one header. Avoid building a
         // batch or walking to a different table leaf in that case.
         let following = self.next[step as usize];
@@ -2841,38 +3051,37 @@ impl HeapWrites {
         self.fill_strides(heap, table, page, limit);
     }
 
-    // Walk the leaf only once. Predict the next stride only after the
-    // current frame is owned and initialized, never past the VMA or leaf.
+    // Keep predicted offsets local until the corresponding owners and
+    // translations have actually been installed. A miss ends speculation.
     #[inline(never)]
     fn fill_strides(&mut self, heap: &mut UserVmArea, table: &mut PageTable,
         first: usize, limit: usize)
     {
+        if !crate::mm::allocator::heap_allocator::metadata_headroom() {
+            self.budget = WriteBudget::default();
+            return;
+        }
         let end = (limit - 1).min((first | 511) + 1);
-        let complete = matches!(&heap.frames, Resident::Linear { .. })
-            && crate::mm::allocator::heap_allocator::metadata_headroom()
-            && table.try_fill_private_run(VirtPageNum(first), heap.map_perm, |page| {
-                if !heap.frames.prepare(page, 1) { return None; }
-                let Resident::Linear { base, slots, live } = &mut heap.frames else { return None };
-                let slot = &mut slots[page.0 - *base];
-                if slot.is_some() { return None; }
-                let (frame, clean) = private_owner()?;
-                if !clean { zero_anon_frame(&frame); }
-                let ppn = frame.range_ppn.start;
-                *slot = Some(frame);
-                *live += 1;
-
-                self.stride = (page.0 - self.cursor) as u8;
-                self.cursor = page.0;
-                self.budget.left -= 1;
-                let entry = self.next[self.stride as usize];
-                let next = self.cursor + (entry & !Self::CONFIDENT) as usize;
-                let more = self.budget.left != 0 && entry & Self::CONFIDENT != 0 && next < end;
-                Some((ppn, more.then_some(VirtPageNum(next))))
-            }, |_page| {
-                #[cfg(target_arch = "loongarch64")]
-                invalidate_installed_pairs(_page, 1);
-            });
-        if !complete { self.budget = WriteBudget::default(); }
+        let mut plan = [VirtPageNum(first); 15];
+        let mut len = 1;
+        let mut last = self.cursor;
+        while len < self.budget.left as usize {
+            let page = plan[len - 1].0;
+            let entry = self.next[page - last];
+            let next = page + (entry & !Self::CONFIDENT) as usize;
+            if entry & Self::CONFIDENT == 0 || next >= end { break; }
+            plan[len] = VirtPageNum(next);
+            last = page;
+            len += 1;
+        }
+        let done = install_sparse(heap, table, &plan[..len]);
+        if done != 0 {
+            let prev = if done == 1 { self.cursor } else { plan[done - 2].0 };
+            self.cursor = plan[done - 1].0;
+            self.stride = (self.cursor - prev) as u8;
+            self.budget.left -= done as u8;
+        }
+        if done != len { self.budget = WriteBudget::default(); }
     }
 }
 
@@ -2917,6 +3126,12 @@ fn zero_anon_frame(frame: &FrameTracker) {
             }
         }
     }
+    zero_anon_fallback(bytes);
+}
+
+// Keep the general zeroing loop out of each single-page provider.
+#[cfg_attr(not(feature = "smp"), inline(never))]
+fn zero_anon_fallback(bytes: &mut [u8]) {
     crate::utils::fast_zero(bytes);
 }
 
@@ -3008,9 +3223,12 @@ fn fill_anonymous_run(table: &mut PageTable, vpn: VirtPageNum, perm: MapPerm, wr
         // The VM owns the slots exclusively. Until publication they
         // contain only newly reserved frames, never old mappings.
         // Truncate on any PTE collision before reporting the live count.
-        if crate::mm::allocator::take_clean_run(slots) {
+        if let Some(clean) = crate::mm::allocator::take_owner_run(slots) {
             let installed = table.map_vacant_run(vpn, n, perm, true, |page| {
-                Some(slots[page.0 - vpn.0].as_ref()?.range_ppn.start)
+                let i = page.0 - vpn.0;
+                let frame = slots[i].as_ref()?;
+                if i >= clean { zero_anon_frame(frame); }
+                Some(frame.range_ppn.start)
             });
             if installed != n {
                 for uninstalled in &mut slots[installed..] { uninstalled.take(); }
@@ -3020,6 +3238,12 @@ fn fill_anonymous_run(table: &mut PageTable, vpn: VirtPageNum, perm: MapPerm, wr
     }
     let mut batch = [const { None }; 32];
     let initialized = crate::mm::allocator::reserve_fault_frames(&mut batch[..n]);
+    // The warm path has already paired the frames and owners above.
+    // On a cold pool avoid an IRQ guard and a failed lookup for every
+    // page. No ownership is assumed from this hint. On allocation
+    // failure retry the ordinary pool path with the original frame.
+    #[cfg(not(feature = "smp"))]
+    let cold = crate::mm::allocator::owner_pool_empty();
     table.map_vacant_run(vpn, n, perm, true, |page| {
         let i = page.0 - vpn.0;
         let frame = match batch[i].take() {
@@ -3027,6 +3251,16 @@ fn fill_anonymous_run(table: &mut PageTable, vpn: VirtPageNum, perm: MapPerm, wr
             None if i == 0 => FrameAllocator.alloc_tracker(1)?,
             None => return None,
         };
+        #[cfg(not(feature = "smp"))]
+        let frame = if cold {
+            match hal::util::smart_point::VacantStrong::try_reserve() {
+                Some(slot) => slot.initialize(frame),
+                None => crate::mm::allocator::try_page_owner(frame)?,
+            }
+        } else {
+            crate::mm::allocator::try_page_owner(frame)?
+        };
+        #[cfg(feature = "smp")]
         let frame = crate::mm::allocator::try_page_owner(frame)?;
         if i >= initialized { zero_anon_frame(&frame); }
         let ppn = frame.range_ppn.start;

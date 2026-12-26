@@ -210,42 +210,8 @@ __trap_repeat_checked:
     ld.d $t2, $sp, 14*8
     b .Lchecked_done
 
-    # IRQs and faults always take the full entry. A resident operation
-    # cannot sleep, fault in user pages, schedule or enable interrupts.
-    # Keep the interrupted sp in the scratch CSR and the trap frame
-    # pointer in a callee-saved register. The kernel continuation saved
-    # in this frame by __restore is not consumed on a hit.
-    .globl __trap_resident
-    .align 12
-__trap_resident:
-    csrwr $sp, KSAVE_CTX
-    st.d $t0, $sp, 12*8
-    st.d $t1, $sp, 13*8
-    csrrd $t0, ESTAT
-    bstrpick.d $t0, $t0, 21, 16
-    ori $t1, $zero, 11
-    bne $t0, $t1, .Lidentity_miss
-    ori $t0, $zero, 35
-    beq $a7, $t0, .Lresident_call
-    srli.d $t0, $a7, 1
-    ori $t1, $zero, 28
-    beq $t0, $t1, .Lresident_call
-    # lseek/read/write and positional read/write
-    addi.d $t0, $a7, -62
-    beqz $t0, .Lfile_seek
-    ori $t1, $zero, 1
-    beq $t0, $t1, .Lread_cached
-    ori $t1, $zero, 4             # includes readv
-    bltu $t0, $t1, .Lresident_call
-    addi.d $t0, $a7, -67
-    ori $t1, $zero, 2
-    bltu $t0, $t1, .Lresident_call
-    # sendto/recvfrom. The callback checks all six saved arguments.
-    addi.d $t0, $a7, -206
-    bltu $t0, $t1, .Lresident_call
-    ori $t0, $zero, 214
-    bne $a7, $t0, .Lidentity_miss
-.Lresident_call:
+    # Use the same user ABI for each bounded kernel callback.
+    .macro RESIDENT_SAVE
     st.d $s0, $sp, 23*8
     st.d $r1, $sp, 1*8
     st.d $r2, $sp, 2*8
@@ -279,7 +245,49 @@ __trap_resident:
     # The user a5 is saved above and restored on both exits.
     # Only the kernel trap-frame base supplies this pointer.
     addi.d $a5, $s0, {recipe}
+    .endm
+    # IRQs and faults always take the full entry. A resident operation
+    # cannot sleep, fault in user pages, schedule or enable interrupts.
+    # Keep the interrupted sp in the scratch CSR and the trap frame
+    # pointer in a callee-saved register. The kernel continuation saved
+    # in this frame by __restore is not consumed on a hit.
+    .globl __trap_resident
+    .align 12
+__trap_resident:
+    csrwr $sp, KSAVE_CTX
+    st.d $t0, $sp, 12*8
+    st.d $t1, $sp, 13*8
+    csrrd $t0, ESTAT
+    bstrpick.d $t0, $t0, 21, 16
+    ori $t1, $zero, 11
+    bne $t0, $t1, .Lidentity_miss
+    ori $t0, $zero, 35
+    beq $a7, $t0, .Lresident_unlink
+    ori $t0, $zero, 56
+    beq $a7, $t0, .Lresident_call
+    ori $t0, $zero, 57
+    beq $a7, $t0, .Lclose_created
+    # lseek/read/write and positional read/write
+    addi.d $t0, $a7, -62
+    beqz $t0, .Lfile_seek
+    # Only 63/64 and 67/68. Leave readv (65) to Rust.
+    addi.d $t0, $a7, -63
+    bstrins.d $t0, $zero, 2, 2
+    ori $t1, $zero, 2
+    bltu $t0, $t1, .Lfile_cached
+    ori $t0, $zero, 65
+    beq $a7, $t0, .Lresident_call
+    ori $t0, $zero, 66
+    beq $a7, $t0, .Lresident_call
+    # sendto/recvfrom. The callback checks all six saved arguments.
+    addi.d $t0, $a7, -206
+    bltu $t0, $t1, .Lresident_socket
+    ori $t0, $zero, 214
+    bne $a7, $t0, .Lidentity_miss
+.Lresident_call:
+    RESIDENT_SAVE
     bl __alpha_resident_io
+.Lresident_restore:
     ld.d $t0, $s0, 32*8
     csrwr $t0, PRMD
     ld.d $t1, $s0, 33*8
@@ -315,6 +323,32 @@ __trap_resident:
     ld.d $a0, $sp, 4*8
     b .Lidentity_miss
 
+.Lresident_unlink:
+    RESIDENT_SAVE
+    bl __alpha_resident_unlink
+    b .Lresident_restore
+
+# Pass the last two syscall arguments from the saved frame. RESIDENT_SAVE
+# uses their original registers for the syscall number and kernel recipe.
+.Lresident_socket:
+    RESIDENT_SAVE
+    ld.d $a6, $s0, 8*8
+    ld.d $a7, $s0, 9*8
+    bl __alpha_resident_socket
+    b .Lresident_restore
+    .purgem RESIDENT_SAVE
+
+# The same staged close as RV64. Preserve a0 on every miss.
+.Lclose_created:
+    ld.d $t0, $sp, {recipe}+8
+    ori $t1, $zero, {tmp_open}
+    bne $t0, $t1, .Lresident_call
+    ld.d $t0, $sp, {recipe}+{tmp_fd}
+    bne $a0, $t0, .Lidentity_miss
+    st.d $zero, $sp, {recipe}+8
+    move $a0, $zero
+    b .Lfile_done
+
 # Only an uninterrupted FILE_IO slice can own this offset address.
 .Lfile_seek:
     ld.d $t0, $sp, {recipe}+8
@@ -344,14 +378,18 @@ __trap_resident:
     csrwr $sp, KSAVE_CTX
     ertn
 
-    # Same scalar-only contract as RV64. Both pointers below are direct
-    # kernel aliases of non-overlapping RAM. Interrupts remain masked.
-.Lread_cached:
+    # Only the uninterrupted UP scalar FILE_IO recipe can pin these
+    # disjoint user and file frames. For writes Rust must first check
+    # the mount and flags, dirty the page and publish its data and EOF
+    # addresses. Page changes, aliases and holes go through Rust.
+.Lfile_cached:
     ld.d $t0, $sp, {recipe}+8
     ori $t1, $zero, {file_io}
     bne $t0, $t1, .Lresident_call
     ld.d $t0, $sp, {recipe}+40
-    bnez $t0, .Lresident_call
+    addi.d $t1, $a7, -63
+    andi $t1, $t1, 1
+    bne $t0, $t1, .Lresident_call
     ld.d $t0, $sp, {recipe}+72
     beqz $t0, .Lresident_call
     ld.d $t0, $sp, {recipe}
@@ -368,8 +406,20 @@ __trap_resident:
     andi $t0, $t0, 0xc0
     ori $t1, $zero, 0xc0
     bne $t0, $t1, .Lresident_call
+    ori $t0, $zero, 67
+    bltu $a7, $t0, .Lfile_current
+    ld.d $t0, $sp, {recipe}+64
+    bnez $t0, .Lresident_call         # read-only cache permits read, not pread
+    move $t0, $a3
+    b .Lfile_position
+.Lfile_current:
     ld.d $t0, $sp, {recipe}+48
     ld.d $t0, $t0, 0
+.Lfile_position:
+    add.d $t1, $t0, $a2
+    bltz $t1, .Lresident_call         # signed offset overflow
+    andi $t1, $a7, 1
+    beqz $t1, .Lfile_write
     ld.d $t1, $sp, {recipe}+80
     sub.d $t0, $t0, $t1
     ld.d $t1, $sp, {recipe}+88
@@ -382,6 +432,22 @@ __trap_resident:
     ld.d $t1, $sp, {recipe}+72
     add.d $t0, $t0, $t1
     ld.d $t1, $sp, {recipe}+24
+    b .Lfile_copy
+.Lfile_write:
+    ld.d $t1, $sp, {recipe}+88
+    bltu $t1, $t0, .Lresident_call     # absolute EOF, no holes
+    ld.d $t1, $sp, {recipe}+80
+    sub.d $t0, $t0, $t1
+    lu12i.w $t1, 1
+    sub.d $t1, $t1, $a2                  # armed length in 1..=PAGE_SIZE
+    bltu $t1, $t0, .Lresident_call
+    or $t1, $t0, $a1
+    andi $t1, $t1, 31
+    bnez $t1, .Lresident_call
+    ld.d $t1, $sp, {recipe}+96
+    add.d $t1, $t0, $t1
+    ld.d $t0, $sp, {recipe}+24
+.Lfile_copy:
     # Save all 256 bits of xr0 (including f0) in unused space below
     # the saved kernel stack pointer, aligned down. Never use user sp.
     st.d $t2, $sp, 14*8
@@ -410,10 +476,25 @@ __trap_resident:
     ld.d $t2, $sp, 14*8
     ld.d $t3, $sp, 15*8
     ld.d $t4, $sp, 16*8
+    ori $t0, $zero, 67
+    bgeu $a7, $t0, .Lfile_positioned
     ld.d $t0, $sp, {recipe}+48
     ld.d $t1, $t0, 0
     add.d $t1, $t1, $a2
     st.d $t1, $t0, 0
+    b .Lfile_size
+.Lfile_positioned:
+    add.d $t1, $a3, $a2                  # leave open-file offset untouched
+.Lfile_size:
+    andi $t0, $a7, 1
+    bnez $t0, .Lfile_complete
+    ld.d $t0, $sp, {recipe}+88
+    bgeu $t0, $t1, .Lfile_complete
+    st.d $t1, $sp, {recipe}+88
+    ld.d $t0, $sp, {recipe}+104
+    dbar 0
+    st.d $t1, $t0, 0
+.Lfile_complete:
     move $a0, $a2
     b .Lfile_done
 

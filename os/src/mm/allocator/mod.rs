@@ -3,7 +3,7 @@ mod frame_allocator;
 pub(crate) mod heap_allocator;
 pub(crate) use frame_allocator::{reserve_fault_frames, try_private_frame, try_short_run, try_page_owner};
 #[cfg(not(feature = "smp"))]
-pub(crate) use frame_allocator::{replenish_heap_owners, take_clean_run, take_cached_owner, exit_scrub_budget, release_exited, release_detached, release_private, scrub_idle_page};
+pub(crate) use frame_allocator::{owner_pool_empty, replenish_heap_owners, take_owner_run, take_cached_owner, exit_scrub_budget, release_exited, release_detached, release_private, scrub_idle_page};
 mod slab_allocator;
 
 #[allow(unused)]

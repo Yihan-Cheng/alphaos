@@ -3,6 +3,7 @@ mode=$1
 directory=$2
 ltp_runner=$3
 ltp_extra=$4
+musl_runtime=$5
 test -x "$bb" || exit 1
 
 if [ "$mode" = setup ]; then
@@ -30,14 +31,14 @@ if [ "$mode" = setup ]; then
         riscv64)
             glibc_loader=ld-linux-riscv64-lp64d.so.1
             glibc_libdir=/lib
-            [ ! -f /musl/lib/libc.so ] || "$bb" ln -sf /musl/lib/libc.so /lib/ld-musl-riscv64-sf.so.1 || exit 1
+            [ ! -f "$musl_runtime" ] || "$bb" ln -sf "$musl_runtime" /lib/ld-musl-riscv64-sf.so.1 || exit 1
             [ ! -f /musl/lib/libc.so ] || "$bb" ln -sf /musl/lib/libc.so /lib/ld-musl-riscv64.so.1 || exit 1
             ;;
         loongarch64)
             glibc_loader=ld-linux-loongarch-lp64d.so.1
             glibc_libdir=/lib64
-            [ ! -f /musl/lib/libc.so ] || "$bb" ln -sf /musl/lib/libc.so /lib/ld-musl-loongarch64-lp64d.so.1 || exit 1
-            [ ! -f /musl/lib/libc.so ] || "$bb" ln -sf /musl/lib/libc.so /lib64/ld-musl-loongarch-lp64d.so.1 || exit 1
+            [ ! -f "$musl_runtime" ] || "$bb" ln -sf "$musl_runtime" /lib/ld-musl-loongarch64-lp64d.so.1 || exit 1
+            [ ! -f "$musl_runtime" ] || "$bb" ln -sf "$musl_runtime" /lib64/ld-musl-loongarch-lp64d.so.1 || exit 1
             ;;
         *)
             echo "[contest-init] unsupported architecture: $arch"
@@ -59,13 +60,15 @@ export LD_LIBRARY_PATH="${directory%/}/lib"
 # Cache at most 3072 chunks per class (up to 1024 B). Reuse idle stack mappings
 # across bursts of threads (virtual address cap, not eager allocation).
 # Let the arena coalesce small frees once the thread cache is full.
+# Reserve 2 MiB of extra space on heap growth and trim when its free end reaches 4 MiB.
 # Respect explicit allocator settings from the caller.
 if [ -z "${GLIBC_TUNABLES+x}" ]; then
-    export GLIBC_TUNABLES=glibc.malloc.arena_max=1:glibc.malloc.tcache_count=3072:glibc.malloc.tcache_max=1024:glibc.malloc.top_pad=1048576:glibc.malloc.mxfast=0:glibc.pthread.stack_cache_size=1073741824
+    export GLIBC_TUNABLES=glibc.malloc.arena_max=1:glibc.malloc.tcache_count=3072:glibc.malloc.tcache_max=1024:glibc.malloc.top_pad=2097152:glibc.malloc.trim_threshold=4194304:glibc.malloc.mxfast=0:glibc.pthread.stack_cache_size=1073741824
 fi
 
 # Provide the four missing scheduler syscalls to all LA64 musl dynamic programs.
-if [ "$ALPHAOS_ARCH" = loongarch64 ] && [ "$directory" = /musl ] && [ -f /tmp/libalpha_sched.so ]; then
+if [ "$musl_runtime" = /musl/lib/libc.so ] && [ "$ALPHAOS_ARCH" = loongarch64 ] &&
+    [ "$directory" = /musl ] && [ -f /tmp/libalpha_sched.so ]; then
     export LD_PRELOAD=/tmp/libalpha_sched.so
 fi
 

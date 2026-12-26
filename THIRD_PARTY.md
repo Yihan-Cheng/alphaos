@@ -74,3 +74,7 @@ GNU 官方说明区分 GPLv2-only 与允许后续版本的情形：[许可兼容
 11/06定位与G-B1：s4_diagnostics的C原始计数观察、真实Inode同步夹具和只读寄存器/队列诊断，以及s4_gb1的双架构用户态单页程序/权限轨迹均为新写隔离验证代码；复用既有HAL切换、页表/TLB和lwext4接口。MMIO重置结论依据保留的原DeviceManager及锁定virtio-drivers Drop源码，没有修改vendor或生产发现流程。QEMU内建trace/blkdebug仅作测试，原始命令、配置、源码manifest/diff和失败尝试在sync_startup_diagnosis/gb1_single_page证据中；来源/许可待审项保持。
 
 11/10局部修复与真实用户态G-B1/B2/B3接线：s4_file_sync增加显式挂载元数据提交C函数alpha_mount_commit及Rust Superblock方法，修改DeviceManager为单次分类移交transport，增加支持5轮读写/别名的真实用户态程序user.c。私有修改仅应用于隔离测试副本，保留原作者及许可证头；完整差异与源码指纹在file_sync_repaired证据中；生产源码保持原样，现有wrapper许可核对缺口继续保留。
+
+### musl 1.2.5
+
+[上游源码](https://musl.libc.org/releases/musl-1.2.5.tar.gz)原包保存在 `third_party/musl-1.2.5.tar.gz`。MIT 许可和各文件声明见 `third_party/musl-COPYRIGHT` 和原包。构建脚本校验 SHA-256，应用 `third_party/musl-alphaos.patch` 后离线编译。AlphaOS 修改了标准流整块读写、单段系统调用、对齐复制和四个调度接口。动态解释器适用于 RV64 LP64 和 LA64 LP64D。设置 `ALPHAOS_USE_MUSL_RT=0` 可使用镜像原有的运行库。

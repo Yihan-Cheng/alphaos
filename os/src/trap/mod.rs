@@ -57,6 +57,8 @@ pub(crate) enum PendingTrap {
     // not build and then unpack an entire stream continuation to do so.
     #[cfg(not(feature = "smp"))]
     Pipe(Arc<crate::fs::pipefs::PipeFile>, crate::mm::UserSliceRaw<u8>),
+    #[cfg(not(feature = "smp"))]
+    Futex(crate::syscall::futex::FutexHashKey),
     Interrupted,
     #[cfg(not(feature = "smp"))]
     Delivered,
@@ -99,7 +101,15 @@ mod fast_nr {
 pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>, a0: usize) -> Option<PendingTrap> {
     set_kernel_trap_entry();
     #[cfg(not(feature = "smp"))]
-    { task.get_trap_cx().repeat.kind = 0; }
+    {
+        let hint = &mut task.get_trap_cx().repeat;
+        // Always normalize the one-entry UP descriptor before *any*
+        // observer, including signal/IRQ processing or another syscall.
+        if hint.kind == hal::trap::Repeat::TMP_OPEN {
+            crate::syscall::fs::publish_tmp(task, hint);
+        }
+        hint.kind = 0;
+    }
     let trap_type = TrapType::get();
     unsafe { Instruction::enable_interrupt() };
     if !matches!(trap_type, TrapType::Syscall) {
@@ -164,13 +174,22 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>, a0: usize) -> Option
         nr::SYSCALL_FSTAT => sc::fs::fstat_from(task, a0, cx.syscall_arg_nth(1)),
         nr::SYSCALL_FSTATAT => sc::sys_fstatat(a0 as isize, cx.syscall_arg_nth(1) as *const u8, cx.syscall_arg_nth(2), cx.syscall_arg_nth(3) as i32),
         // Thread creation and teardown are synchronous. Keep vfork
-        // and sleeping futex operations in their original futures.
+        // and timed futex operations in their original futures.
         nr::SYSCALL_EXIT => sc::sys_exit(a0 as i32),
         nr::SYSCALL_EXIT_GROUP => sc::sys_exit_group(a0 as i32),
         nr::SYSCALL_CLONE if a0 as u64 & sc::CloneFlags::VFORK.bits() == 0 => sc::sys_clone_sync(
             a0 as u64, cx.syscall_arg_nth(1).into(), VirtAddr(cx.syscall_arg_nth(2)),
             VirtAddr(cx.syscall_arg_nth(3)), VirtAddr(cx.syscall_arg_nth(4))),
         nr::SYSCALL_SET_ROBUST_LIST => sc::futex::sys_set_robust_list(a0 as _, cx.syscall_arg_nth(1)),
+        #[cfg(not(feature = "smp"))]
+        nr::SYSCALL_FUTEX if sc::futex::is_untimed_wait(cx.syscall_arg_nth(1) as i32, cx.syscall_arg_nth(3)) => {
+            match sc::futex::start_wait(task, a0, cx.syscall_arg_nth(1) as i32,
+                cx.syscall_arg_nth(2) as u32, cx.syscall_arg_nth(5) as u32)
+            {
+                Ok(key) => return Some(PendingTrap::Futex(key)),
+                Err(err) => Err(err),
+            }
+        }
         nr::SYSCALL_FUTEX => match sc::futex::try_fast(a0, cx.syscall_arg_nth(1) as i32,
             cx.syscall_arg_nth(2) as u32, cx.syscall_arg_nth(3)) {
             Some(result) => result,
@@ -349,6 +368,16 @@ pub(crate) async fn handle_pending_trap(work: PendingTrap) -> bool {
             current_task().unwrap().get_trap_cx().set_ret_nth(0, result as usize);
             return result == -SysError::EINTR.code();
         }
+        #[cfg(not(feature = "smp"))]
+        PendingTrap::Futex(key) => {
+            // The standalone user_trap_handler has no scheduler slice.
+            crate::utils::suspend_now().await;
+            let task = current_task().unwrap();
+            let result = crate::syscall::futex::finish_wait(task, key)
+                .unwrap_or_else(|err| -err.code());
+            task.get_trap_cx().set_ret_nth(0, result as usize);
+            return result == -SysError::EINTR.code();
+        }
         PendingTrap::Stream(op) => {
             let result = op.resume().await.unwrap_or_else(|err| -err.code());
             current_task().unwrap().get_trap_cx().set_ret_nth(0, result as usize);
@@ -489,6 +518,7 @@ pub fn trap_return(task: &TaskControlBlock, repeat_identity: bool, allow_checked
         // reads/writes. Each hit checks the current fd, VM and cache anew.
         let resident = allow_checked && match hint.kind {
             Repeat::HEAP_GROW => cx.syscall_id() == fast_nr::SYSCALL_BRK,
+            Repeat::TMP_IOV => cx.syscall_id() == fast_nr::SYSCALL_WRITEV,
             Repeat::LOCAL_IO => matches!(cx.syscall_id(),
                 fast_nr::SYSCALL_SENDTO | fast_nr::SYSCALL_RECVFROM),
             Repeat::FILE_IO => matches!(cx.syscall_id(),
@@ -513,8 +543,6 @@ pub fn trap_return(task: &TaskControlBlock, repeat_identity: bool, allow_checked
                     cx.repeat.extra = 0;
                     cx.repeat.data[2] = 0; // directory and credentials
                     cx.repeat.data[7] = 0; // unlink admission
-                    cx.repeat.data[12] = 0; // no same-slice tmpfs description
-                    cx.repeat.data[11] = 0; // no fresh writable tmpfs fd
                     cx.repeat.data[8] = 0; // coarse filesystem timestamp
                 }
                 unsafe { hal::trap::set_resident_entry(); }

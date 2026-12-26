@@ -39,8 +39,11 @@ export ALPHAOS_MKFS_EXT="$native/mkfs-ext"
   -I"$lwext4/include" -I"$native/include" -I"$lwext4/blockdev/linux" \
   user/src/mkfs_ext.c "$lwext4/blockdev/linux/file_dev.c" "$native/src/liblwext4.a" \
   -o "$ALPHAOS_MKFS_EXT"
-unset ALPHAOS_SCHED_COMPAT
-if [[ "$arch" == loongarch64 ]]; then
+unset ALPHAOS_SCHED_COMPAT ALPHAOS_MUSL_RT
+if [[ ${ALPHAOS_USE_MUSL_RT:-1} == 1 ]]; then
+  export ALPHAOS_MUSL_RT="$native/alphaos-musl.so"
+  bash automation/build_musl.sh "$arch"
+elif [[ "$arch" == loongarch64 ]]; then
   export ALPHAOS_SCHED_COMPAT="$native/libalpha_sched.so"
   "$ALPHAOS_NATIVE_CC" -Os -fPIC -shared -nostdlib -Wl,-soname,libalpha_sched.so \
     -Wl,--hash-style=both -o "$ALPHAOS_SCHED_COMPAT" user/src/sched_compat.c

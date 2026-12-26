@@ -87,6 +87,14 @@ impl TmpInode {
         self.cache.call_once(|| {
             #[cfg(not(feature = "smp"))]
             self.private_leaf.store(false, core::sync::atomic::Ordering::Relaxed);
+            // Defer the ordered map while an unmetered file grows by
+            // sequential appends. A sparse write, a hole or a request for
+            // the ordered index materializes the same Page objects once.
+            #[cfg(not(feature = "smp"))]
+            let cache = if self.memfd.is_none() && self.quota.is_none() {
+                Arc::new(PageCache::new_dense())
+            } else { Arc::new(PageCache::new()) };
+            #[cfg(feature = "smp")]
             let cache = Arc::new(PageCache::new());
             if let Some(mut run) = first.take() {
                 self.materialize(&run);
@@ -104,12 +112,12 @@ impl TmpInode {
                     let frame = crate::mm::FrameTracker::new_in(start..start+1, crate::mm::allocator::FrameAllocator);
                     let page = Page::from_frame(offset, frame);
                     page.set_dirty();
-                    cache.insert_page(offset, page);
+                    cache.push_initial(offset, page);
                     offset += PAGE_SIZE;
                 }
                 let page = Page::from_frame(offset, run);
                 page.set_dirty();
-                cache.insert_page(offset, page);
+                cache.push_initial(offset, page);
                 cache.update_end(size);
             }
             cache
@@ -118,12 +126,12 @@ impl TmpInode {
 
     fn allocated_pages(&self) -> usize {
         if let Some(cache) = self.cache.get() {
-            return cache.get_pages().rlock().len();
+            return cache.resident_count();
         }
         let first = self.first.lock();
         self.cache.get().map_or_else(|| first.as_ref().map_or(0, |run|
             run.range_ppn.end.0 - run.range_ppn.start.0),
-            |cache| cache.get_pages().rlock().len())
+            |cache| cache.resident_count())
     }
 
     /// create a new tmp inode
@@ -175,6 +183,18 @@ impl TmpInode {
             && self.memfd.is_none() && self.extras.get_mut().is_none());
         *self.inner.nlink.get_mut() = 0;
         Some(self.first.get_mut().take())
+    }
+
+    // The private UP unlink already owns the inode and has reserved its
+    // destination. Release the backing extent in place, without moving a
+    // nested Option<FrameTracker> through the directory commit. The same
+    // detach as retire_leaf handles empty files and all short run sizes.
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    pub(in crate::fs) fn retire_last_link(&mut self) -> bool {
+        if *self.inner.nlink.get_mut() != 1 || !self.retire_leaf() { return false; }
+        *self.inner.nlink.get_mut() = 0;
+        true
     }
 
     #[cfg(not(feature = "smp"))]
@@ -463,6 +483,45 @@ impl TmpInode {
         (cache.end() == self.inner.size()).then_some(cache.as_ref())
     }
 
+    // A buffered writev can fill the last page and extend into a fresh one.
+    // Require an already indexed frame with no user mapping. Otherwise
+    // the first write could change the source of the second fragment.
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(super) fn append_pair_in_page(&self, pos: usize, left: &[u8], right: &[u8])
+        -> Option<usize>
+    {
+        let within = pos % PAGE_SIZE;
+        let n = left.len().checked_add(right.len())?;
+        if self.memfd.is_some() || self.quota.is_some()
+            || self.inner.size() != pos { return None; }
+        let end = pos.checked_add(n)?;
+        if n > PAGE_SIZE - within {
+            // A first crossing can still be backed by a private extent.
+            // Promote before trying the pair, or its first fragment alone
+            // could cause write_slow to materialize the ordered map.
+            if n > PAGE_SIZE || self.inode_type() != InodeMode::FILE { return None; }
+            let written = self.page_cache().append_split(pos, left, right)?;
+            self.inner.set_size(end);
+            return Some(written);
+        }
+        let cache = self.readable_cache()?;
+        let written = cache.with_indexed_run(pos, 1, |pages| {
+            let Some(page) = pages[0].as_ref() else { return 0; };
+            if page.frame.get_owners() != 1 { return 0; }
+            let data = page.frame.range_ppn.get_slice_mut::<u8>();
+            let (a, b) = data[within..within + n].split_at_mut(left.len());
+            crate::utils::fast_copy(a, left);
+            crate::utils::fast_copy(b, right);
+            page.set_dirty();
+            n
+        })?;
+        if written == 0 { return None; }
+        cache.update_end(end);
+        self.inner.set_size(end);
+        Some(written)
+    }
+
     pub fn read_cached(&self, offset: usize, buf: &mut [u8]) -> usize {
         let size = self.inner.size();
         if offset >= size || buf.is_empty() {
@@ -527,7 +586,7 @@ impl TmpInode {
 
     #[cfg(not(feature = "smp"))]
     #[inline(always)]
-    pub(super) fn try_write_resident(&self, buf: &[u8], copy: usize) -> bool {
+    pub(crate) fn try_write_resident(&self, buf: &[u8], copy: usize) -> bool {
         self.private_leaf.load(core::sync::atomic::Ordering::Relaxed)
             && self.inner.size() == 0 && self.try_first_write(buf, copy)
     }
@@ -695,6 +754,22 @@ impl TmpInode {
             }
         }
         let cache = self.page_cache();
+        // Keep the dense index when a single fragment straddles EOF's
+        // last page. This also handles a writev with one empty piece.
+        #[cfg(not(feature = "smp"))]
+        if self.memfd.is_none() && quota.is_none() && offset == self.inner.size()
+            && buf.len() <= PAGE_SIZE
+        {
+            let appended = if offset % PAGE_SIZE == 0 {
+                cache.append_page(offset, buf)
+            } else {
+                cache.append_split(offset, buf, &[])
+            };
+            if let Some(n) = appended {
+                self.inner.set_size(offset + n);
+                return Ok(n);
+            }
+        }
         let mut pages = cache.get_pages().wlock();
         #[cfg(not(feature = "smp"))]
         let mut last_insert = None;

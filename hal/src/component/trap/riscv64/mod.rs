@@ -17,6 +17,8 @@ core::arch::global_asm!(include_str!("trap.S"),
     extended = const super::Repeat::EXTENDED_ATTR,
     ready_set = const super::Repeat::READY_SET,
     file_io = const super::Repeat::FILE_IO,
+    tmp_open = const super::Repeat::TMP_OPEN,
+    tmp_fd = const core::mem::offset_of!(super::Repeat, data) + 12 * size_of::<usize>(),
 );
 
 

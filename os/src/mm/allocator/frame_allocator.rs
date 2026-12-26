@@ -462,29 +462,103 @@ mod page_owners {
         // Drop publishes the initialized prefix under the pool lock.
     }
 
-    // Pull a complete batch only when every page is already scrubbed
-    // and every owner is available. As in take_cached_owner, always lock
-    // POOL before FRAME_ALLOCATOR. Nothing allocates or releases memory
-    // under the locks. On a miss, leave the caller's array unchanged.
+    // Dense fault-around may miss the owner pool on a cold heap.
+    // An empty snapshot lets the caller attempt direct allocation
+    // until the end of this one bounded run. No storage is borrowed
+    // from the pool and failure still takes the ordinary retry path.
+    #[inline(always)]
+    pub(crate) fn owner_pool_empty() -> bool { POOL.lock().n == 0 }
+
+    // Pair an equal length slice of owners and pages. No cursor needs
+    // to survive the transitions between clean, cached and fresh pages.
+    #[inline(always)]
+    fn attach_run(out: &mut [Option<StrongArc<FrameTracker>>],
+        owners: &mut [Option<VacantStrong<FrameTracker>>], numbers: impl Iterator<Item = usize>)
+    {
+        debug_assert_eq!(out.len(), owners.len());
+        for ((dst, owner), page) in out.iter_mut().zip(owners).zip(numbers) {
+            let start = super::PhysPageNum(page);
+            let frame = FrameTracker::new_in(start..start + 1, super::FrameAllocator);
+            *dst = Some(owner.take().expect("occupied page owner slot").initialize(frame));
+        }
+    }
+
+    // Reserve a bounded run and its owners together. The return value is
+    // the length of the already zeroed prefix. All other pages are dirty,
+    // including fresh RAM. No reclaim/bitmap work or drops under either
+    // lock. Failure consumes nothing so the ordinary fault path can retry.
     #[inline(never)]
-    pub(crate) fn take_clean_run(out: &mut [Option<StrongArc<FrameTracker>>]) -> bool {
+    pub(crate) fn take_owner_run(out: &mut [Option<StrongArc<FrameTracker>>]) -> Option<usize> {
         let count = out.len();
         debug_assert!((2..=32).contains(&count) && out.iter().all(Option::is_none));
         let mut pool = POOL.lock();
-        let Some(base) = pool.n.checked_sub(count) else { return false; };
+        let base = pool.n.checked_sub(count)?;
         let mut a = super::FRAME_ALLOCATOR.lock();
-        if a.last < 16384 + count || a.clean_len < count { return false; }
-        let first = a.clean_len - count;
+        if a.last < 16384 + count { return None; }
+        let clean = count.min(a.clean_len);
+        let cached = (count - clean).min(a.cache_len);
+        let fresh = count - clean - cached;
+        if fresh > a.range.end.0 - a.next { return None; }
+        let top = a.clean_len - clean;
+        let split = a.cache_len - cached;
         let owners = &mut pool.entries[base..base + count];
-        for ((dst, owner), &page) in out.iter_mut().zip(owners).zip(&a.clean[first..a.clean_len]) {
-            let start = super::PhysPageNum(page);
-            let frame = FrameTracker::new_in(start..start + 1, super::FrameAllocator);
-            *dst = Some(owner.take().unwrap().initialize(frame));
+        let (cleared, dirty) = out.split_at_mut(clean);
+        let (clean_slots, dirty_slots) = owners.split_at_mut(clean);
+        if clean != 0 {
+            attach_run(cleared, clean_slots, a.clean[top..a.clean_len].iter().copied());
+        }
+        if clean < count {
+            let (recycled, virgin) = dirty.split_at_mut(cached);
+            let (cached_slots, fresh_slots) = dirty_slots.split_at_mut(cached);
+            if cached != 0 {
+                attach_run(recycled, cached_slots, a.free_cache[split..a.cache_len].iter().copied());
+            }
+            if fresh != 0 {
+                attach_run(virgin, fresh_slots, a.next..a.next + fresh);
+            }
         }
         pool.n = base;
-        a.clean_len = first;
+        a.clean_len = top;
+        a.cache_len = split;
+        a.next += fresh;
         a.last -= count;
-        true
+        Some(clean)
+    }
+
+    // Return a bounded prefix directly to both LIFOs. Keep the
+    // allocation lock order (owner pool, then frame stack). A final
+    // reference transfers its storage and its single frame together.
+    // Shared releases only decrement their count. Stop *before* taking
+    // a multi-page tracker or exhausting either stack: the caller drops
+    // both guards before invoking the original general return path.
+    #[inline]
+    pub(super) fn return_pairs(slots: &mut [Option<StrongArc<FrameTracker>>]) -> usize {
+        let mut pool = POOL.lock();
+        let mut frames = super::FRAME_ALLOCATOR.lock();
+        let n = slots.len().min(32).min(MAX - pool.n)
+            .min(super::FRAME_CACHE_CAP - frames.cache_len);
+        let base = pool.n;
+        let first = frames.cache_len;
+        let mut released = 0;
+        let mut consumed = 0;
+        for slot in &mut slots[..n] {
+            if let Some(owner) = slot {
+                if owner.range_ppn.end.0 != owner.range_ppn.start.0 + 1 { break; }
+                if let Some((frame, empty)) = slot.take().unwrap().into_vacant() {
+                    // All entries beyond pool.n are vacant. Neither
+                    // transfer can invoke allocation, deallocation or I/O.
+                    debug_assert!(pool.entries[base + released].is_none());
+                    pool.entries[base + released] = Some(empty);
+                    frames.free_cache[first + released] = frame.leak().start.0;
+                    released += 1;
+                }
+            }
+            consumed += 1;
+        }
+        pool.n = base + released;
+        frames.cache_len = first + released;
+        frames.last += released;
+        consumed
     }
 
     // One free frame and one recycled owner. Keep both counters intact
@@ -531,7 +605,7 @@ mod page_owners {
 }
 
 #[cfg(not(feature = "smp"))]
-pub(crate) use page_owners::{take_clean_run, try_page_owner, take_cached_owner, replenish_heap_owners};
+pub(crate) use page_owners::{owner_pool_empty, take_owner_run, try_page_owner, take_cached_owner, replenish_heap_owners};
 
 #[cfg(feature = "smp")]
 #[inline(always)]
@@ -544,7 +618,20 @@ pub(crate) fn try_page_owner(frame: FrameTracker) -> Option<hal::util::smart_poi
 /// reach the free stack. Do not call Drop or the heap under the frame lock.
 #[cfg(not(feature = "smp"))]
 #[inline(never)]
-pub(crate) fn release_detached(slots: &mut [Option<hal::util::smart_point::StrongArc<FrameTracker>>]) {
+pub(crate) fn release_detached(mut slots: &mut [Option<hal::util::smart_point::StrongArc<FrameTracker>>]) {
+    while !slots.is_empty() {
+        let n = page_owners::return_pairs(slots);
+        if n == 0 { return release_unpaired(slots); }
+        slots = &mut slots[n..];
+    }
+}
+
+// The caches may be full, or the first tracker may describe a run.
+// Keep bitmap return, ordinary drops and the overflow buffers off the
+// common stack. No allocator lock from return_pairs survives this call.
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+fn release_unpaired(slots: &mut [Option<hal::util::smart_point::StrongArc<FrameTracker>>]) {
     const BATCH: usize = 32;
     let mut pages = [0usize; BATCH];
     let mut retired = page_owners::Retired::new();

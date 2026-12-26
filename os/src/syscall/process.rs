@@ -530,35 +530,50 @@ fn clone_task(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, child_tid: Virt
         // Fork may have just revoked write access. Resolve COW after
         // cloning, while holding the VM lock until the final store.
         let mut vm = task.get_vm_space().lock();
-        let parent_out = if flags.contains(CloneFlags::PARENT_SETTID) {
+        let _sum = SumGuard::new();
+        if flags.contains(CloneFlags::PARENT_SETTID) {
             if parent_tid.0 == 0 || parent_tid.0 & 3 != 0 {
                 return Err(SysError::EFAULT);
             }
-            Some(UserPtrRaw::new(parent_tid.0 as *mut u32)
-                .ensure_write(&mut vm).ok_or(SysError::EFAULT)?)
-        } else {
-            None
-        };
+            // Thread libraries commonly point parent_tid into fresh TLS.
+            // Check that one aligned word without evicting the VM's saved
+            // write ranges for the caller's stack. No translation or alias
+            // is retained. The same lock covers the eventual user store.
+            #[cfg(not(feature = "smp"))]
+            let resident = flags.contains(CloneFlags::VM)
+                && vm.resident_buffer(parent_tid.0, size_of::<u32>(), true).is_some();
+            #[cfg(feature = "smp")]
+            let resident = false;
+            if !resident {
+                // Includes COW, lazy faults, missing access or dirty bits
+                // and non-leaf mappings. No TID has been published yet.
+                vm.ensure_write_page(parent_tid.0).map_err(|_| SysError::EFAULT)?;
+            }
+        }
         if flags.contains(CloneFlags::CHILD_SETTID) {
             if child_tid.0 == 0 || child_tid.0 & 3 != 0 {
                 return Err(SysError::EFAULT);
             }
             if flags.contains(CloneFlags::VM) {
-                UserPtrRaw::new(child_tid.0 as *mut u32)
-                    .ensure_write(&mut vm).ok_or(SysError::EFAULT)?.write(tid as u32);
+                vm.ensure_write_page(child_tid.0).map_err(|_| SysError::EFAULT)?;
+                // SAFETY: the aligned u32 fits one checked page in
+                // this shared VM. Keep its lock through the store.
+                unsafe { (child_tid.0 as *mut u32).write(tid as u32); }
             } else {
                 // The current page table is still the parent's. Use the
                 // detached child's own resolved page through the direct
                 // mapping. An aligned u32 cannot cross the page boundary.
                 let mut child_vm = child.get_vm_space().lock();
-                child_vm.ensure_access(child_tid, size_of::<u32>(), crate::mm::vm::PageFaultAccessType::WRITE)
+                child_vm.ensure_write_page(child_tid.0)
                     .map_err(|_| SysError::EFAULT)?;
                 let addr = child_vm.translate_va(child_tid).ok_or(SysError::EFAULT)?;
                 unsafe { addr.get_ptr::<u32>().write(tid as u32); }
             }
         }
-        if let Some(out) = parent_out {
-            out.write(tid as u32);
+        if flags.contains(CloneFlags::PARENT_SETTID) {
+            // SAFETY: the aligned parent word was checked above and
+            // remains locked. Both destinations have now succeeded.
+            unsafe { (parent_tid.0 as *mut u32).write(tid as u32); }
         }
     }
     if flags.contains(CloneFlags::CHILD_CLEARTID) {
