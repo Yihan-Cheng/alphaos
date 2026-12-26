@@ -163,11 +163,13 @@ impl RingBuffer {
             self.used = buf.len();
             return self.used;
         }
-        // Bytes before head are available only after wrapping. A
-        // contiguous append here fits the allocated and logical limits.
+        // After wrap the writable interval ends at head. Keep whole
+        // messages on the contiguous path on either side of the ring.
+        let cap = self.arr.len();
         let end = self.head + self.used;
-        if end <= self.arr.len() && buf.len() <= self.arr.len() - end {
-            copy_segment(&mut self.arr[end..end + buf.len()], buf);
+        let (tail, stop) = if end >= cap { (end - cap, self.head) } else { (end, cap) };
+        if buf.len() <= stop - tail {
+            copy_segment(&mut self.arr[tail..tail + buf.len()], buf);
             self.used += buf.len();
             return buf.len();
         }

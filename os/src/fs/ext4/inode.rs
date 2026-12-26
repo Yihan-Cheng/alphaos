@@ -343,6 +343,16 @@ impl Ext4Inode {
     #[cfg(not(feature = "smp"))]
     #[inline(always)]
     pub(super) unsafe fn resident_transfer(&self, offset: usize, ram: usize, len: usize, write: bool) -> Option<()> {
+        unsafe { self.transfer_with_window(offset, ram, len, write, None) }
+    }
+
+    // A window belongs to one uninterrupted UP write/seek sequence. A
+    // full trap discards it before anything can change the VM or cache.
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    pub(super) unsafe fn transfer_with_window(&self, offset: usize, ram: usize, len: usize,
+        write: bool, window: Option<&mut [usize]>) -> Option<()>
+    {
         if write && self.mount_flags.as_ref()?.load(Ordering::Acquire)
             & crate::fs::vfs::fstype::MountFlags::MS_RDONLY.bits() != 0 { return None; }
         if write && offset % PAGE_SIZE == 0 && offset == self.cache.end()
@@ -351,9 +361,16 @@ impl Ext4Inode {
             // SAFETY: the descriptor entry pins one readable RAM fragment.
             // Append can only populate a fresh frame, disjoint from src.
             let src = unsafe { core::slice::from_raw_parts(ram as *const u8, len) };
-            if self.cache.append_resident(offset, src).is_some() { return Some(()); }
+            if let Some(page) = self.cache.append_resident(offset, src) {
+                if let Some(words) = window {
+                    words[0] = page as usize;
+                    words[1] = offset;
+                    words[2] = offset + len;
+                }
+                return Some(());
+            }
         }
-        unsafe { self.cache.transfer_one(offset, ram, len, write) }
+        unsafe { self.cache.transfer_window(offset, ram, len, write, window) }
     }
 
     #[cfg(not(feature = "smp"))]

@@ -218,20 +218,12 @@ impl TrapContextHal for TrapContext {
     // }
 }
 
-impl FloatContextHal for FloatContext {
-    fn new() -> Self {
-        // First FP use must not see registers left by a previous task.
-        Self { need_restore: 1, ..unsafe { core::mem::zeroed() } }
-    }
-
-    fn save(&mut self) {
-        if self.need_save == 0 {
-            return;
-        }
-        self.need_save = 0;
-        //warn!("FP save");
-        let last_fpe = register::euen::read().fpe();
-        register::euen::set_fpe(true);
+impl FloatContext {
+    // Safety: FP enabled, current task owns the registers, and base
+    // addresses the complete aligned kernel or pinned user FP image.
+    // The signal ABI puts FCC before FCSR. FloatContext reverses them.
+    #[inline(always)]
+    pub(crate) unsafe fn spill_fp<const SIGNAL: bool>(base: *mut u8) {
         unsafe {
             let mut _t: usize = 1; // as long as not x0
             core::arch::asm!("
@@ -268,47 +260,37 @@ impl FloatContextHal for FloatContext {
                 fst.d $f30, {0}, 30*8
                 fst.d $f31, {0}, 31*8
                 movfcsr2gr {1}, $fcsr0
-                st.w  {1}, {0}, 32*8
+                st.w  {1}, {0}, {csr}
                 movcf2gr {1}, $fcc0
-                st.b {1}, {0}, 33*8+0
+                st.b {1}, {0}, {fcc}+0
                 movcf2gr {1}, $fcc1
-                st.b {1}, {0}, 33*8+1
+                st.b {1}, {0}, {fcc}+1
                 movcf2gr {1}, $fcc2
-                st.b {1}, {0}, 33*8+2
+                st.b {1}, {0}, {fcc}+2
                 movcf2gr {1}, $fcc3
-                st.b {1}, {0}, 33*8+3
+                st.b {1}, {0}, {fcc}+3
                 movcf2gr {1}, $fcc4
-                st.b {1}, {0}, 33*8+4
+                st.b {1}, {0}, {fcc}+4
                 movcf2gr {1}, $fcc5
-                st.b {1}, {0}, 33*8+5
+                st.b {1}, {0}, {fcc}+5
                 movcf2gr {1}, $fcc6
-                st.b {1}, {0}, 33*8+6
+                st.b {1}, {0}, {fcc}+6
                 movcf2gr {1}, $fcc7
-                st.b {1}, {0}, 33*8+7
-            ", 
-            in(reg) self,
-            inout(reg) _t
+                st.b {1}, {0}, {fcc}+7
+            ",
+            in(reg) base,
+            inout(reg) _t,
+            csr = const if SIGNAL { 33*8 } else { 32*8 },
+            fcc = const if SIGNAL { 32*8 } else { 33*8 },
             );
         }
-        register::euen::set_fpe(last_fpe);
     }
 
-    #[inline]
-    fn restore(&mut self) {
-        if self.need_restore == 0 {
-            return;
-        }
-        #[cfg(not(feature = "smp"))]
-        let cpuid = 0;
-        #[cfg(feature = "smp")]
-        let cpuid = register::cpuid::read().core_id();
-        if !unsafe { FP_ACTIVE[cpuid] } {
-            return;
-        }
-        self.need_restore = 0;
-        //warn!("FP restore");
-        let last_fpe = register::euen::read().fpe();
-        register::euen::set_fpe(true);
+    // Safety: FP enabled, current task owns the registers, and base
+    // addresses the complete aligned kernel or pinned user FP image.
+    // The signal ABI puts FCC before FCSR. FloatContext reverses them.
+    #[inline(always)]
+    pub(crate) unsafe fn reload_fp<const SIGNAL: bool>(base: *const u8) {
         unsafe {
             let mut _t: usize = 1; // as long as not x0
             core::arch::asm!("
@@ -344,29 +326,69 @@ impl FloatContextHal for FloatContext {
                 fld.d $f29, {0}, 29*8
                 fld.d $f30, {0}, 30*8
                 fld.d $f31, {0}, 31*8
-                ld.w  {1}, {0}, 32*8
+                ld.w  {1}, {0}, {csr}
                 movgr2fcsr $fcsr0, {1}
-                ld.bu {1}, {0}, 33*8+0
+                ld.bu {1}, {0}, {fcc}+0
                 movgr2cf $fcc0, {1}
-                ld.bu {1}, {0}, 33*8+1
+                ld.bu {1}, {0}, {fcc}+1
                 movgr2cf $fcc1, {1}
-                ld.bu {1}, {0}, 33*8+2
+                ld.bu {1}, {0}, {fcc}+2
                 movgr2cf $fcc2, {1}
-                ld.bu {1}, {0}, 33*8+3
+                ld.bu {1}, {0}, {fcc}+3
                 movgr2cf $fcc3, {1}
-                ld.bu {1}, {0}, 33*8+4
+                ld.bu {1}, {0}, {fcc}+4
                 movgr2cf $fcc4, {1}
-                ld.bu {1}, {0}, 33*8+5
+                ld.bu {1}, {0}, {fcc}+5
                 movgr2cf $fcc5, {1}
-                ld.bu {1}, {0}, 33*8+6
+                ld.bu {1}, {0}, {fcc}+6
                 movgr2cf $fcc6, {1}
-                ld.bu {1}, {0}, 33*8+7
+                ld.bu {1}, {0}, {fcc}+7
                 movgr2cf $fcc7, {1}
-            ", 
-            in(reg) self,
-            inout(reg) _t
+            ",
+            in(reg) base,
+            inout(reg) _t,
+            csr = const if SIGNAL { 33*8 } else { 32*8 },
+            fcc = const if SIGNAL { 32*8 } else { 33*8 },
             );
         }
+    }
+}
+
+impl FloatContextHal for FloatContext {
+    fn new() -> Self {
+        // First FP use must not see registers left by a previous task.
+        Self { need_restore: 1, ..unsafe { core::mem::zeroed() } }
+    }
+
+    fn save(&mut self) {
+        if self.need_save == 0 {
+            return;
+        }
+        self.need_save = 0;
+        //warn!("FP save");
+        let last_fpe = register::euen::read().fpe();
+        register::euen::set_fpe(true);
+        unsafe { Self::spill_fp::<false>(core::ptr::from_mut(self).cast()) }
+        register::euen::set_fpe(last_fpe);
+    }
+
+    #[inline]
+    fn restore(&mut self) {
+        if self.need_restore == 0 {
+            return;
+        }
+        #[cfg(not(feature = "smp"))]
+        let cpuid = 0;
+        #[cfg(feature = "smp")]
+        let cpuid = register::cpuid::read().core_id();
+        if !unsafe { FP_ACTIVE[cpuid] } {
+            return;
+        }
+        self.need_restore = 0;
+        //warn!("FP restore");
+        let last_fpe = register::euen::read().fpe();
+        register::euen::set_fpe(true);
+        unsafe { Self::reload_fp::<false>(core::ptr::from_ref(self).cast()) }
         register::euen::set_fpe(last_fpe);
     }
 

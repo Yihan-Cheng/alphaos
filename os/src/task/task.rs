@@ -198,7 +198,8 @@ pub struct TaskControlBlock {
     /// the leader's TID until the final member has exited.
     tgid: Pid,
     // ! mutable only in self context , only accessed by current task
-    pub trap_context: UPSafeCell<TrapContext>,
+    // Only uninitialized inside prepare_fork, before the Arc is published.
+    trap_context: UPSafeCell<core::mem::MaybeUninit<TrapContext>>,
     pub vfork_waker: UPSafeCell<Option<Waker>>,
     /// waker for waiting on events
     pub waker: UPSafeCell<Option<Waker>>,
@@ -560,7 +561,9 @@ impl TaskControlBlock {
     /// get trap_cx of the task
     #[inline]
     pub fn get_trap_cx(&self) -> &mut TrapContext {
-        self.trap_context.exclusive_access()
+        // SAFETY: new installs the initial frame and prepare_fork fills the
+        // detached allocation before child.assume_init(). No other constructors.
+        unsafe { self.trap_context.exclusive_access().assume_init_mut() }
     }
     /// get vm_space token of the task (lock-free)
     #[inline]
@@ -714,7 +717,7 @@ impl TaskControlBlock {
             tid: tid_handle,
             leader: None,
             tgid: pgid,
-            trap_context: UPSafeCell::new(
+            trap_context: UPSafeCell::new(core::mem::MaybeUninit::new(
                 TrapContext::app_init_context(
                     entry_point,
                     user_sp,
@@ -722,7 +725,7 @@ impl TaskControlBlock {
                     argv,
                     envp,
                 )
-            ),
+            )),
             waker: UPSafeCell::new(None),
             #[cfg(not(feature = "smp"))]
             slice: UPSafeCell::new(schedule::SliceState::Idle),
@@ -840,21 +843,34 @@ impl TaskControlBlock {
     /// Construct a detached child. A failed copyout drops its last Arc,
     /// including its TID, without leaving a waiter or a thread-group entry.
     pub(crate) fn prepare_fork(self: &Arc<TaskControlBlock>, flag: CloneFlags) -> Arc<TaskControlBlock> {
-        // alloc a pid and a kernel stack in kernel space
+        // Keep the process-copy branches and their large stack temporaries
+        // out of the common pthread path. These are the only flags governing
+        // resource sharing here. TID copyouts, TLS and stack setup still run
+        // with the original flags before either kind of child is published.
+        #[cfg(not(feature = "smp"))]
+        if flag.contains(CloneFlags::THREAD | CloneFlags::VM | CloneFlags::FILES | CloneFlags::FS)
+            && !flag.contains(CloneFlags::VFORK)
+        {
+            return self.build_child::<true>(flag);
+        }
+        self.build_child::<false>(flag)
+    }
+
+    #[inline]
+    fn build_child<const SHARED: bool>(self: &Arc<Self>, flag: CloneFlags) -> Arc<Self> {
         let tid_handle = tid_alloc();
-        // ---- hold parent PCB lock
         let status = AtomicUsize::new(self.get_status() as usize);
         let leader;
         let tgid;
         let process;
         let sig_manager = SpinNoIrqLock::new(SigManager::from_another(&self.sig_manager.lock()));
-        let child_sig_stack = if flag.contains(CloneFlags::VM) {
+        let child_sig_stack = if SHARED || flag.contains(CloneFlags::VM) {
             None
         } else {
             *self.sig_stack.lock()
         };
 
-        if flag.contains(CloneFlags::THREAD){
+        if SHARED || flag.contains(CloneFlags::THREAD) {
             tgid = self.tgid;
             // Every thread shares its leader's parent cell, including
             // reparenting. A worker can copy the existing weak identity.
@@ -886,14 +902,14 @@ impl TaskControlBlock {
             }
             process = Arc::new(ProcessState::new(Some(Arc::downgrade(self)), pgid, elf));
         }
-        let fs = if flag.contains(CloneFlags::FS) {
+        let fs = if SHARED || flag.contains(CloneFlags::FS) {
             self.fs.clone()
         } else {
             let cwd = self.cwd();
             let mask = *self.fs.umask.lock();
             Arc::new(FsContext::new(cwd, mask))
         };
-        let (vm_space, pt_token, pt_asid) = if flag.contains(CloneFlags::VM) {
+        let (vm_space, pt_token, pt_asid) = if SHARED || flag.contains(CloneFlags::VM) {
             (
                 UPSafeCell::new(self.vm_space.clone()),
                 self.pt_token.load(Ordering::Relaxed),
@@ -905,14 +921,14 @@ impl TaskControlBlock {
             let asid = new_vm.asid();
             (UPSafeCell::new(Arc::new(crate::sync::mutex::SpinLock::new(new_vm))), token, asid)
         };
-        let fd_table = if flag.contains(CloneFlags::FILES) {
+        let fd_table = if SHARED || flag.contains(CloneFlags::FILES) {
             //info!("cloning a file descriptor table");
             self.fd_table.clone()
         } else {
             Arc::new(crate::sync::mutex::SpinLock::new(self.fd_table.lock().clone()))
         };
         let vfork_waker;
-        if flag.contains(CloneFlags::VFORK) {
+        if !SHARED && flag.contains(CloneFlags::VFORK) {
             vfork_waker = UPSafeCell::new(self.waker().clone());
         } else {
             vfork_waker = UPSafeCell::new(None);
@@ -921,11 +937,16 @@ impl TaskControlBlock {
         // large trap frame and the inherited task state out of temporaries
         // that otherwise live across an allocator call on every clone.
         let mut child = Arc::<Self>::new_uninit();
-        Arc::get_mut(&mut child).unwrap().write(Self {
+        // No Arc or Weak has escaped since new_uninit.
+        #[cfg(not(feature = "smp"))]
+        let slot = unsafe { Arc::get_mut_unchecked(&mut child) };
+        #[cfg(feature = "smp")]
+        let slot = Arc::get_mut(&mut child).unwrap();
+        let init = slot.write(Self {
             tid: tid_handle,
             leader,
             tgid,
-            trap_context: UPSafeCell::new(self.get_trap_cx().fork_context()),
+            trap_context: UPSafeCell::new(core::mem::MaybeUninit::uninit()),
             waker: UPSafeCell::new(None),
             #[cfg(not(feature = "smp"))]
             slice: UPSafeCell::new(schedule::SliceState::Idle),
@@ -963,6 +984,7 @@ impl TaskControlBlock {
             rgid: AtomicI32::new(self.rgid()),
             egid: AtomicI32::new(self.egid()),
         });
+        self.get_trap_cx().fork_context_into(init.trap_context.exclusive_access());
         // SAFETY: the sole allocation was completely initialized above.
         // No weak references or task-table entries exist before publish.
         unsafe { child.assume_init() }
@@ -1095,16 +1117,40 @@ impl TaskControlBlock {
 
     fn mm_release(&self) {
         match self.tid_address_ref().clear_child_tid {
-            Some(addr) if addr != 0 && (addr & 3) == 0 => {
-                let child_tid_ptr = UserPtrRaw::new(addr as *mut AtomicU32);
+            Some(addr) if addr != 0 && (addr & 3) == 0 && addr < Constant::USER_ADDR_SPACE.end => {
                 let mut vm = self.get_vm_space().lock();
-                if let Some(child_tid) = child_tid_ptr.ensure_write(&mut vm) {
-                    child_tid.to_mut().store(0, Ordering::Release);
+                #[cfg(not(feature = "smp"))]
+                let wake = crate::syscall::futex::may_have_waiters();
+                // Resolve a shared futex key and perform the clear with
+                // one lookup. When nobody can be waiting, use the VM's
+                // verified write ranges instead of walking page tables.
+                #[cfg(not(feature = "smp"))]
+                let resident = if wake {
+                    vm.resident_buffer(addr, size_of::<AtomicU32>(), true)
+                } else {
+                    None
+                };
+                #[cfg(feature = "smp")]
+                let resident: Option<usize> = None;
+                if let Some(ram) = resident {
+                    // SAFETY: on UP the locked mapping remains stable.
+                    // resident_buffer checked access, write and dirty
+                    // bits. The kernel alias preserves word alignment.
+                    unsafe { &*(ram as *const AtomicU32) }.store(0, Ordering::Release);
+                } else if let Some(word) = UserPtrRaw::new(addr as *mut AtomicU32).ensure_write(&mut vm) {
+                    word.to_mut().store(0, Ordering::Release);
                 }
-                if crate::syscall::futex::may_have_waiters() {
-                    // Resolve the shared key before taking the futex queue lock.
-                    let shared = translate_uva_checked(&mut vm, addr.into(), PageFaultAccessType::WRITE);
-                    let private = FutexHashKey::Private { mm: self.get_raw_vm_ptr(), vaddr: addr.into() };
+                // Other CPUs can enqueue while the clear takes place.
+                #[cfg(feature = "smp")]
+                let wake = crate::syscall::futex::may_have_waiters();
+                if wake {
+                    // Protected and missing pages require the resolved
+                    // translation after any COW fault from ensure_write.
+                    let shared = match resident {
+                        Some(ram) => Some(hal::addr::PhysAddr(ram - Constant::KERNEL_ADDR_SPACE.start)),
+                        None => translate_uva_checked(&mut vm, VirtAddr(addr), PageFaultAccessType::WRITE),
+                    };
+                    let private = FutexHashKey::Private { mm: self.get_raw_vm_ptr(), vaddr: VirtAddr(addr) };
                     let mut queues = futex_manager();
                     let _ = queues.wake(&private, 1);
                     if let Some(paddr) = shared {

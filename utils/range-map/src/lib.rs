@@ -59,6 +59,25 @@ impl<U: Ord + Copy + Add<usize, Output = U>, V, A: Allocator + Clone> RangeMap<U
         self.insert_disjoint_with(range, value, |_| {})
     }
 
+    /// Append a sorted sequence using one cursor. Reject an empty or
+    /// overlapping interval and leave the successfully appended prefix.
+    #[inline]
+    pub fn append_sorted(
+        &mut self, ranges: impl IntoIterator<Item = (Range<U>, V)>,
+    ) -> Result<(), V> {
+        let mut tail = self.0.upper_bound_mut::<U>(core::ops::Bound::Unbounded);
+        let mut end = tail.peek_prev().map(|(_, node)| node.end);
+        for (range, value) in ranges {
+            if range.start >= range.end || end.is_some_and(|prev| prev > range.start) {
+                return Err(value);
+            }
+            // insert_before advances the cursor past the inserted key.
+            tail.insert_before(range.start, Node { end: range.end, value }).unwrap();
+            end = Some(range.end);
+        }
+        Ok(())
+    }
+
     /// Check the gap, publish the new interval and initialize its
     /// value without a second search. No callback on a collision.
     pub fn insert_disjoint_with(
@@ -79,11 +98,21 @@ impl<U: Ord + Copy + Add<usize, Output = U>, V, A: Allocator + Clone> RangeMap<U
 
     /// Find range which satisfies that `key` is in [start, end).
     pub fn get(&self, key: U) -> Option<&V> {
-        let (_, Node { end, value }) = self.0.range(..=key).next_back()?;
+        let (_, Node { end, value }) = self.0.upper_bound(core::ops::Bound::Included(&key)).peek_prev()?;
         if *end > key {
             return Some(value);
         }
         None
+    }
+
+    /// Visit only the predecessor of the first start greater than key.
+    /// The callback cannot retain a borrow into the mutable cursor.
+    #[inline(always)]
+    pub fn with_containing_mut<R>(&mut self, key: U, f: impl FnOnce(&mut V) -> R) -> Option<R> {
+        let mut cursor = self.0.upper_bound_mut(core::ops::Bound::Included(&key));
+        let (_, node) = cursor.peek_prev()?;
+        if key >= node.end { return None; }
+        Some(f(&mut node.value))
     }
 
     /// Find range which satisfies that `key` is in [start, end).
@@ -97,7 +126,7 @@ impl<U: Ord + Copy + Add<usize, Output = U>, V, A: Allocator + Clone> RangeMap<U
 
     /// Find range which satisfies that `key` is in [start, end).
     pub fn get_key_value(&self, key: U) -> Option<(Range<U>, &V)> {
-        let (&start, Node { end, value }) = self.0.range(..=key).next_back()?;
+        let (&start, Node { end, value }) = self.0.upper_bound(core::ops::Bound::Included(&key)).peek_prev()?;
         if *end > key {
             return Some((start..*end, value));
         }
@@ -255,6 +284,7 @@ impl<U: Ord + Copy + Add<usize, Output = U>, V, A: Allocator + Clone> RangeMap<U
 
     /// Only the last key below new_end can own the former tail if the
     /// extension is collision-free. The reference stays inside the cursor.
+    #[inline(always)]
     pub fn grow_tail_with(
         &mut self, old_end: U, new_end: U, accepts: impl FnOnce(&V) -> bool,
         changed: impl FnOnce(&mut V),

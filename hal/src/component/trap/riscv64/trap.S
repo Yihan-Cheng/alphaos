@@ -223,6 +223,8 @@ __trap_resident:
     # lseek/read/write and positional read/write
     addi t0, a7, -62
     beqz t0, .Lfile_seek
+    li t1, 1
+    beq t0, t1, .Lread_cached
     li t1, 4                       # includes readv
     bltu t0, t1, .Lresident_call
     addi t0, a7, -67
@@ -262,6 +264,9 @@ __trap_resident:
     sd t0, 33*8(s0)
     csrr t0, sstatus
     sd t0, 32*8(s0)
+    # The user a5 is saved above and restored on both exits.
+    # Only the kernel trap-frame base supplies this pointer.
+    addi a5, s0, {recipe}
     call __alpha_resident_io
     ld t0, 32*8(s0)
     csrw sstatus, t0
@@ -318,6 +323,7 @@ __trap_resident:
     bltz t0, .Lidentity_miss
     sd t0, 0(t1)
     mv a0, t0
+.Lfile_done:
     csrr t0, sepc
     addi t0, t0, 4
     csrw sepc, t0
@@ -325,6 +331,63 @@ __trap_resident:
     ld t1, 6*8(sp)
     csrrw sp, sscratch, sp
     sret
+
+    # A scalar read may reuse the disjoint, direct-mapped page established
+    # by PageCache::repeat_read. Check all three user arguments, the live
+    # position and valid prefix before touching either page. The initial
+    # transfer, page changes, short reads and aliases use the Rust callback.
+.Lread_cached:
+    ld t0, {recipe}+8(sp)
+    li t1, {file_io}
+    bne t0, t1, .Lresident_call
+    ld t0, {recipe}+40(sp)
+    bnez t0, .Lresident_call
+    ld t0, {recipe}+72(sp)
+    beqz t0, .Lresident_call
+    ld t0, {recipe}(sp)
+    bne t0, a0, .Lresident_call
+    ld t0, {recipe}+16(sp)
+    bne t0, a1, .Lresident_call
+    ld t0, {recipe}+32(sp)
+    bne t0, a2, .Lresident_call
+    andi t0, a2, 255
+    bnez t0, .Lresident_call
+    beqz a2, .Lresident_call
+    ld t0, {recipe}+48(sp)
+    ld t0, 0(t0)
+    ld t1, {recipe}+80(sp)
+    sub t0, t0, t1
+    ld t1, {recipe}+88(sp)
+    bltu t1, a2, .Lresident_call
+    sub t1, t1, a2
+    bltu t1, t0, .Lresident_call
+    or t1, t0, a1
+    andi t1, t1, 7
+    bnez t1, .Lresident_call
+    ld t1, {recipe}+72(sp)
+    add t0, t0, t1
+    ld t1, {recipe}+24(sp)
+    sd t2, 7*8(sp)
+    sd t3, 28*8(sp)
+    add t3, t1, a2
+.Lread_run:
+    .set rd_off, 0
+    .rept 32
+    ld t2, rd_off(t0)
+    sd t2, rd_off(t1)
+    .set rd_off, rd_off + 8
+    .endr
+    addi t0, t0, 256
+    addi t1, t1, 256
+    bne t1, t3, .Lread_run
+    ld t2, 7*8(sp)
+    ld t3, 28*8(sp)
+    ld t0, {recipe}+48(sp)
+    ld t1, 0(t0)
+    add t1, t1, a2
+    sd t1, 0(t0)
+    mv a0, a2
+    j .Lfile_done
 
     .globl __trap_from_user
     .globl __restore

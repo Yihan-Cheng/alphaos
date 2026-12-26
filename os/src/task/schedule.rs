@@ -241,7 +241,8 @@ fn poll_slice(task: &Arc<TaskControlBlock>, cx: &mut Context<'_>)
                 current.get_trap_cx().set_ret_nth(0, (-SysError::EINTR.code()) as usize);
                 return Poll::Ready((old_a0, Some(PendingTrap::Interrupted)));
             }
-            Some(PendingTrap::Stream(StreamIo::PipeRead(file, raw))) => {
+            Some(PendingTrap::Pipe(file, raw))
+            | Some(PendingTrap::Stream(StreamIo::PipeRead(file, raw))) => {
                 if StreamIo::arm_registered(current).is_pending() {
                     *task.slice.exclusive_access() = SliceState::Pipe(old_a0, file, raw);
                     return Poll::Pending;

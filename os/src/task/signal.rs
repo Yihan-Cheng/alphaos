@@ -142,22 +142,10 @@ impl TaskControlBlock {
     fn save_user_frame(frame: &mut UContext, old_blocked_sigs: SigSet,
         trap_cx: &hal::trap::TrapContext, link: usize, alt_stack: Option<SigStack>)
     {
-        let bytes = unsafe {
-            core::slice::from_raw_parts_mut(
-                core::ptr::from_mut(frame).cast::<u8>(), size_of::<UContext>(),
-            )
-        };
-        // Clear the ABI header, including its padding. The HAL
-        // initializes every field of the machine context and
-        // zeroes just the unused part of the register image.
-        const HEADER: usize = core::mem::offset_of!(UContext, uc_mcontext);
-        bytes[..HEADER].fill(0);
-        frame.save_current_context(old_blocked_sigs.bits(), trap_cx);
-        frame.uc_link = link;
-        let stack = alt_stack.unwrap_or_else(SigStack::new);
-        frame.uc_stack.ss_sp = stack.ss_sp;
-        frame.uc_stack.ss_flags = stack.ss_flags;
-        frame.uc_stack.ss_size = stack.ss_size;
+        frame.init_header(link, alt_stack.unwrap_or_else(SigStack::new));
+        // Both delivery paths pin the aligned frame and keep this
+        // thread current until all live registers have been stored.
+        unsafe { frame.save_current_context(old_blocked_sigs.bits(), trap_cx) };
     }
 
     // For an unblocked standard signal to the running sole thread, no
@@ -170,10 +158,11 @@ impl TaskControlBlock {
     pub(crate) fn deliver_self(self: &Arc<Self>, pid: isize, signo: i32) -> bool {
         if pid <= 0 || pid as usize != self.pid() || !self.is_leader()
             || !(1..crate::signal::SIGRTMIN as i32).contains(&signo)
-            || self.signal_work.load(Ordering::Acquire)
             || !self.with_mut_thread_group(|group| group.only_member(self.tid()))
             || crate::executor::needs_preemption(self) { return false; }
         let mut mgr = self.sig_manager.lock();
+        // Check for pending work once under the same lock as receive().
+        if self.signal_work.load(Ordering::Acquire) { return false; }
         let sig = signo as usize;
         let action = mgr.sig_handler[sig];
         let flags = SigActionFlag::from_bits_truncate(action.sa.sa_flags as u32);
@@ -181,7 +170,7 @@ impl TaskControlBlock {
             | SigActionFlag::SA_ONSTACK | SigActionFlag::SA_NODEFER | SigActionFlag::SA_RESETHAND)
             || mgr.blocked_sigs.contain_sig(sig) || mgr.saved_sigmask.is_some()
             || mgr.top_ucontext() != 0 || !mgr.bitmap.is_empty() || !mgr.pending_rt_sigs.is_empty()
-            || self.signal_work.load(Ordering::Acquire) { return false; }
+        { return false; }
         let cx = self.get_trap_cx();
         let Some(sp) = (*cx.sp()).checked_sub(size_of::<UContext>()) else { return false; };
         let addr = sp & !15;
@@ -197,7 +186,6 @@ impl TaskControlBlock {
         mgr.wake_sigs = !mgr.blocked_sigs;
         // The saved frame must contain the successful syscall result.
         cx.set_ret_nth(0, 0);
-        cx.fx_encounter_signal();
         Self::save_user_frame(frame, old, cx, 0, self.get_signal_stack());
         mgr.push_ucontext(addr);
         self.set_sig_ucontext_ptr(addr);
@@ -218,7 +206,7 @@ impl TaskControlBlock {
                 let sig_action = sig_manager.sig_handler[sig.si_signo];
                 let sa_flags = SigActionFlag::from_bits_truncate(sig_action.sa.sa_flags as u32);
                 let from_sigsuspend = sig_manager.saved_sigmask.is_some();
-                let trap_cx = self.trap_context.exclusive_access();
+                let trap_cx = self.get_trap_cx();
 
                 if sa_flags.contains(SigActionFlag::SA_RESTART) && is_intr && !from_sigsuspend {
                     *trap_cx.sepc() -= 4;
@@ -364,6 +352,7 @@ impl TaskControlBlock {
         *self.sig_stack.lock() = ss
     }
 
+    #[inline(always)]
     pub fn get_signal_stack(&self) -> Option<SigStack> {
         *self.sig_stack.lock()
     }

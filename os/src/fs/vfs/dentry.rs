@@ -871,14 +871,22 @@ impl ParentHint {
     /// words overlap the separator and the name, so read each once.
     #[inline(always)]
     fn leaf(&self, words: &[u64; 8]) -> Option<u64> {
-        // Constant offsets on both sides avoid indexing twice for the
-        // unaligned separator. Long prefixes still use the regular walk.
-        match self.path.len() >> 3 {
+        // A prefix spanning half the read window is common for nested
+        // directories. Test that bucket directly, avoiding a jump table
+        // and keeping the less common wide comparisons out of line. Each
+        // bucket checks every parent byte through the separator.
+        let bucket = self.path.len() >> 3;
+        if bucket == 4 { return self.leaf_at::<4>(words); }
+        self.other_leaf(words, bucket)
+    }
+
+    #[inline(never)]
+    fn other_leaf(&self, words: &[u64; 8], bucket: usize) -> Option<u64> {
+        match bucket {
             0 => self.leaf_at::<0>(words),
             1 => self.leaf_at::<1>(words),
             2 => self.leaf_at::<2>(words),
             3 => self.leaf_at::<3>(words),
-            4 => self.leaf_at::<4>(words),
             5 => self.leaf_at::<5>(words),
             6 => self.leaf_at::<6>(words),
             _ => None,
@@ -895,12 +903,15 @@ impl ParentHint {
             if u64::from_le(words[j]) != self.words[j] { return None; }
             j += 1;
         }
-        let tail = u64::from_le(words[I]);
-        if (tail & self.mask) != self.words[I] { return None; }
+        // The stored final prefix word is zero above the separator.
+        // XOR both checks the masked portion and strips it from the
+        // remainder. At an exact word boundary mask covers all bits,
+        // hence remainder == 0 and wrapping_shl(64) selects next as-is.
+        let remainder = u64::from_le(words[I]) ^ self.words[I];
+        if remainder & self.mask != 0 { return None; }
         let next = u64::from_le(words[I + 1]);
         let shift = self.shift;
-        let leaf = if shift == 0 { next } else { (tail >> shift) | (next << (64 - shift)) };
-        Some(leaf)
+        Some((remainder >> shift) | next.wrapping_shl(64 - shift))
     }
 
 }
@@ -1038,8 +1049,11 @@ fn walk_resident_parent(prefix: &str) -> Option<Arc<dyn Dentry>> {
 // Both are revalidated at reuse. Cap retention at one pair per slot.
 // Prove unique ownership under the directory lock. Only detached
 // entries with no live data or accounting charge reach this pool.
+// Permit one further doubling for large batches. The static slots use
+// 128 KiB on 64-bit targets. At capacity, the two leaf allocations per
+// slot occupy at most 6 MiB, excluding the old weak link targets.
 #[cfg(not(feature = "smp"))]
-const LEAF_LIMIT: usize = 8192;
+const LEAF_LIMIT: usize = 16 * 1024;
 
 // A static stack owns [0,len); never expose slots or replace an
 // occupied one. ManuallyDrop suppresses implicit drop glue on push.
@@ -1080,7 +1094,7 @@ fn admit_more(pool: &mut FreeLeaves) -> bool {
     if pool.len == LEAF_LIMIT || !crate::mm::allocator::heap_allocator::metadata_headroom() {
         return false;
     }
-    pool.limit = (pool.len * 2).max(64);
+    pool.limit = (pool.len * 2).clamp(64, LEAF_LIMIT);
     true
 }
 
@@ -1100,7 +1114,7 @@ pub(crate) fn reuse_leaf(key: EntryName, parent: &Arc<dyn Dentry>, mount: &Arc<d
 {
     let Some(child) = pop_leaf(&mut RESIDENT.lock().spares) else { return Err(key); };
     reset_child(child, key, Arc::as_ptr(parent), || Arc::downgrade(parent), mount, mode, uid, gid,
-        super::inode::filesystem_time())
+        super::inode::filesystem_time()).map(|(child, inode)| (child, inode as Arc<dyn Inode>))
 }
 
 // Keep the parent borrowed through the normal locked lookup. Only a move
@@ -1109,7 +1123,7 @@ pub(crate) fn reuse_leaf(key: EntryName, parent: &Arc<dyn Dentry>, mount: &Arc<d
 #[inline(always)]
 fn reset_child(mut child: Arc<TmpDentry>, key: EntryName, parent: *const dyn Dentry,
     rebind: impl FnOnce() -> Weak<dyn Dentry>, mount: &Arc<dyn SuperBlock>,
-    mode: InodeMode, uid: u32, gid: u32, stamp: crate::timer::ffi::TimeSpec) -> Result<(Arc<TmpDentry>, Arc<dyn Inode>), EntryName>
+    mode: InodeMode, uid: u32, gid: u32, stamp: crate::timer::ffi::TimeSpec) -> Result<(Arc<TmpDentry>, Arc<TmpInode>), EntryName>
 {
     // SAFETY: recycle_indexed and detach_unique both require exclusive
     // dentry and inode Arcs. Named slots recheck after narrowing the
@@ -1206,17 +1220,26 @@ pub(crate) fn create_cached(words: &[u64; 8], flags: OpenFlags, requested: u32, 
     // the post-NUL suffix to match the canonical inline representation.
     let padded = (word & ((1u64 << (len * 8)) - 1)).to_le_bytes();
     let key = EntryName(NameStorage::Inline(len as u8, padded[..7].try_into().unwrap()));
-    let map_key = if vacant.is_err() { Some(key.clone()) } else { None };
     let attach = TmpFile::reserve_spare()?;
     let child = pop_leaf(spares)?;
     let (child, inode) = reset_child(child, key, Arc::as_ptr(&parent.dir) as *const dyn Dentry,
         || -> Weak<dyn Dentry> { Arc::<TmpDentry>::downgrade(&parent.dir) },
         &mount, mode, uid, gid, super::inode::resident_time(proof)).ok()?;
     // All allocation and fallible checks precede the map update.
+    // Preserve the concrete inode identity before erasing the Arc type.
+    // This borrow has exactly the same lifetime as the issued file's
+    // first-write token. The file owns the inode even after unlink.
+    proof[14] = Arc::as_ptr(&inode) as usize;
     let file = attach(child.clone(), flags, inode, mount);
     match vacant {
         Ok(index) => index.publish(child),
-        Err((v, hash)) => { v.insert_hashed_nocheck(hash, map_key.unwrap(), child); }
+        Err((v, hash)) => {
+            // Only the general map has a second owner of the key. Use
+            // the same validated bytes without carrying an optional name
+            // or its destructor across indexed creation.
+            let key = EntryName(NameStorage::Inline(len as u8, padded[..7].try_into().unwrap()));
+            v.insert_hashed_nocheck(hash, key, child);
+        }
     }
     Some(file)
 }
@@ -1384,8 +1407,10 @@ pub(crate) fn unlink_private(words: &[u64; 8], admitted: &mut usize) -> bool {
     // SAFETY: the UP entry checked IRQ state above. No intervening
     // operation can schedule or re-enable interrupts.
     let Some(run) = (unsafe { retire_private(child, owner) }) else { return false; };
-    // Both transfers are infallible. The last child alone may
-    // require trimming or returning the table to the index pool.
+    // The commit below is infallible: transfer two checked slots, adjust
+    // their counts and immediately return the retired run. Keep the run
+    // as a move-only value without a second Drop path across trim_empty.
+    let run = run.map(core::mem::ManuallyDrop::new);
     *spare = place.take().map(core::mem::ManuallyDrop::new);
     spares.len = n + 1;
     map.used -= 1;
@@ -1393,7 +1418,9 @@ pub(crate) fn unlink_private(words: &[u64; 8], admitted: &mut usize) -> bool {
     // As in recycle_indexed, return the detached run to the physical
     // allocator while the map is stable. Deallocation cannot reclaim
     // or call into the VFS. No frame owner crosses the cold trim call.
-    if let Some(run) = run { crate::mm::allocator::release_private(run); }
+    if let Some(run) = run {
+        crate::mm::allocator::release_private(core::mem::ManuallyDrop::into_inner(run));
+    }
     if empty { trim_empty(&mut slot); }
     true
 }

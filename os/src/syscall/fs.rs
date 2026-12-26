@@ -366,7 +366,8 @@ fn try_large_stream(task: &TaskControlBlock, file: &dyn File, ptr: usize, len: u
 #[cfg(not(feature = "smp"))]
 #[inline(always)]
 pub(crate) fn small_pipe(task: &TaskControlBlock, fd: usize, addr: usize,
-    n: usize, write: bool) -> Option<core::ops::ControlFlow<isize, StreamIo>>
+    n: usize, write: bool)
+    -> Option<core::ops::ControlFlow<isize, (Arc<crate::fs::pipefs::PipeFile>, UserSliceRaw<u8>)>>
 {
     if n.wrapping_sub(1) >= 8 || fanotify::has_groups() { return None; }
     let table = task.fd_table.lock();
@@ -391,7 +392,7 @@ pub(crate) fn small_pipe(task: &TaskControlBlock, fd: usize, addr: usize,
                 // reader owns its reference. No VM guard escapes the call.
                 let raw = UserSliceRaw::new(addr as *const u8, n);
                 let file = pipe.pin_reader().expect("live pipe description");
-                core::ops::ControlFlow::Continue(StreamIo::PipeRead(file, raw))
+                core::ops::ControlFlow::Continue((file, raw))
             }
         })
     }
@@ -468,6 +469,25 @@ pub(crate) fn start_stream(task: &TaskControlBlock, fd: usize, ptr: usize, len: 
                         if let Some(ext) = file.downcast_ref::<crate::fs::ext4::Ext4File>() {
                             if let Some(n) = ext.try_initial(task, fd, ptr, len, None, write) {
                                 return Ok(Break(n));
+                            }
+                        }
+                    }
+                    // A whole-page read into a single-owner anonymous
+                    // buffer can install immutable zero pages. Both the
+                    // source proof and the VM changes precede any &mut [u8].
+                    #[cfg(not(feature = "smp"))]
+                    if !write && (4 * PAGE_SIZE..=32 * PAGE_SIZE).contains(&len)
+                        && (ptr | len) % PAGE_SIZE == 0
+                    {
+                        if let Some(tmp) = file.as_tmp_file() {
+                            let pos = file.pos();
+                            let space = task.get_vm_space();
+                            if Arc::strong_count(space) == 1
+                                && tmp.readable_cache().is_some_and(|c| c.zero_span(pos, len))
+                                && space.lock().receive_zeroes(ptr, len).is_some()
+                            {
+                                file.set_pos(pos + len);
+                                return Ok(Break(len as isize));
                             }
                         }
                     }
@@ -904,23 +924,61 @@ fn cached_window<T>(task: &TaskControlBlock, pathname: *const u8,
 // continuations are a completed syscall or a side-effect-free miss.
 // Nothing can reschedule, map pages, wait for I/O or enter a driver.
 // The full handler owns all other descriptors, retries, faults and errors.
+// Safety: the assembly entry supplies the live trap frame's recipe. The
+// sixth user argument stays in its saved register slot, including for sockets.
 #[unsafe(no_mangle)]
-extern "C" fn __alpha_resident_io(a0: usize, a1: usize, a2: usize, a3: usize, nr: usize) -> isize {
+unsafe extern "C" fn __alpha_resident_io(a0: usize, a1: usize, a2: usize, a3: usize,
+    nr: usize, recipe: *mut hal::trap::Repeat) -> isize
+{
     #[cfg(feature = "smp")]
-    { let _ = (a0, a1, a2, a3, nr); -1 }
+    { let _ = (a0, a1, a2, a3, nr, recipe); -1 }
     #[cfg(not(feature = "smp"))]
     {
-        // Keep the two call frames separate. Large direct unlink paths
-        // would otherwise spill callee-saved registers on every descriptor op.
         if nr == super::SyscallId::SYSCALL_UNLINKAT as usize {
             if a2 != 0 { return -1; }
-            return resident_unlink(a1);
+            return resident_unlink(a1, unsafe { &mut *recipe });
+        }
+        // Never borrow the frame across a fallback that accesses it via
+        // current_task. Scalar and unlink paths use the pointer directly.
+        if matches!(nr, 63 | 64 | 67 | 68)
+            && unsafe { (*recipe).kind } == hal::trap::Repeat::FILE_IO
+        {
+            return resident_scalar(a0, a1, a2, a3, nr, unsafe { &mut *recipe });
         }
         if nr == super::SyscallId::SYSCALL_BRK as usize {
             return resident_brk(a0);
         }
         resident_descriptor(a0, a1, a2, a3, nr)
     }
+}
+
+// Keep scalar transfers off the descriptor/VM fallback stack. The trap
+// admitted only read, write, pread and pwrite on a live FILE_IO recipe.
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+fn resident_scalar(fd: usize, address: usize, len: usize, arg: usize, nr: usize,
+    hint: &mut hal::trap::Repeat) -> isize
+{
+    if fd != hint.fd_or_signo || address != hint.address || len != hint.data[0] { return -1; }
+    if hint.data[4] != 0 {
+        // Vector recipes store iovec translations in the same words.
+        if nr != super::SyscallId::SYSCALL_READ as usize || hint.data[1] != 0 { return -1; }
+        // SAFETY: the fd pins both the page cache and its shared file
+        // position until the next full trap. A seek only updates the latter.
+        let cache = unsafe { &*(hint.data[4] as *const crate::fs::page::cache::PageCache) };
+        let offset = unsafe { &*(hint.data[2] as *const core::sync::atomic::AtomicUsize) };
+        let pos = offset.load(core::sync::atomic::Ordering::Relaxed);
+        if unsafe { cache.repeat_read(pos, hint.extra, len, &mut hint.data[5..8]) }.is_none() {
+            return -1;
+        }
+        offset.store(pos + len, core::sync::atomic::Ordering::Relaxed);
+        return len as isize;
+    }
+    if (nr == 64 || nr == 68) as usize != hint.data[1] { return -1; }
+    // SAFETY: only the scalar ext4 transfer records this variant. The
+    // direction, address and length match its checked direct mapping.
+    let ext = unsafe { &*(hint.data[3] as *const crate::fs::ext4::Ext4File) };
+    unsafe { ext.repeat_transfer(hint.extra, len, arg, nr, &mut hint.data[5..8]) }.unwrap_or(-1)
 }
 
 #[cfg(not(feature = "smp"))]
@@ -933,17 +991,30 @@ fn resident_brk(addr: usize) -> isize {
 
 #[cfg(not(feature = "smp"))]
 #[inline(never)]
-fn resident_unlink(addr: usize) -> isize {
-    let Some(task) = current_task() else { return -1; };
-    let hint = &mut task.get_trap_cx().repeat;
-    // Never consume a descriptor translation as a name window.
+fn resident_unlink(addr: usize, hint: &mut hal::trap::Repeat) -> isize {
+    // Only an ordinary resident syscall can supply a path window.
     if hint.kind != 0 { return -1; }
     hint.data[12] = 0; // the target may be the just-created file
-    let Some(words) = resident_name(task, hint, addr) else { return -1; };
+    if hint.address == 0 || addr.wrapping_sub(hint.address).rotate_right(3) > (PAGE_SIZE - 64) / 8 {
+        let Some(base) = unlink_page(addr) else { return -1; };
+        hint.address = base;
+    }
+    // SAFETY: the current UP task cannot switch or change mappings on
+    // this vector. Both pages of a split window are checked on each use.
+    let words = unsafe { &*(addr as *const [u64; 8]) };
     // unlink_private refuses interruptible callers. This UP vector
     // cannot yield to a topology writer. A miss returns through the
     // normal entry, which takes MOUNT_TOPOLOGY before looking up the name.
     if dentry::unlink_private(words, &mut hint.data[7]) { 0 } else { -1 }
+}
+
+// Look up the task only across page transitions. Do not borrow its
+// trap context here: the resident entry already owns the recipe.
+#[cfg(not(feature = "smp"))]
+#[cold]
+#[inline(never)]
+fn unlink_page(addr: usize) -> Option<usize> {
+    name_window(current_task()?, addr)
 }
 
 // Keep descriptor setup and indirect calls off the private unlink path.
@@ -968,43 +1039,28 @@ fn resident_descriptor(a0: usize, a1: usize, a2: usize, a3: usize, nr: usize) ->
             addr, alen, &mut cx.repeat.data).unwrap_or(-1);
     }
     let hint = &mut task.get_trap_cx().repeat;
-    if hint.kind == hal::trap::Repeat::HEAP_GROW { return -1; }
     if hint.kind == hal::trap::Repeat::FILE_IO {
-        if a0 != hint.fd_or_signo || a1 != hint.address || a2 != hint.data[0] { return -1; }
-        // Only a cache read can arm this variant. An intervening full
-        // entry, close, signal or descriptor change revokes the borrow.
-        if hint.data[4] != 0 {
-            let vector = hint.data[1] == 2;
-            if nr != if vector { SYSCALL_READV as usize } else { SYSCALL_READ as usize } {
-                return -1;
-            }
-            // SAFETY: the original live fd owns the cache and shared
-            // offset. Lseek may change the offset but cannot drop either.
-            let cache = unsafe { &*(hint.data[4] as *const crate::fs::page::cache::PageCache) };
-            let offset = unsafe { &*(hint.data[2] as *const core::sync::atomic::AtomicUsize) };
-            let pos = offset.load(core::sync::atomic::Ordering::Relaxed);
-            let n = if vector {
-                // The array itself can be overwritten by the last read.
-                // A mismatch has not written anything. Resolve it again
-                // under the VM lock, just like the first call.
-                unsafe { repeat_vector(cache, pos, hint.extra, a2, &hint.data) }
-                    .or_else(|| {
-                        let vm = task.get_vm_space().lock();
-                        unsafe { read_cached_vector(&vm, cache, pos, hint.extra, a2, &mut hint.data) }
-                    })
-            } else {
-                unsafe { cache.repeat_read(pos, hint.extra, a2, &mut hint.data[5..8]) }.map(|_| a2)
-            };
-            let Some(n) = n else { return -1; };
-            offset.store(pos + n, core::sync::atomic::Ordering::Relaxed);
-            return n as isize;
-        }
-        if !matches!(nr, 63 | 64 | 67 | 68)
-            || (nr == 64 || nr == 68) as usize != hint.data[1] { return -1; }
-        // SAFETY: only the scalar ext4 transfer records this variant.
-        let ext = unsafe { &*(hint.data[3] as *const crate::fs::ext4::Ext4File) };
-        return unsafe { ext.repeat_transfer(hint.extra, a2, a3, nr, &mut hint.data[5..8]) }.unwrap_or(-1);
+        // Only readv needs to re-resolve a mutable descriptor array.
+        if nr != SYSCALL_READV as usize || hint.data[1] != 2 || hint.data[4] == 0
+            || a0 != hint.fd_or_signo || a1 != hint.address || a2 != hint.data[0]
+        { return -1; }
+        // SAFETY: the original live fd owns the cache and shared offset.
+        let cache = unsafe { &*(hint.data[4] as *const crate::fs::page::cache::PageCache) };
+        let offset = unsafe { &*(hint.data[2] as *const core::sync::atomic::AtomicUsize) };
+        let pos = offset.load(core::sync::atomic::Ordering::Relaxed);
+        // The last read may overwrite the array. A mismatch has no side
+        // effects. Resolve it under the VM lock, just like the first call.
+        let done = unsafe { repeat_vector(cache, pos, hint.extra, a2, &hint.data) }
+            .or_else(|| {
+                let vm = task.get_vm_space().lock();
+                unsafe { read_cached_vector(&vm, cache, pos, hint.extra, a2, &mut hint.data) }
+            });
+        let Some(n) = done else { return -1; };
+        offset.store(pos + n, core::sync::atomic::Ordering::Relaxed);
+        return n as isize;
     }
+    // Only kind zero can contain the private create/write/close state.
+    if hint.kind != 0 { return -1; }
     if nr == SYSCALL_CLOSE as usize {
         // A close always revokes the proof, including a close miss.
         let issued = hint.data[12] != 0 && hint.data[12] == a0.wrapping_add(1);
@@ -1023,8 +1079,12 @@ fn resident_descriptor(a0: usize, a1: usize, a2: usize, a3: usize, nr: usize) ->
             // SAFETY: this vector cannot replace a description or
             // execute a user task between installation and this write.
             let tmp = unsafe { &*(hint.data[13] as *const TmpFile) };
+            // The same create recorded the concrete inode before moving
+            // its Arc into this description. No operation can replace
+            // that owner without revoking data[11].
+            let inode = unsafe { &*(hint.data[14] as *const crate::fs::tmpfs::inode::TmpInode) };
             hint.data[11] = 0;
-            return first_tmp_write(task, hint, tmp, a1, a2, true);
+            return first_tmp_write(task, hint, tmp, a1, a2, Some(inode));
         }
         let table = task.fd_table.lock();
         let Ok(file) = table.get_file_ref(a0) else { return -1; };
@@ -1033,7 +1093,7 @@ fn resident_descriptor(a0: usize, a1: usize, a2: usize, a3: usize, nr: usize) ->
                 // Other descriptions still check flags, offset, mount
                 // and inode, even if the address was validated earlier.
                 hint.data[11] = 0;
-                return first_tmp_write(task, hint, tmp, a1, a2, false);
+                return first_tmp_write(task, hint, tmp, a1, a2, None);
             }
         }
         return file.downcast_ref::<crate::fs::ext4::Ext4File>()
@@ -1049,7 +1109,8 @@ fn resident_descriptor(a0: usize, a1: usize, a2: usize, a3: usize, nr: usize) ->
 #[cfg(not(feature = "smp"))]
 #[inline(always)]
 fn first_tmp_write(task: &TaskControlBlock, hint: &mut hal::trap::Repeat,
-    tmp: &crate::fs::tmpfs::file::TmpFile, addr: usize, len: usize, fresh: bool) -> isize
+    tmp: &crate::fs::tmpfs::file::TmpFile, addr: usize, len: usize,
+    issued: Option<&crate::fs::tmpfs::inode::TmpInode>) -> isize
 {
     if len.wrapping_sub(1) >= 4 * PAGE_SIZE { return -1; }
     // PTE edits, even COW faults in an otherwise identical buffer,
@@ -1063,7 +1124,7 @@ fn first_tmp_write(task: &TaskControlBlock, hint: &mut hal::trap::Repeat,
         hint.data[1] = if len >= 512 { vm.nonzero_prefix(bytes) } else { len };
     }
     let bytes = unsafe { core::slice::from_raw_parts(addr as *const u8, len) };
-    if tmp.resident_first_write(bytes, hint.data[1], &mut hint.data, fresh) { len as isize } else { -1 }
+    if tmp.resident_first_write(bytes, hint.data[1], &mut hint.data, issued) { len as isize } else { -1 }
 }
 
 // The caller may rewrite the name or move it within a checked page.
@@ -1081,14 +1142,25 @@ fn resident_name<'a>(task: &'a TaskControlBlock, hint: &mut hal::trap::Repeat,
     if hint.address == 0
         || addr.wrapping_sub(hint.address).rotate_right(3) > (PAGE_SIZE - 64) / 8
     {
-        let offset = addr & (PAGE_SIZE - 1);
-        if offset.rotate_right(3) > (PAGE_SIZE - 64) / 8 { return None; }
-        if !task.get_vm_space().lock().resident_input(addr, 64) { return None; }
-        hint.address = addr - offset;
+        hint.address = name_window(task, addr)?;
     }
-    // SAFETY: the 64 bytes are aligned, on one readable user page.
-    // The UP resident entry has interrupts masked until all loads finish.
+    // SAFETY: all 64 bytes are aligned and readable. Only a window
+    // within the first page can hit the cached proof. A split window
+    // always passes through name_window with interrupts still masked.
     Some(unsafe { &*(addr as *const [u64; 8]) })
+}
+
+// A range-cache miss need not be a page fault. Inspect the current
+// user PTEs under the VM lock, including both pages of a split read.
+// Only retain the first page base. Missing, inaccessible or unaccessed
+// pages fall back without touching the pathname or changing any PTE.
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+fn name_window(task: &TaskControlBlock, addr: usize) -> Option<usize> {
+    if addr & 7 != 0 || !task.get_vm_space().lock().resident_socket_span(addr, 64, false) {
+        return None;
+    }
+    Some(addr & !(PAGE_SIZE - 1))
 }
 
 // Only reuse existing storage. The normal entry handles an empty pool,

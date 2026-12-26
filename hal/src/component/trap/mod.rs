@@ -146,14 +146,27 @@ impl Repeat {
 impl TrapContext {
     /// The running thread may have newer registers than its saved image.
     /// The child must load its snapshot, never save the previous occupant.
-    // Keep the copy in the caller so it can write directly into the
-    // detached child allocation and skip the parent's repeat recipe.
+    /// Fill the final slot directly, avoiding a second on-stack frame.
     #[inline(always)]
-    pub fn fork_context(&mut self) -> Self {
+    pub fn fork_context_into(&mut self, dst: &mut core::mem::MaybeUninit<Self>) {
         self.user_fx.save();
-        let mut child = *self;
-        child.repeat = Repeat::EMPTY;
-        child.user_fx.need_restore = 1;
-        child
+        // Both ABIs place the transient recipe directly after the FP
+        // snapshot. Do not copy the parent's borrowed addresses just
+        // to clear them again. Keep the saved syscall argument intact.
+        const PREFIX: usize = core::mem::offset_of!(TrapContext, repeat);
+        const _: () = assert!(PREFIX + size_of::<Repeat>()
+            == core::mem::offset_of!(TrapContext, stored)
+            && PREFIX + size_of::<Repeat>() + size_of::<usize>() == size_of::<TrapContext>());
+        // SAFETY: distinct exclusive references, repr(C) layout checked
+        // above. Copy the complete prefix (including FP padding) as bytes.
+        // Write both remaining fields before accessing any child state.
+        unsafe {
+            let child = dst.as_mut_ptr();
+            core::ptr::copy_nonoverlapping(core::ptr::from_ref(self).cast::<u8>(),
+                child.cast::<u8>(), PREFIX);
+            core::ptr::addr_of_mut!((*child).repeat).write(Repeat::EMPTY);
+            core::ptr::addr_of_mut!((*child).stored).write(self.stored);
+            (*child).user_fx.need_restore = 1;
+        }
     }
 }

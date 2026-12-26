@@ -53,6 +53,10 @@ pub(crate) enum PendingTrap {
     Identity,
     Syscall(crate::syscall::SyscallId),
     Stream(crate::syscall::StreamIo),
+    // Short reads can park directly in the scheduler's typed slot. Do
+    // not build and then unpack an entire stream continuation to do so.
+    #[cfg(not(feature = "smp"))]
+    Pipe(Arc<crate::fs::pipefs::PipeFile>, crate::mm::UserSliceRaw<u8>),
     Interrupted,
     #[cfg(not(feature = "smp"))]
     Delivered,
@@ -125,7 +129,7 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>, a0: usize) -> Option
             #[cfg(not(feature = "smp"))]
             if let Some(result) = sc::fs::small_pipe(task, a0, ptr, len, write) {
                 match result {
-                    ControlFlow::Continue(op) => return Some(PendingTrap::Stream(op)),
+                    ControlFlow::Continue((file, raw)) => return Some(PendingTrap::Pipe(file, raw)),
                     ControlFlow::Break(n) => {
                         task.get_trap_cx().set_ret_nth(0, n as usize);
                         return (n == -SysError::EINTR.code()).then_some(PendingTrap::Interrupted);
@@ -338,6 +342,13 @@ pub(crate) async fn handle_pending_trap(work: PendingTrap) -> bool {
         PendingTrap::Interrupted => return true,
         #[cfg(not(feature = "smp"))]
         PendingTrap::Delivered => return false,
+        #[cfg(not(feature = "smp"))]
+        PendingTrap::Pipe(file, raw) => {
+            let result = crate::syscall::StreamIo::PipeRead(file, raw).resume().await
+                .unwrap_or_else(|err| -err.code());
+            current_task().unwrap().get_trap_cx().set_ret_nth(0, result as usize);
+            return result == -SysError::EINTR.code();
+        }
         PendingTrap::Stream(op) => {
             let result = op.resume().await.unwrap_or_else(|err| -err.code());
             current_task().unwrap().get_trap_cx().set_ret_nth(0, result as usize);

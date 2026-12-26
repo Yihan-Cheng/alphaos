@@ -233,6 +233,8 @@ __trap_resident:
     # lseek/read/write and positional read/write
     addi.d $t0, $a7, -62
     beqz $t0, .Lfile_seek
+    ori $t1, $zero, 1
+    beq $t0, $t1, .Lread_cached
     ori $t1, $zero, 4             # includes readv
     bltu $t0, $t1, .Lresident_call
     addi.d $t0, $a7, -67
@@ -274,6 +276,9 @@ __trap_resident:
     st.d $t0, $s0, 33*8
     csrrd $t0, PRMD
     st.d $t0, $s0, 32*8
+    # The user a5 is saved above and restored on both exits.
+    # Only the kernel trap-frame base supplies this pointer.
+    addi.d $a5, $s0, {recipe}
     bl __alpha_resident_io
     ld.d $t0, $s0, 32*8
     csrwr $t0, PRMD
@@ -330,6 +335,7 @@ __trap_resident:
     bltz $t0, .Lidentity_miss
     st.d $t0, $t1, 0
     move $a0, $t0
+.Lfile_done:
     csrrd $t0, ERA
     addi.d $t0, $t0, 4
     csrwr $t0, ERA
@@ -337,6 +343,79 @@ __trap_resident:
     ld.d $t1, $sp, 13*8
     csrwr $sp, KSAVE_CTX
     ertn
+
+    # Same scalar-only contract as RV64. Both pointers below are direct
+    # kernel aliases of non-overlapping RAM. Interrupts remain masked.
+.Lread_cached:
+    ld.d $t0, $sp, {recipe}+8
+    ori $t1, $zero, {file_io}
+    bne $t0, $t1, .Lresident_call
+    ld.d $t0, $sp, {recipe}+40
+    bnez $t0, .Lresident_call
+    ld.d $t0, $sp, {recipe}+72
+    beqz $t0, .Lresident_call
+    ld.d $t0, $sp, {recipe}
+    bne $t0, $a0, .Lresident_call
+    ld.d $t0, $sp, {recipe}+16
+    bne $t0, $a1, .Lresident_call
+    ld.d $t0, $sp, {recipe}+32
+    bne $t0, $a2, .Lresident_call
+    andi $t0, $a2, 255
+    bnez $t0, .Lresident_call
+    beqz $a2, .Lresident_call
+    ori $t0, $zero, 2
+    cpucfg $t0, $t0
+    andi $t0, $t0, 0xc0
+    ori $t1, $zero, 0xc0
+    bne $t0, $t1, .Lresident_call
+    ld.d $t0, $sp, {recipe}+48
+    ld.d $t0, $t0, 0
+    ld.d $t1, $sp, {recipe}+80
+    sub.d $t0, $t0, $t1
+    ld.d $t1, $sp, {recipe}+88
+    bltu $t1, $a2, .Lresident_call
+    sub.d $t1, $t1, $a2
+    bltu $t1, $t0, .Lresident_call
+    or $t1, $t0, $a1
+    andi $t1, $t1, 31
+    bnez $t1, .Lresident_call
+    ld.d $t1, $sp, {recipe}+72
+    add.d $t0, $t0, $t1
+    ld.d $t1, $sp, {recipe}+24
+    # Save all 256 bits of xr0 (including f0) in unused space below
+    # the saved kernel stack pointer, aligned down. Never use user sp.
+    st.d $t2, $sp, 14*8
+    st.d $t3, $sp, 15*8
+    st.d $t4, $sp, 16*8
+    ld.d $t3, $sp, 34*8
+    addi.d $t3, $t3, -32
+    bstrins.d $t3, $zero, 4, 0
+    csrrd $t2, 2
+    ori $t4, $t2, 7
+    csrwr $t4, 2
+    .word 0x2cc001e0 # xvst xr0, t3, 0
+    add.d $t4, $t1, $a2
+.Lread_run:
+    .set rd_off, 0
+    .rept 8
+    .word 0x2c800180 + (rd_off << 10) # xvld xr0, t0, rd_off
+    .word 0x2cc001a0 + (rd_off << 10) # xvst xr0, t1, rd_off
+    .set rd_off, rd_off + 32
+    .endr
+    addi.d $t0, $t0, 256
+    addi.d $t1, $t1, 256
+    bne $t1, $t4, .Lread_run
+    .word 0x2c8001e0 # xvld xr0, t3, 0
+    csrwr $t2, 2
+    ld.d $t2, $sp, 14*8
+    ld.d $t3, $sp, 15*8
+    ld.d $t4, $sp, 16*8
+    ld.d $t0, $sp, {recipe}+48
+    ld.d $t1, $t0, 0
+    add.d $t1, $t1, $a2
+    st.d $t1, $t0, 0
+    move $a0, $a2
+    b .Lfile_done
 
     .globl __trap_from_user
     .globl __restore

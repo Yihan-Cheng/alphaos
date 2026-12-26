@@ -138,6 +138,46 @@ impl PageCache {
         }
     }
 
+    // Promote only an already resident, gapless run. The ordered index
+    // remains authoritative. Missing slots, sparse high offsets and low
+    // metadata headroom keep the tree path. Follow direct -> tree order.
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn index_run(&self, offset: usize, end: usize) {
+        let start = offset / PAGE_SIZE;
+        let stop = end.div_ceil(PAGE_SIZE);
+        if stop > DIRECT_MAX_PAGES || start >= stop { return; }
+        let mut direct = self.direct.wlock();
+        let old = direct.len();
+        if start > old || stop <= old || !crate::mm::allocator::heap_allocator::metadata_headroom()
+            || direct.try_reserve(stop - old).is_err() { return; }
+        let tree = self.pages.rlock();
+        for (&at, page) in tree.range(old * PAGE_SIZE..stop * PAGE_SIZE) {
+            if at != direct.len() * PAGE_SIZE { break; }
+            direct.push(Some(page.clone()));
+        }
+    }
+
+    // This read guard pins the exact index through installation. The
+    // callback must not allocate a page-table leaf or fetch a file page.
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn with_indexed_run(&self, pos: usize, count: usize,
+        use_pages: impl FnOnce(&[Option<Arc<Page>>]) -> usize) -> Option<usize>
+    {
+        let first = pos / PAGE_SIZE;
+        let direct = self.direct.rlock();
+        let run = direct.get(first..first + count)?;
+        run.first()?.as_ref()?;
+        Some(use_pages(run))
+    }
+
+    #[cfg(not(feature = "smp"))]
+    pub(crate) fn zero_span(&self, pos: usize, len: usize) -> bool {
+        if pos & (PAGE_SIZE - 1) != 0 || len > self.end().saturating_sub(pos) { return false; }
+        let first = pos / PAGE_SIZE;
+        self.direct.rlock().get(first..first + len / PAGE_SIZE).is_some_and(|pages|
+            pages.iter().all(|slot| slot.as_ref().is_some_and(|page| page.all_zero())))
+    }
+
     // Only index a newly written page if doing so keeps the cache dense.
     // A sparse offset must not allocate a 16 MiB file's worth of pointers.
     // The tree is authoritative even if allocating the optional index fails.
@@ -239,26 +279,57 @@ impl PageCache {
     #[cfg(not(feature = "smp"))]
     #[inline(always)]
     pub(crate) unsafe fn transfer_one(&self, offset: usize, ram: usize, len: usize, write: bool) -> Option<()> {
-        let end = self.end.load(Ordering::Acquire);
+        unsafe { self.transfer_window(offset, ram, len, write, None) }
+    }
+
+    /// A write window borrows one disjoint cache page from the index or
+    /// tree. The fd pins the cache. Initial access, full entry, VM changes,
+    /// IRQ and fd changes all invalidate the borrow.
+    ///
+    /// Safety: as transfer_one. A nonempty window can only be reused in
+    /// the same uninterrupted UP write/seek slice with the same user RAM.
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    pub(crate) unsafe fn transfer_window(&self, offset: usize, ram: usize, len: usize,
+        write: bool, mut window: Option<&mut [usize]>) -> Option<()>
+    {
         let within = offset % PAGE_SIZE;
+        let base = offset - within;
+        let mut hit = None;
+        if let Some(words) = window.as_deref_mut() {
+            if words[0] != 0 && words[1] == base {
+                // SAFETY: no eviction or VM mutation in this slice.
+                hit = Some((unsafe { &*(words[0] as *const Page) }, words[2]));
+            } else {
+                // Never reuse stale EOF after a write to a different page.
+                words[0] = 0;
+            }
+        }
+        let end = hit.map_or_else(|| self.end(), |(_, end)| end);
         if offset > end || len > PAGE_SIZE - within || (!write && len > end - offset) {
             return None;
         }
-        let direct = self.direct.rlock();
+        let direct;
         // A multi-page write can populate the authoritative tree without
         // building the optional dense index. Keep alias detection active
         // for those pages, too. Both locks follow direct -> pages.
         let tree;
-        let page = if let Some(Some(page)) = direct.get(offset / PAGE_SIZE) {
-            page.as_ref()
+        let page = if let Some((page, _)) = hit {
+            page
         } else {
-            tree = self.pages.rlock();
-            tree.get(&(offset - within))?.as_ref()
+            direct = self.direct.rlock();
+            if let Some(Some(page)) = direct.get(offset / PAGE_SIZE) {
+                page.as_ref()
+            } else {
+                tree = self.pages.rlock();
+                tree.get(&base)?.as_ref()
+            }
         };
         // A shared mapping can point back into this exact frame. Falling
         // through to fast_copy would treat two overlapping virtual aliases
         // as disjoint. Use a single frame view and memmove semantics.
-        if ram.wrapping_sub(hal::constant::Constant::KERNEL_ADDR_SPACE.start) / PAGE_SIZE == page.ppn().0 {
+        if hit.is_none() && ram.wrapping_sub(hal::constant::Constant::KERNEL_ADDR_SPACE.start)
+            / PAGE_SIZE == page.ppn().0 {
             let user = ram % PAGE_SIZE;
             if len > PAGE_SIZE - user { return None; }
             let (src, dst) = if write { (user, within) } else { (within, user) };
@@ -280,6 +351,11 @@ impl PageCache {
             copy_resident(dst, src);
             page.set_dirty();
             if offset + len > end { self.end.store(offset + len, Ordering::Release); }
+            if let Some(words) = window {
+                words[0] = core::ptr::from_ref(page) as usize;
+                words[1] = base;
+                words[2] = end.max(offset + len);
+            }
         } else {
             let src = page.get_slice::<u8>().get(within..within + len)?;
             // SAFETY: resident_buffer checked a writable user page.
@@ -392,7 +468,7 @@ impl PageCache {
     // or alias must be resolved by the full write path.
     #[cfg(not(feature = "smp"))]
     #[inline(never)]
-    pub(crate) fn append_resident(&self, base: usize, src: &[u8]) -> Option<()> {
+    pub(crate) fn append_resident(&self, base: usize, src: &[u8]) -> Option<*const Page> {
         let idx = base / PAGE_SIZE;
         if idx >= DIRECT_MAX_PAGES || base % PAGE_SIZE != 0 || src.is_empty()
             || src.len() > PAGE_SIZE || !self.dense.load(Ordering::Relaxed)
@@ -408,10 +484,12 @@ impl PageCache {
         crate::utils::fast_zero(tail);
         let page = Arc::try_new(Page {
             is_dirty: core::sync::atomic::AtomicBool::new(true), index: base, frame,
+            contents: core::sync::atomic::AtomicU8::new(0),
         }).ok()?;
+        let ptr = Arc::as_ptr(&page);
         direct.push(Some(page));
         self.end.store(base + src.len(), Ordering::Release);
-        Some(())
+        Some(ptr)
     }
 
     // Sequential extension of a cache-only file. The common first write

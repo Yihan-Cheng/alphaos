@@ -89,8 +89,8 @@ const FPU_HEADER: usize = (288usize << 32) | 0x46505501;
 
 impl UContextHal for UContext {
     #[inline]
-    fn save_current_context(&mut self, old_blocked_sigs: usize, cx: &TrapContext) {
-        // The caller cleared the header. Initialize every machine word,
+    unsafe fn save_current_context(&mut self, old_blocked_sigs: usize, cx: &TrapContext) {
+        // The caller initialized the header. Initialize every machine word,
         // including unused extension slots, without clearing registers twice.
         self.uc_sigmask = old_blocked_sigs;
         self.uc_mcontext.sc_pc = cx.era;
@@ -102,26 +102,46 @@ impl UContextHal for UContext {
             let state = &mut self.uc_mcontext.fpstate;
             state[0] = FPU_HEADER;
             state[1] = 0;
-            // Register images are 64-bit words on both targets. Preserve
-            // every bit, including NaN payloads, without a temporary array.
-            super::copy_registers((&mut state[2..34]).try_into().unwrap(), unsafe {
-                &*core::ptr::from_ref(&fx.f).cast::<[usize; 32]>()
-            });
-            state[34] = fx.fcc as usize;
-            state[35] = fx.fcsr as usize;
-            state[36..].fill(0);
+            // Live registers already belong to this thread. Spill them
+            // straight into its frame. Keep need_save set so a nested
+            // signal, fork or context switch still saves the latest state.
+            if fx.need_save != 0 {
+                use loongArch64::register::euen;
+                let enabled = euen::read().fpe();
+                if !enabled { euen::set_fpe(true); }
+                state[35] = 0; // FCSR is only 32 bits.
+                unsafe { crate::trap::FloatContext::spill_fp::<true>(state.as_mut_ptr().add(2).cast()) }
+                if !enabled { euen::set_fpe(false); }
+            } else {
+                // Register images are 64-bit words on both targets. Preserve
+                // every bit, including NaN payloads, without a temporary array.
+                super::copy_registers((&mut state[2..34]).try_into().unwrap(), unsafe {
+                    &*core::ptr::from_ref(&fx.f).cast::<[usize; 32]>()
+                });
+                state[34] = fx.fcc as usize;
+                state[35] = fx.fcsr as usize;
+            }
+            super::clear_words::<28>((&mut state[36..]).try_into().unwrap());
         } else {
             self.uc_mcontext.sc_flags = 0;
-            self.uc_mcontext.fpstate.fill(0);
+            super::clear_words(&mut self.uc_mcontext.fpstate);
         }
     }
     #[inline]
-    fn restore_old_context(&self, cx: &mut TrapContext) {
+    unsafe fn restore_old_context(&self, cx: &mut TrapContext) {
         cx.era = self.uc_mcontext.sc_pc;
         super::copy_registers(&mut cx.r, &self.uc_mcontext.user_r);
         let state = &self.uc_mcontext.fpstate;
         let fx = &mut cx.user_fx;
         if self.uc_mcontext.sc_flags & 1 != 0 && state[0] == FPU_HEADER {
+            // An inactive FPU must use the lazy kernel image. A handler
+            // can edit every saved word, even when it never used FP.
+            if fx.need_save != 0 && loongArch64::register::euen::read().fpe() {
+                unsafe { crate::trap::FloatContext::reload_fp::<true>(state.as_ptr().add(2).cast()) }
+                fx.need_restore = 0;
+                fx.signal_dirty = 1;
+                return;
+            }
             // f64 accepts every bit pattern. Both arrays have the
             // same alignment and length as the saved 32-register image.
             super::copy_registers(

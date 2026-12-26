@@ -82,8 +82,8 @@ impl SigStack {
 
 impl UContextHal for UContext {
     #[inline]
-    fn save_current_context(&mut self, old_blocked_sigs: usize, cx: &TrapContext) {
-        // The caller cleared the header. Initialize every machine word,
+    unsafe fn save_current_context(&mut self, old_blocked_sigs: usize, cx: &TrapContext) {
+        // The caller initialized the header. Initialize every machine word,
         // including unused extension slots, without clearing registers twice.
         self.uc_sigmask = old_blocked_sigs;
         super::copy_registers(&mut self.uc_mcontext.user_x, &cx.x);
@@ -91,23 +91,39 @@ impl UContextHal for UContext {
         let fx = &cx.user_fx;
         if fx.signal_dirty != 0 {
             let state = &mut self.uc_mcontext.fpstate;
-            // Register images are 64-bit words on both targets. Preserve
-            // every bit, including NaN payloads, without a temporary array.
-            super::copy_registers((&mut state[0..32]).try_into().unwrap(), unsafe {
-                &*core::ptr::from_ref(&fx.fx).cast::<[usize; 32]>()
-            });
-            state[32] = fx.fcsr as usize;
-            state[33..].fill(0);
+            // Live registers already belong to this thread. Spill them
+            // straight into its frame. Keep need_save set so a nested
+            // signal, fork or context switch still saves the latest state.
+            if fx.need_save != 0 {
+                state[32] = 0; // FCSR is only 32 bits.
+                unsafe { crate::trap::FloatContext::spill_fp(state.as_mut_ptr().cast()) }
+            } else {
+                // Register images are 64-bit words on both targets. Preserve
+                // every bit, including NaN payloads, without a temporary array.
+                super::copy_registers((&mut state[0..32]).try_into().unwrap(), unsafe {
+                    &*core::ptr::from_ref(&fx.fx).cast::<[usize; 32]>()
+                });
+                state[32] = fx.fcsr as usize;
+            }
+            super::clear_words::<33>((&mut state[33..]).try_into().unwrap());
         } else {
-            self.uc_mcontext.fpstate.fill(0);
+            super::clear_words(&mut self.uc_mcontext.fpstate);
         }
     }
     #[inline]
-    fn restore_old_context(&self, cx: &mut TrapContext) {
+    unsafe fn restore_old_context(&self, cx: &mut TrapContext) {
         cx.sepc = self.uc_mcontext.user_x[0];
         super::copy_registers(&mut cx.x, &self.uc_mcontext.user_x);
         let state = &self.uc_mcontext.fpstate;
         let fx = &mut cx.user_fx;
+        // Restore the actual (possibly edited) frame. Keep the live
+        // registers dirty until fork, switch-out or another signal.
+        if fx.need_save != 0 {
+            unsafe { crate::trap::FloatContext::reload_fp(state.as_ptr().cast()) }
+            fx.need_restore = 0;
+            fx.signal_dirty = 1;
+            return;
+        }
         // f64 accepts every bit pattern. Both arrays have the
         // same alignment and length as the saved 32-register image.
         super::copy_registers(
