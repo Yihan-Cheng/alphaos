@@ -93,6 +93,11 @@ pub struct FloatContext {
     pub(crate) fcc: u64, // 33, one condition flag per byte
 }
 
+impl TrapContext {
+    /// Complete integer state at a full exception boundary.
+    pub fn integer_state(&mut self) -> &mut [usize; 32] { &mut self.r }
+}
+
 impl TrapContextHal for TrapContext {
     #[inline]
     fn syscall_id(&self) -> usize {

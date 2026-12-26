@@ -72,6 +72,11 @@ pub struct TrapContext {
     // pub(crate) last_user_arg0: usize,
 }
 
+impl TrapContext {
+    /// Complete integer state at a full exception boundary.
+    pub fn integer_state(&mut self) -> &mut [usize; 32] { &mut self.x }
+}
+
 impl TrapContextHal for TrapContext {
     #[inline]
     fn syscall_id(&self) -> usize {

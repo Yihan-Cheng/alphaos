@@ -205,6 +205,8 @@ pub fn switch_to_current_task(processor: &mut Processor, task: &mut Arc<TaskCont
 /// Switch out current task,change page_table back to kernel_space
 #[inline]
 pub fn switch_out_current_task(processor: &mut Processor, _env: &mut EnvContext) {
+    #[cfg(not(feature = "smp"))]
+    crate::timer::end_burst();
     #[cfg(feature = "smp")]
     unsafe { Instruction::disable_interrupt(); }
     // On single-core, every user page table maps the full kernel high-half.

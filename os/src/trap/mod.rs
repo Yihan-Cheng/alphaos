@@ -111,6 +111,15 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>, a0: usize) -> Option
         hint.kind = 0;
     }
     let trap_type = TrapType::get();
+    #[cfg(not(feature = "smp"))]
+    if trap_type == TrapType::Timer {
+        if crate::timer::sample_user(task) {
+            unsafe { Instruction::enable_interrupt() };
+            return None;
+        }
+    } else {
+        crate::timer::end_burst();
+    }
     unsafe { Instruction::enable_interrupt() };
     if !matches!(trap_type, TrapType::Syscall) {
         // Fault handling cannot suspend. Stay in the current trap frame
@@ -121,7 +130,19 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>, a0: usize) -> Option
             TrapType::InstructionPageFault(addr) => (addr, PageFaultAccessType::EXECUTE),
             _ => return Some(PendingTrap::Other(trap_type)),
         };
+        #[cfg(not(feature="smp"))]
+        if access==PageFaultAccessType::WRITE && addr&4095==0
+            && !task.is_fifo() && !task.signal_work.load(Ordering::Acquire)
+            && Arc::strong_count(task.get_vm_space())==1 && !crate::executor::has_runnable_task()
+            && task.get_vm_space().lock().try_fill(task.get_trap_cx(),Some(addr))
+        {
+            return None;
+        }
         resolve_user_fault(task, addr, access);
+        #[cfg(not(feature="smp"))]
+        if access==PageFaultAccessType::WRITE && addr&4095 < 64 {
+            crate::timer::note_fault(addr);
+        }
         return None;
     }
     let cx = task.get_trap_cx();
