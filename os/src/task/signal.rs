@@ -200,6 +200,8 @@ impl TaskControlBlock {
 
     #[inline(never)]
     fn handle_pending_signals(self: &Arc<Self>, mut is_intr: bool, old_a0: usize) {
+        #[cfg(not(feature = "smp"))]
+        crate::timer::end_burst();
         loop {
             let mut sig_manager = self.sig_manager.lock();
             if let Some(sig) = sig_manager.dequeue_one() {
