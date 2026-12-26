@@ -559,83 +559,153 @@ pub async fn sys_sendto(
     result.map(|bytes| bytes as isize)
 }
 
-// Called by the UP resident vector only. No cached user pointers or
-// FDs: validate the actual descriptor and every current PTE. A fault,
-// COW destination, waiter, backpressure, resize or scheduling point
-// must return to the normal trap before changing any queue or output.
+// UP resident vector only. A socket borrow and two direction-specific
+// sets of verified pages expire together at the next full trap. A
+// waiter, backpressure, resize or page fault must still miss before
+// committing any bytes.
 #[cfg(not(feature = "smp"))]
 pub(super) fn resident_socket_io(task: &TaskControlBlock, fd: usize, buf: usize, len: usize,
-    flags: usize, send: bool, addr: usize, alen: usize) -> Option<isize>
+    flags: usize, send: bool, addr: usize, alen: usize, proof: &mut [usize; 16]) -> Option<isize>
 {
     if len == 0 || len > PAGE_SIZE || !(flags == 0 || send && flags == 0x4000) {
         return None;
     }
-    let table = task.fd_table.lock();
-    let socket = table.get_file_ref(fd).ok()?.downcast_ref::<socket::Socket>()?;
-    if socket.domain != SaFamily::AfInet { return None; }
-    let vm = task.get_vm_space().lock();
-    // Reuse a verified read window, including a send spanning two
-    // adjacent resident pages. The normal VM invalidation rules revoke
-    // this permission on protection or mapping changes. Writes always
-    // recheck the actual PTE so a COW page cannot be modified in place.
-    let ptr = if send && vm.resident_input(buf, len) {
-        buf
-    } else {
-        vm.resident_buffer(buf, len, !send)?
-    };
-    // No user slice escapes the VM guard or survives a blocking path.
-    if let Sock::TCP(tcp) = &socket.sk {
-        if socket.sk_type != SocketType::STREAM || addr != 0 { return None; }
+    let i = if send { 0 } else { 2 };
+    // Verified bounds are inclusive. Subtract only after checking the
+    // upper bound so an overflowing user pointer cannot wrap into range.
+    let start = proof[i];
+    let last = proof[i + 1];
+    if start == 0 || buf < start || buf > last || len - 1 > last - buf {
+        if !task.get_vm_space().lock().resident_socket_span(buf, len, !send) { return None; }
+        // A rotating buffer can move within a page or enter the next
+        // one. Merge touching ranges only, never bridge an unchecked page.
+        // Keep zero as an invalid address even for a mapped first page.
+        let lo = (buf & !(PAGE_SIZE - 1)).max(1);
+        let hi = (buf + len - 1) | (PAGE_SIZE - 1);
+        if start != 0 && lo <= last + 1 && start <= hi + 1 {
+            proof[i] = start.min(lo);
+            proof[i + 1] = last.max(hi);
+        } else {
+            proof[i] = lo;
+            proof[i + 1] = hi;
+        }
+    }
+    if proof[4] == 0 || proof[5] != fd {
+        let table = task.fd_table.lock();
+        let socket = table.get_file_ref(fd).ok()?.downcast_ref::<socket::Socket>()?;
+        if socket.domain != SaFamily::AfInet || !matches!((&socket.sk, socket.sk_type),
+            (Sock::TCP(_), SocketType::STREAM) | (Sock::UDP(_), SocketType::DGRAM))
+        { return None; }
+        proof[4] = &socket.sk as *const Sock as usize;
+        proof[5] = fd;
+    }
+    // SAFETY: the descriptor retains the socket. LOCAL_IO only accepts
+    // sendto/recvfrom, without close, fd replacement, VM edits, task
+    // switch or interrupt. The enum tag comes from the live socket,
+    // never user input. Recheck peer, waiters and queue on every call.
+    let endpoint = unsafe { &*(proof[4] as *const Sock) };
+    let ptr = buf;
+    if let Sock::TCP(tcp) = endpoint {
+        if addr != 0 { return None; }
         return unsafe { tcp.resident_bytes(ptr, len, send) }.map(|n| n as isize);
     }
-    if socket.sk_type != SocketType::DGRAM { return None; }
-    let Sock::UDP(udp) = &socket.sk else { return None; };
+    let Sock::UDP(udp) = endpoint else { return None; };
     if send {
         let to = if addr == 0 { None } else {
             if alen < size_of::<SockAddrIn4>() || addr % mem::align_of::<SockAddrIn4>() != 0 {
                 return None;
             }
-            let raw = vm.resident_buffer(addr, size_of::<SockAddrIn4>(), false)?;
+            // Address bytes are mutable. Only reuse the translation
+            // on this uninterrupted vector. Always re-read the port,
+            // family and host from the live sockaddr.
+            let raw = if proof[6] == addr { proof[7] } else {
+                let raw = task.get_vm_space().lock()
+                    .resident_buffer(addr, size_of::<SockAddrIn4>(), false)?;
+                proof[6] = addr;
+                proof[7] = raw;
+                raw
+            };
             let name = unsafe { (raw as *const SockAddrIn4).read() };
-            if name.sin_family != SaFamily::AfInet as u16 { return None; }
-            Some(name.into())
+            if name.sin_family != SaFamily::AfInet as u16
+                || name.sin_addr != Ipv4Address::new(127, 0, 0, 1) { return None; }
+            Some(name.sin_port)
         };
         let data = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
         return udp.append_resident(to, data).map(|n| n as isize);
     }
-    pop_resident_udp(&vm, udp, ptr, len, addr, alen)
+    if addr == 0 || (proof[8] == addr && proof[9] == alen) {
+        let output = (addr != 0).then_some((proof[10], proof[11]));
+        return copy_resident_udp(udp, ptr, len, output);
+    }
+    let vm = task.get_vm_space().lock();
+    pop_resident_udp(&vm, udp, ptr, len, addr, alen, Some(proof))
 }
 
 // The resident trap and a just-woken UDP reader can both drain a
 // preallocated packet in a single queue acquisition. All output
-// translations have to survive until the copy, so the VM is locked
-// throughout. None never consumes a packet or modifies user memory.
+// translations must survive until the copy. A waking reader holds
+// the VM lock throughout. None never consumes a packet or writes.
 #[cfg(not(feature = "smp"))]
 #[inline]
 fn pop_resident_udp(vm: &crate::mm::UserVmSpace, udp: &crate::net::udp::UdpSocket,
-    ptr: usize, len: usize, addr: usize, alen: usize) -> Option<isize>
+    ptr: usize, len: usize, addr: usize, alen: usize, proof: Option<&mut [usize; 16]>) -> Option<isize>
 {
-    // An overlapping length can depend on the incoming payload. Leave
-    // all nontrivial layouts to the normal recvfrom path. Require a full
-    // output address here; the full path also supports shorter ones.
+    // Validate both output windows before dequeue. Reload socklen
+    // *after* the payload, so physical aliases observe the same order
+    // as receive_local_datagram. No Rust slice spans two output writes.
     let output = if addr == 0 { None } else {
-        let count = vm.resident_buffer(alen, 4, false)?;
-        if alen % 4 != 0 || vm.resident_buffer(alen, 4, true)? != count
-            || ptr < count + 4 && count < ptr + len
-            || unsafe { (count as *const u32).read() } < size_of::<SockAddrIn4>() as u32
-        { return None; }
-        let name = vm.resident_buffer(addr, size_of::<SockAddrIn4>(), true)?;
+        let lookup = || {
+            let count = vm.resident_length(alen)?;
+            let size = size_of::<SockAddrIn4>();
+            let name = if (addr ^ alen) < PAGE_SIZE && addr % PAGE_SIZE <= PAGE_SIZE - size {
+                (count & !(PAGE_SIZE - 1)) | (addr % PAGE_SIZE)
+            } else {
+                vm.resident_buffer(addr, size, true)?
+            };
+            Some((name, count))
+        };
+        let (name, count) = lookup()?;
+        if let Some(cache) = proof {
+            cache[8] = addr;
+            cache[9] = alen;
+            cache[10] = name;
+            cache[11] = count;
+        }
         Some((name, count))
     };
+    copy_resident_udp(udp, ptr, len, output)
+}
+
+// The masked UP entry also reaches this point with already verified
+// translations. Only addresses are cached, never socklen or payload.
+#[cfg(not(feature = "smp"))]
+#[inline]
+fn copy_resident_udp(udp: &crate::net::udp::UdpSocket, ptr: usize, len: usize,
+    output: Option<(usize, usize)>) -> Option<isize>
+{
     let (n, source) = udp.pop_resident(unsafe {
         core::slice::from_raw_parts_mut(ptr as *mut u8, len)
     })?;
     if let Some((name, count)) = output {
+        // Payload and socklen can also alias through distinct mappings.
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
         // Every local inbox entry carries an IPv4 source. Write address
         // and actual length sequentially, including when they alias.
         unsafe {
-            (name as *mut SockAddrIn4).write_unaligned(SockAddrIn4::from(source));
-            (count as *mut u32).write(size_of::<SockAddrIn4>() as u32);
+            let address = SockAddrIn4 {
+                sin_family: SaFamily::AfInet as u16, sin_port: source,
+                sin_addr: Ipv4Address::new(127, 0, 0, 1), sin_zero: [0; 8],
+            };
+            let size = size_of::<SockAddrIn4>();
+            let n = (count as *const u32).read() as usize;
+            if n >= size {
+                (name as *mut SockAddrIn4).write_unaligned(address);
+            } else {
+                core::ptr::copy_nonoverlapping((&address as *const SockAddrIn4).cast::<u8>(),
+                    name as *mut u8, n);
+            }
+            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+            (count as *mut u32).write(size as u32);
         }
     }
     Some(n as isize)
@@ -875,8 +945,8 @@ pub(super) fn take_datagram(socket: &socket::Socket, ptr: usize, cap: usize, nam
         // Address-space or permission changes while blocked are checked
         // here, including a fork that left this destination COW-only.
         let vm = task.get_vm_space().lock();
-        if let Some(dst) = vm.resident_buffer(ptr, cap, true) {
-            if let Some(n) = pop_resident_udp(&vm, udp, dst, cap, name, namelen) {
+        if vm.resident_socket_span(ptr, cap, true) {
+            if let Some(n) = pop_resident_udp(&vm, udp, ptr, cap, name, namelen, None) {
                 return Some(Ok(n));
             }
         }

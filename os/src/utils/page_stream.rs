@@ -227,7 +227,7 @@ impl PageStream {
         {
             let output = UserSliceRaw::new(addr as *mut u8, len).ensure_write(vm)?;
             for (dst, frame) in output.to_mut().chunks_exact_mut(PAGE_SIZE).zip(&self.pages) {
-                super::fast_copy(dst, frame.range_ppn.get_slice::<u8>());
+                super::copy_resident(dst, frame.range_ppn.get_slice::<u8>());
             }
         }
         if vm.stream_pages(addr + head, count - 1, true, &mut last.dst).is_some() {
@@ -405,7 +405,7 @@ impl PageRun {
             let frame = &self.frames[offset / PAGE_SIZE];
             let source = &frame.range_ppn.get_slice::<u8>()[offset % PAGE_SIZE..];
             let n = out.len().min(source.len());
-            super::fast_copy(&mut out[..n], &source[..n]);
+            super::copy_resident(&mut out[..n], &source[..n]);
             out = &mut out[n..];
             offset += n;
         }

@@ -28,6 +28,9 @@ trait FrameAllocatorTrait {
 // Keep the page numbers of recently returned single frames. No frames
 // are pinned: a failed contiguous request drains the cache to the bitmap.
 const FRAME_CACHE_CAP: usize = 32768;
+// Free pages scrubbed while the run queue is empty. These are included
+// in last, and ordinary allocations may consume them under pressure.
+const CLEAN_CAP: usize = 8192;
 // Keep returned short extents intact. Entries are free, not a reservation.
 // A burst of short-file unlinks can otherwise overflow into the single
 // stack, where unrelated frees break up the range on the next allocation.
@@ -49,6 +52,8 @@ struct BitMapFrameAllocator {
     total: usize,
     align_log2: usize,
     /// O(1) hot LIFO cache for single-page allocations/frees
+    clean_len: usize,
+    clean: [usize; CLEAN_CAP],
     free_cache: [usize; FRAME_CACHE_CAP],
     runs: [[u32; RUN_CAP]; 3],
     run_cursor: usize,
@@ -62,6 +67,8 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
         inner: bitmap_allocator::BitAlloc16M::DEFAULT,
         total: 0,
         last: 0,
+        clean_len: 0,
+        clean: [0; CLEAN_CAP],
         free_cache: [0; FRAME_CACHE_CAP],
         cache_len: 0,
         runs: [[0; RUN_CAP]; 3],
@@ -125,8 +132,12 @@ impl FrameAllocatorTrait for BitMapFrameAllocator {
             }
         };
         let mut allocation = search(&mut self.inner);
-        if allocation.is_none() && (self.cache_len > 0 || self.run_len != [0; 3]) {
+        if allocation.is_none() && (self.cache_len > 0 || self.clean_len > 0 || self.run_len != [0; 3]) {
             self.drain_runs();
+            while self.clean_len != 0 {
+                self.clean_len -= 1;
+                assert!(self.inner.dealloc(self.clean[self.clean_len] - base));
+            }
             while self.cache_len > 0 {
                 self.cache_len -= 1;
                 let ppn = self.free_cache[self.cache_len];
@@ -219,6 +230,10 @@ impl BitMapFrameAllocator {
 
     #[inline(never)]
     fn take_fragment(&mut self) -> Option<usize> {
+        if self.clean_len != 0 {
+            self.clean_len -= 1;
+            return Some(self.clean[self.clean_len]);
+        }
         if self.run_len != [0; 3] { return self.split_run(); }
         Some(self.inner.alloc()? + self.range.start.0)
     }
@@ -298,11 +313,52 @@ pub fn init_frame_allocator() {
     );
 }
 
+// Scrub at most one frame per empty UP scheduler pass. The frame is
+// exclusively owned while clearing, with no allocator lock held. Do
+// not enter reclaim, split runs, or leave less than 64 MiB unscrubbed.
+// A clean frame loses its designation on allocation, including a
+// speculative allocation whose page table insertion later fails.
+#[cfg(not(feature = "smp"))]
+pub(crate) fn scrub_idle_page() {
+    let mut a = FRAME_ALLOCATOR.lock();
+    if a.clean_len == CLEAN_CAP || a.last <= 16384 + a.clean_len { return; }
+    let n = if a.cache_len > 128 {
+        a.cache_len -= 1;
+        a.free_cache[a.cache_len]
+    } else if a.next < a.range.end.0 {
+        let n = a.next;
+        a.next += 1;
+        n
+    } else { return; };
+    a.last -= 1;
+    drop(a);
+    let frame = FrameTracker::new_in(PhysPageNum(n)..PhysPageNum(n + 1), FrameAllocator);
+    crate::utils::fast_zero(frame.range_ppn.get_slice_mut());
+    let mut a = FRAME_ALLOCATOR.lock();
+    let i = a.clean_len;
+    if i == CLEAN_CAP { drop(a); return; }
+    a.clean[i] = frame.leak().start.0;
+    a.clean_len = i + 1;
+    a.last += 1;
+}
+
 /// Best effort only. Keep 32 MiB for demand faults and never enter reclaim
 /// or drop a frame while the allocator is locked.
-pub(crate) fn reserve_fault_frames(slots: &mut [Option<FrameTracker>]) {
+/// Return the length of the already initialized prefix. The caller must
+/// zero every remaining frame before mapping it, including demand fallback.
+pub(crate) fn reserve_fault_frames(slots: &mut [Option<FrameTracker>]) -> usize {
     let mut allocator = FRAME_ALLOCATOR.lock();
     let count = slots.len().min(allocator.last.saturating_sub(8192));
+    let clean = allocator.clean_len.min(count);
+    let first = allocator.clean_len - clean;
+    for (slot, &n) in slots.iter_mut().zip(&allocator.clean[first..allocator.clean_len]) {
+        *slot = Some(FrameTracker::new_in(PhysPageNum(n)..PhysPageNum(n + 1), FrameAllocator));
+    }
+    allocator.clean_len = first;
+    allocator.last -= clean;
+    if clean == count { return clean; }
+    let slots = &mut slots[clean..];
+    let count = count - clean;
     // Consume the cache from the top, then carve the fresh suffix with
     // one accounting update. Unused trackers still drop outside the lock.
     let cached = allocator.cache_len.min(count);
@@ -322,6 +378,136 @@ pub(crate) fn reserve_fault_frames(slots: &mut [Option<FrameTracker>]) {
         let Some(n) = allocator.take_one() else { break };
         *slot = Some(FrameTracker::new_in(PhysPageNum(n)..PhysPageNum(n + 1), FrameAllocator));
     }
+    clean
+}
+
+// UP only. Recycle only the bookkeeping of detached anonymous pages.
+// The physical page itself is returned normally, and reuse still needs
+// a fresh zeroed frame before any new translation becomes writable.
+// Keep at most 16384 empty 32-byte heap blocks (512 KiB plus pointers).
+#[cfg(not(feature = "smp"))]
+mod page_owners {
+    use super::FrameTracker;
+    use crate::sync::mutex::SpinNoIrqLock;
+    use hal::util::smart_point::{StrongArc, VacantStrong};
+    const MAX: usize = 16384;
+    struct Slots {
+        n: usize,
+        entries: [Option<VacantStrong<FrameTracker>>; MAX],
+    }
+    static POOL: SpinNoIrqLock<Slots> = SpinNoIrqLock::new(Slots {
+        n: 0, entries: [const { None }; MAX],
+    });
+
+    // Keep the vacant allocations private while callers clear pages or
+    // release large runs. Publish at most one batch under the owner lock.
+    pub(super) struct Retired {
+        entries: [Option<VacantStrong<FrameTracker>>; 32],
+        len: usize,
+    }
+
+    impl Retired {
+        #[inline(always)]
+        pub(super) fn new() -> Self {
+            Self { entries: [const { None }; 32], len: 0 }
+        }
+
+        #[inline(always)]
+        pub(super) fn take(&mut self, owner: StrongArc<FrameTracker>) -> Option<FrameTracker> {
+            let (frame, storage) = owner.into_vacant()?;
+            self.entries[self.len] = Some(storage);
+            self.len += 1;
+            if self.len == self.entries.len() { self.publish(); }
+            Some(frame)
+        }
+
+        fn publish(&mut self) {
+            let mut pool = POOL.lock();
+            let start = pool.n;
+            let count = self.len.min(MAX - start);
+            pool.entries[start..start + count].swap_with_slice(&mut self.entries[..count]);
+            pool.n += count;
+            drop(pool);
+            // Excess slots must be deallocated without holding POOL.
+            for entry in &mut self.entries[count..self.len] { drop(entry.take()); }
+            self.len = 0;
+        }
+    }
+
+    impl Drop for Retired {
+        fn drop(&mut self) {
+            if self.len != 0 { self.publish(); }
+        }
+    }
+
+    // A demand fault can be the first allocation of a growing private
+    // heap. A cold owner pool would force the next resident brk to
+    // fall back to another fault even with plenty of free physical RAM.
+    // Replenish at most one short window of metadata outside POOL.
+    #[inline(never)]
+    pub(crate) fn replenish_heap_owners() {
+        if POOL.lock().n != 0 || !super::super::heap_allocator::metadata_headroom() {
+            return;
+        }
+        let mut batch = Retired::new();
+        for slot in &mut batch.entries[..15] {
+            let Some(empty) = VacantStrong::try_reserve() else { break; };
+            *slot = Some(empty);
+            batch.len += 1;
+        }
+        // Drop publishes the initialized prefix under the pool lock.
+    }
+
+    // One free frame and one recycled owner. Keep both counters intact
+    // on a miss. Never call the heap, bitmap allocator or reclaim from a
+    // resident trap. The caller clears dirty storage outside these locks.
+    #[inline(always)]
+    pub(crate) fn take_cached_owner() -> Option<(StrongArc<FrameTracker>, bool)> {
+        let mut pool = POOL.lock();
+        let n = pool.n.checked_sub(1)?;
+        let mut a = super::FRAME_ALLOCATOR.lock();
+        if a.last <= 16384 { return None; }
+        let clean = a.clean_len != 0;
+        let page = if clean {
+            a.clean_len -= 1;
+            a.clean[a.clean_len]
+        } else if a.cache_len != 0 {
+            a.cache_len -= 1;
+            a.free_cache[a.cache_len]
+        } else if a.next < a.range.end.0 {
+            let fresh = a.next;
+            a.next += 1;
+            fresh
+        } else { return None; };
+        a.last -= 1;
+        let slot = pool.entries[n].take().expect("occupied page owner slot");
+        pool.n = n;
+        let page = super::PhysPageNum(page);
+        Some((slot.initialize(FrameTracker::new_in(page..page + 1, super::FrameAllocator)), clean))
+    }
+
+    #[inline(always)]
+    pub(crate) fn try_page_owner(frame: FrameTracker) -> Option<StrongArc<FrameTracker>> {
+        let mut pool = POOL.lock();
+        if let Some(n) = pool.n.checked_sub(1) {
+            pool.n = n;
+            let slot = pool.entries[n].take().unwrap();
+            drop(pool);
+            Some(slot.initialize(frame))
+        } else {
+            drop(pool);
+            StrongArc::try_new(frame)
+        }
+    }
+}
+
+#[cfg(not(feature = "smp"))]
+pub(crate) use page_owners::{try_page_owner, take_cached_owner, replenish_heap_owners};
+
+#[cfg(feature = "smp")]
+#[inline(always)]
+pub(crate) fn try_page_owner(frame: FrameTracker) -> Option<hal::util::smart_point::StrongArc<FrameTracker>> {
+    hal::util::smart_point::StrongArc::try_new(frame)
 }
 
 /// Consume owners only after the caller has detached their mappings.
@@ -332,10 +518,11 @@ pub(crate) fn reserve_fault_frames(slots: &mut [Option<FrameTracker>]) {
 pub(crate) fn release_detached(slots: &mut [Option<hal::util::smart_point::StrongArc<FrameTracker>>]) {
     const BATCH: usize = 32;
     let mut pages = [0usize; BATCH];
+    let mut retired = page_owners::Retired::new();
     let mut n = 0;
     for slot in slots {
         let Some(owner) = slot.take() else { continue };
-        let Some(frame) = owner.into_inner() else { continue };
+        let Some(frame) = retired.take(owner) else { continue };
         // Unusual multi-page trackers keep the normal run-cache policy.
         if frame.range_ppn.end.0 != frame.range_ppn.start.0 + 1 { continue; }
         pages[n] = frame.leak().start.0;
@@ -346,6 +533,67 @@ pub(crate) fn release_detached(slots: &mut [Option<hal::util::smart_point::Stron
         }
     }
     if n != 0 { return_singles(&pages[..n]); }
+}
+
+// Replenish at most 8 MiB at teardown, or 16 MiB on an otherwise
+// idle core with ample unallocated memory. The extra work stops at
+// the next 32-page boundary if the scheduler reports a runnable peer.
+// The stack is bounded, fully drainable and included in free memory.
+#[cfg(not(feature = "smp"))]
+pub(crate) fn exit_scrub_budget() -> usize {
+    let a = FRAME_ALLOCATOR.lock();
+    let headroom = a.last.saturating_sub(16384 + a.clean_len);
+    let limit = if headroom >= 65536 && !crate::executor::has_runnable_task() {
+        4096
+    } else { 2048 };
+    (CLEAN_CAP - a.clean_len).min(limit).min(headroom)
+}
+
+// Only the last owner of a single private page can scrub and release
+// it. Dead address spaces have no PTEs accessible to users. Keep zeroing
+// outside allocator locks and publish complete batches in one operation.
+#[cfg(not(feature = "smp"))]
+#[inline(never)]
+pub(crate) fn release_exited(slots: &mut [Option<hal::util::smart_point::StrongArc<FrameTracker>>],
+    credit: &mut usize, clear: impl Fn(&FrameTracker))
+{
+    let mut ready = [0usize; 32];
+    let mut retired = page_owners::Retired::new();
+    let mut n = 0;
+    let mut iter = slots.iter_mut();
+    while *credit != 0 {
+        let Some(slot) = iter.next() else { break; };
+        let Some(owner) = slot.take() else { continue; };
+        let Some(frame) = retired.take(owner) else { continue; };
+        if frame.range_ppn.end.0 != frame.range_ppn.start.0 + 1 { continue; }
+        clear(&frame);
+        ready[n] = frame.leak().start.0;
+        n += 1;
+        *credit -= 1;
+        if n == ready.len() {
+            return_clean(&ready);
+            n = 0;
+            if *credit > 2048 && crate::executor::has_runnable_task() {
+                *credit = 2048;
+            }
+        }
+    }
+    if n != 0 { return_clean(&ready[..n]); }
+    drop(retired);
+    let tail = iter.into_slice();
+    if !tail.is_empty() { release_detached(tail); }
+}
+
+#[cfg(not(feature = "smp"))]
+fn return_clean(pages: &[usize]) {
+    let mut a = FRAME_ALLOCATOR.lock();
+    let first = a.clean_len;
+    let count = pages.len().min(CLEAN_CAP - first);
+    a.clean[first..first + count].copy_from_slice(&pages[..count]);
+    a.clean_len += count;
+    a.last += count;
+    drop(a);
+    if count != pages.len() { return_singles(&pages[count..]); }
 }
 
 // The slice consists of exclusively owned single frames transferred by
@@ -373,11 +621,16 @@ pub fn frame_counts() -> (usize, usize) {
 /// No reclaim, no page table allocation and no use of the demand
 /// reserve. Check the watermark and take the page under the same lock.
 #[inline(always)]
-pub(crate) fn try_private_frame() -> Option<FrameTracker> {
+pub(crate) fn try_private_frame() -> Option<(FrameTracker, bool)> {
     let mut a = FRAME_ALLOCATOR.lock();
     if a.last <= 16384 { return None; }
-    let n = a.take_one()?;
-    Some(FrameTracker::new_in(PhysPageNum(n)..PhysPageNum(n + 1), FrameAllocator))
+    let clean = a.clean_len != 0;
+    let n = if clean {
+        a.clean_len -= 1;
+        a.last -= 1;
+        a.clean[a.clean_len]
+    } else { a.take_one()? };
+    Some((FrameTracker::new_in(PhysPageNum(n)..PhysPageNum(n + 1), FrameAllocator), clean))
 }
 
 // A fragment of the free stack can contain adjacent pages returned

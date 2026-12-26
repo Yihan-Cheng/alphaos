@@ -169,11 +169,18 @@ impl FdTable {
 
     pub fn take_file(&mut self, fd: usize) -> Option<FdInfo> {
         let info = self.fd_table.get_mut(fd)?.take()?;
+        self.mark_free(fd);
+        Some(info)
+    }
+
+    /// Update allocation and poll metadata after removing a descriptor.
+    #[inline(always)]
+    pub(crate) fn mark_free(&mut self, fd: usize) {
+        debug_assert!(self.fd_table[fd].is_none());
         self.first_free = self.first_free.min(fd);
         if fd < MAX_FDS {
             self.default_poll[fd / 64] &= !(1 << (fd % 64));
         }
-        Some(info)
     }
 
     pub fn clear(&mut self) {

@@ -29,11 +29,21 @@ pub(crate) fn copy_segment(dst: &mut [u8], src: &[u8]) {
             // are word aligned and the loop only visits complete words.
             let src = src.as_ptr().cast::<u64>();
             let dst = dst.as_mut_ptr().cast::<u64>();
-            for i in 0..8 {
-                if i * 8 == n { break; }
-                unsafe { dst.add(i).write(src.add(i).read()); }
+            // The two slices cannot overlap. Use a fixed-size copy for
+            // whole cache lines and common partial lines, avoiding a
+            // conditional branch between consecutive word transfers.
+            unsafe {
+                match n {
+                    64 => core::ptr::copy_nonoverlapping(src, dst, 8),
+                    32 => core::ptr::copy_nonoverlapping(src, dst, 4),
+                    16 => core::ptr::copy_nonoverlapping(src, dst, 2),
+                    _ => for i in 0..n / 8 { dst.add(i).write(src.add(i).read()); },
+                }
             }
         }
+        #[cfg(target_os = "none")]
+        #[cfg(not(feature = "smp"))]
+        128..=crate::config::PAGE_SIZE => super::copy_resident(dst, src),
         _ => fast_copy(dst, src),
     }
 }

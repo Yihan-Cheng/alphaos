@@ -33,6 +33,36 @@ int main(void) {
     CHECK(waitpid(pid,&status,0)==pid && !status);
     char b; CHECK(read(63,&b,1)==1 && b=='Q');
     CHECK(!close(p[1]) && syscall(SYS_pselect6,64,r,w,0,zero,0)==1 && *r==BIT(63));
+    // Hold all argument addresses fixed and change the pointed-to
+    // words, timeout and descriptor table in turn.
+    uint64_t many[4] = {BIT(f),BIT(2),BIT(2),BIT(2)};
+    CHECK(dup2(f,66)==66 && dup2(f,130)==130 && dup2(f,194)==194);
+    for (int n=2;n<=4;n++) {
+        for (int i=0;i<40;i++)
+            CHECK(syscall(SYS_pselect6,n*64,0,many,0,zero,mask)==n);
+        // Rebuild a wider fd_set each iteration. Ignore all bits at
+        // and above nfds, including descriptors that are not open.
+        for (int i=0;i<40;i++) {
+            many[n-1]=BIT(2)|BIT(3+i%60)|BIT(63);
+            CHECK(syscall(SYS_pselect6,(n-1)*64+3,0,many,0,zero,mask)==n);
+            CHECK(many[n-1]==BIT(2));
+        }
+        many[n-1]=BIT(1);
+        errno=0;
+        CHECK(syscall(SYS_pselect6,n*64,0,many,0,zero,mask)==-1 && errno==EBADF);
+        CHECK(many[n-1]==BIT(1));
+        many[n-1]=BIT(2);
+        for (int i=0;i<12;i++)
+            CHECK(syscall(SYS_pselect6,n*64,0,many,0,zero,mask)==n);
+        zero[1]=1000000000;
+        CHECK(syscall(SYS_pselect6,n*64,0,many,0,zero,mask)==-1 && errno==EINVAL);
+        zero[1]=0;
+    }
+    for (int i=0;i<12;i++) CHECK(syscall(SYS_pselect6,256,many,0,0,zero,mask)==4);
+    CHECK(!close(130));
+    CHECK(syscall(SYS_pselect6,256,many,0,0,zero,mask)==-1 && errno==EBADF);
+    CHECK(!close(194) && !close(66));
+    puts("SELECT MULTI PASS 2/3/4 words, in-place fd changes, timeout and close");
     CHECK(!unlink("/var/tmp/select-word"));
     puts("SELECT WORD PASS fd 63, mixed sets, double count, EBADF, pipe wake and EOF");
 }

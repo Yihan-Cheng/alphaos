@@ -8,7 +8,7 @@ use core::ops::Range;
 
 type Frame = StrongArc<FrameTracker>;
 type Tree = BTreeMap<Vpn, Frame>;
-const MAX_SLOTS: usize = 32768;
+pub(super) const MAX_SLOTS: usize = 32768;
 
 #[derive(Clone)]
 pub(super) enum Resident {
@@ -34,8 +34,36 @@ impl Resident {
     #[cfg(not(feature = "smp"))]
     pub(super) fn freeze(&mut self) {
         if !matches!(self, Self::Frozen(_)) && self.len() >= 4 {
+            if let Self::Tree(_) = self {
+                self.compact_for_fork();
+            }
             *self = Self::Frozen(Arc::new(core::mem::take(self)));
         }
+    }
+
+    // An early jump to distant ELF code may have promoted a mostly empty
+    // range to a tree. By fork time it can be dense enough to use the
+    // bounded slot walker. Move, never duplicate, the existing owners;
+    // no holes acquire pages and the hardware mappings stay unchanged.
+    #[cfg(not(feature = "smp"))]
+    #[inline(never)]
+    fn compact_for_fork(&mut self) {
+        let Self::Tree(tree) = self else { return };
+        let live = tree.len();
+        if !(8..=512).contains(&live) { return; }
+        let base = tree.first_key_value().unwrap().0.0;
+        let last = tree.last_key_value().unwrap().0.0;
+        if last - base >= 512 || last - base >= 8 * live { return; }
+        let span = last - base + 1;
+        let mut slots = Vec::new();
+        if !crate::mm::allocator::heap_allocator::metadata_headroom()
+            || slots.try_reserve_exact(span).is_err()
+        { return; }
+        slots.resize_with(span, || None);
+        for (vpn, frame) in core::mem::take(tree) {
+            slots[vpn.0 - base] = Some(frame);
+        }
+        *self = Self::Linear { base, slots, live };
     }
 
     #[inline]
@@ -129,27 +157,26 @@ impl Resident {
             slots.clear();
         }
         let offset = vpn.0.wrapping_sub(*base);
-        if offset >= MAX_SLOTS || offset + count > MAX_SLOTS
-            || (offset >= slots.len() && offset > (*live + 1) * 16)
-        {
-            return false;
-        }
+        // Reuse a hole without repeating capacity and density checks.
+        // Subtract before adding so large sparse jumps cannot wrap.
+        if offset >= MAX_SLOTS || count > MAX_SLOTS - offset { return false; }
         let n = offset + count;
-        if n > slots.len() {
-            if n > slots.capacity()
-                && slots.try_reserve_exact(n.next_power_of_two().max(4) - slots.len()).is_err()
-            {
-                return false;
-            }
-            // Contiguous growth needs a single empty slot. Keep a
-            // bulk resize for holes and multi-page fault-around.
-            if n == slots.len() + 1 {
-                slots.push(None);
-            } else {
-                slots.resize_with(n, || None);
-            }
+        if n <= slots.len() { return true; }
+        if offset >= slots.len() && offset > (*live + 1) * 16 { return false; }
+        if n > slots.capacity() && !Self::grow_slots(slots, n) { return false; }
+        if n == slots.len() + 1 {
+            slots.push(None);
+        } else {
+            slots.resize_with(n, || None);
         }
         true
+    }
+
+    // One allocation for each doubling. Keep the allocator out of
+    // inlined single-page fault and anonymous prefill code.
+    #[inline(never)]
+    fn grow_slots(slots: &mut Vec<Option<Frame>>, n: usize) -> bool {
+        slots.try_reserve_exact(n.next_power_of_two().max(4) - slots.len()).is_ok()
     }
 
     #[inline]

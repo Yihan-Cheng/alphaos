@@ -703,7 +703,11 @@ pub fn sys_brk(addr: VirtAddr) -> SysResult {
 }
 
 pub(crate) fn brk_from(task: &Arc<crate::task::task::TaskControlBlock>, addr: VirtAddr) -> SysResult {
-    let ret  = task.with_mut_vm_space(|vm_space| vm_space.reset_heap_break(addr).0) as isize;
+    let ret = task.with_mut_vm_space(|vm_space| vm_space.reset_heap_break(addr).0) as isize;
+    #[cfg(not(feature = "smp"))]
+    if addr.0 != 0 && addr.0 == ret as usize {
+        task.get_trap_cx().repeat.kind = hal::trap::Repeat::HEAP_GROW;
+    }
     // info!("[sys_brk] addr: {:#x}, ret: {:#x}", addr.0, ret);
     Ok(ret)
 }

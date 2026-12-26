@@ -137,6 +137,9 @@ pub trait File: Send + Sync + DowncastSync {
     /// This conversion alone never authorizes closing or recycling.
     #[cfg(not(feature = "smp"))]
     fn into_tmp_file(self: Arc<Self>) -> Option<Arc<crate::fs::tmpfs::file::TmpFile>> { None }
+    #[cfg(not(feature = "smp"))]
+    fn short_pipe(&self, _write: bool) -> Option<&crate::fs::pipefs::PipeFile> { None }
+
     /// Resolve the access check and the initial poll target in one dispatch.
     /// A missing target still requires the normal asynchronous operation.
     #[inline]

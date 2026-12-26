@@ -266,6 +266,7 @@ pub const SYSCALL_MPROTECE: SyscallId = SyscallId::SYSCALL_MPROTECT;
 
 
 pub mod fs;
+pub(crate) mod ofd;
 /// futex
 pub mod futex;
 pub mod process;
@@ -367,6 +368,7 @@ pub fn sync_syscall(id: SyscallId, cx: &hal::trap::TrapContext) -> Option<SysRes
         SYSCALL_RT_SIGACTION => sys_rt_sigaction(a0 as i32, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3)),
         SYSCALL_RT_SIGPROCMASK => sys_rt_sigprocmask(a0 as i32, cx.syscall_arg_nth(1) as *const SigSet, cx.syscall_arg_nth(2) as *mut SigSet, cx.syscall_arg_nth(3)),
         SYSCALL_RT_SIGRETURN => sys_rt_sigreturn(),
+        SYSCALL_FCNTL if ofd::handles(cx.syscall_arg_nth(1)) => return None,
         SYSCALL_FCNTL => sys_fnctl(a0, cx.syscall_arg_nth(1) as isize, cx.syscall_arg_nth(2)),
         SYSCALL_IOCTL => sys_ioctl(a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2)),
         SYSCALL_FSYNC => sys_fsync(a0),
@@ -464,6 +466,7 @@ async fn dispatch_remaining(syscall_id: SyscallId, args: [usize; 6]) -> SysResul
         SYSCALL_INOTIFY_INIT1 => sys_allocfd(syscall_id),
         SYSCALL_INOTIFY_ADD_WATCH => sys_temp(syscall_id),
         SYSCALL_INOTIFY_RM_WATCH => sys_temp(syscall_id),
+        SYSCALL_FCNTL if ofd::handles(args[1]) => ofd::lock(args[0], args[1], args[2]).await,
         SYSCALL_FCNTL => sys_fnctl(args[0], args[1] as isize, args[2]),
         SYSCALL_IOCTL => sys_ioctl(args[0], args[1], args[2]),
         SYSCALL_IOPRIO_SET => sys_temp(syscall_id),

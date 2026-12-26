@@ -133,9 +133,14 @@ impl Repeat {
     /// Same-fd short transfers and absolute seeks only. A full trap,
     /// including descriptor mutations and IRQs, discards the translation.
     pub const FILE_IO: usize = 7;
-    /// Only non-faulting local datagrams and byte streams. This tag
-    /// contains no pointer, descriptor translation or mutable offset.
+    /// Non-faulting local datagrams and byte streams. Checked spans,
+    /// UDP address translations and a borrowed TCP or UDP endpoint expire
+    /// before any other syscall, interrupt, suspension or fault.
     pub const LOCAL_IO: usize = 8;
+    /// Only a small forward extension of the active private heap.
+    pub const HEAP_GROW: usize = 9;
+    /// Nonempty single-set pselect with only always-ready descriptors.
+    pub const READY_SET: usize = 10;
 }
 
 impl TrapContext {

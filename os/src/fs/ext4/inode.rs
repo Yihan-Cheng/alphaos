@@ -123,6 +123,59 @@ unsafe impl Send for Ext4Inode {}
 unsafe impl Sync for Ext4Inode {}
 
 impl Ext4Inode {
+    // Fork servers share the program text. Read missing parts of compact
+    // executables once, in 32 KiB requests rather than opening the file for
+    // each 4 KiB fault. No PTE or private page is created here. A short
+    // backend read or low memory simply leaves the rest to demand faults.
+    #[cfg(not(feature = "smp"))]
+    #[inline(never)]
+    pub(crate) fn readahead_executable(&self) {
+        use crate::mm::allocator::{FrameAllocator, frame_counts, frames_alloc};
+        const MAX_PAGES: usize = 384;
+        if self.persistent_id.is_some() || self.backend_empty.load(Ordering::Acquire)
+            || self.unlinked.load(Ordering::Acquire) || self.inode_type() != InodeMode::FILE
+        { return; }
+        let size = self.inner.size();
+        let pages = size / PAGE_SIZE;
+        if !(2..=MAX_PAGES).contains(&pages) || frame_counts().1 < 65536 + pages { return; }
+        let cache = &self.cache;
+        if cache.get_pages().rlock().len() >= pages { return; }
+        let mut file = self.file.lock();
+        let path = file.get_path();
+        let Ok(path) = path.to_str() else { return; };
+        if file.file_open(path, O_RDONLY).is_err() { return; }
+        // The in-memory EOF can be larger than the backing file. Never
+        // publish a short page, a hole beyond EOF or a stale replacement
+        // for a page already shared with a mapping.
+        let end = pages.min(file.file_size() as usize / PAGE_SIZE) * PAGE_SIZE;
+        let mut start = 0;
+        let mut cursor = 0;
+        while start < end {
+            if cache.get_page(start).is_some() { start += PAGE_SIZE; continue; }
+            let mut count = 1;
+            while count < 8 && start + count * PAGE_SIZE < end
+                && cache.get_page(start + count * PAGE_SIZE).is_none() { count += 1; }
+            let Some(mut run) = frames_alloc(count) else { break; };
+            if start != cursor && file.file_seek(start as i64, SEEK_SET).is_err() { break; }
+            let bytes = run.range_ppn.get_slice_mut::<u8>();
+            if file.file_read(bytes).ok() != Some(count * PAGE_SIZE) { break; }
+            cursor = start + count * PAGE_SIZE;
+            // Transfer each frame once. Shorten the original owner before
+            // handing a prefix to the cache, just like tmpfs promotion.
+            while run.range_ppn.start + 1 < run.range_ppn.end {
+                let ppn = run.range_ppn.start;
+                run.range_ppn.start = ppn + 1;
+                let part = crate::mm::FrameTracker::new_in(ppn..ppn + 1, FrameAllocator);
+                cache.insert_page(start, Page::from_frame(start, part));
+                start += PAGE_SIZE;
+            }
+            cache.insert_page(start, Page::from_frame(start, run));
+            start += PAGE_SIZE;
+            cache.update_end(start);
+        }
+        let _ = file.file_close();
+    }
+
     // lwext4 clamps seeks to EOF and ftruncate only shrinks. Write zeroes
     // in bounded chunks when materializing a gap on a backing volume.
     fn extend_to(file: &mut Ext4File, end: usize) -> Result<(), SysError> {
@@ -292,14 +345,20 @@ impl Ext4Inode {
     pub(super) unsafe fn resident_transfer(&self, offset: usize, ram: usize, len: usize, write: bool) -> Option<()> {
         if write && self.mount_flags.as_ref()?.load(Ordering::Acquire)
             & crate::fs::vfs::fstype::MountFlags::MS_RDONLY.bits() != 0 { return None; }
+        if write && offset % PAGE_SIZE == 0 && offset == self.cache.end()
+            && self.backend_empty.load(Ordering::Relaxed)
+        {
+            // SAFETY: the descriptor entry pins one readable RAM fragment.
+            // Append can only populate a fresh frame, disjoint from src.
+            let src = unsafe { core::slice::from_raw_parts(ram as *const u8, len) };
+            if self.cache.append_resident(offset, src).is_some() { return Some(()); }
+        }
         unsafe { self.cache.transfer_one(offset, ram, len, write) }
     }
 
     #[cfg(not(feature = "smp"))]
     #[inline]
-    pub(super) unsafe fn resident_readv(&self, pos: usize, dst: &[(usize, usize)]) -> Option<usize> {
-        unsafe { self.cache.read_fragments(pos, dst) }
-    }
+    pub(super) fn resident_cache(&self) -> &PageCache { &self.cache }
 
     #[inline]
     pub(super) fn read_cached(&self, offset: usize, buf: &mut [u8]) -> Result<usize, i32> {

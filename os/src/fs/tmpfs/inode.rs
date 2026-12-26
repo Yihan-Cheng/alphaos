@@ -198,11 +198,12 @@ impl TmpInode {
 
     #[cfg(not(feature = "smp"))]
     #[inline]
-    pub(crate) fn reset_leaf(&mut self, mount: &Arc<dyn SuperBlock>, mode: InodeMode, uid: u32, gid: u32) {
+    pub(crate) fn reset_leaf(&mut self, mount: &Arc<dyn SuperBlock>, mode: InodeMode,
+        uid: u32, gid: u32, stamp: crate::timer::ffi::TimeSpec) {
         // All optional storage is empty by retire_leaf's contract. Replace
         // the complete identity, timestamps, owner, length and permissions.
         *self.zero_tail.get_mut() = 0;
-        self.inner.reset_regular(mount, mode, uid, gid);
+        self.inner.reset_regular(mount, mode, uid, gid, stamp);
     }
 
     /// Check the live mount flags and transfer the same mount reference
@@ -453,6 +454,15 @@ impl TmpInode {
         }
     }
 
+    // This never creates a page cache or promotes a short extent. A
+    // punched hole, EOF, and any nonresident page take the ordinary path.
+    #[cfg(not(feature = "smp"))]
+    pub(super) fn readable_cache(&self) -> Option<&PageCache> {
+        if self.inode_type() != InodeMode::FILE { return None; }
+        let cache = self.cache.get()?;
+        (cache.end() == self.inner.size()).then_some(cache.as_ref())
+    }
+
     pub fn read_cached(&self, offset: usize, buf: &mut [u8]) -> usize {
         let size = self.inner.size();
         if offset >= size || buf.is_empty() {
@@ -541,7 +551,7 @@ impl TmpInode {
         // can be represented lazily. No change to blocks or allocation errors.
         debug_assert!(copy <= n);
         if copy != 0 {
-            crate::utils::fast_copy(&mut run.range_ppn.get_slice_mut::<u8>()[..copy], &buf[..copy]);
+            crate::utils::copy_resident(&mut run.range_ppn.get_slice_mut::<u8>()[..copy], &buf[..copy]);
         }
         const _: () = assert!(4 * PAGE_SIZE <= u16::MAX as usize);
         self.zero_tail.store((n - copy) as u16, core::sync::atomic::Ordering::Relaxed);

@@ -13,6 +13,39 @@ impl<T> StrongArcPayload<T> {
     }
 }
 
+/// Empty allocation left by the last strong reference. Holds neither
+/// a value nor a live reference count. Only for Global allocations.
+pub struct VacantStrong<T>(NonNull<StrongArcPayload<T>>);
+
+// No T is present. Ownership of the allocation moves with the slot.
+unsafe impl<T: Send> Send for VacantStrong<T> {}
+
+impl<T> Drop for VacantStrong<T> {
+    fn drop(&mut self) {
+        // SAFETY: the final owner moved out T before creating this slot.
+        unsafe { Global.deallocate(self.0.cast(), Layout::new::<StrongArcPayload<T>>()); }
+    }
+}
+
+impl<T> VacantStrong<T> {
+    /// Reserve only the allocation, without constructing a payload.
+    /// VacantStrong::drop can free it even if it never receives a value.
+    #[inline]
+    pub fn try_reserve() -> Option<Self> {
+        let block = Global.allocate(Layout::new::<StrongArcPayload<T>>()).ok()?;
+        Some(Self(block.cast()))
+    }
+
+    /// Start an independent lifetime. No weak references exist.
+    #[inline(always)]
+    pub fn initialize(self, data: T) -> StrongArc<T> {
+        let payload = core::mem::ManuallyDrop::new(self).0;
+        // SAFETY: the slot exclusively owns correctly aligned storage.
+        unsafe { payload.as_ptr().write(StrongArcPayload { data, rc: AtomicUsize::new(1) }); }
+        StrongArc { payload, alloc: Global }
+    }
+}
+
 /// 只有强引用计数的Arc
 #[derive(Debug)]
 pub struct StrongArc<
@@ -46,17 +79,21 @@ impl<T> StrongArc<T, Global> {
     /// Global has no destructor and this type holds no weak references.
     #[inline]
     pub fn into_inner(self) -> Option<T> {
+        self.into_vacant().map(|(value, _)| value)
+    }
+
+    /// Consume exactly one reference. A shared release cannot recycle
+    /// either the data or its backing allocation.
+    #[inline(always)]
+    pub fn into_vacant(self) -> Option<(T, VacantStrong<T>)> {
         let payload = core::mem::ManuallyDrop::new(self).payload;
-        // SAFETY: the owned reference keeps the count alive until this
-        // decrement. On a shared release the pointer is never used again.
+        // SAFETY: the count keeps the payload alive until the decrement.
+        // Only the final owner moves the data and transfers the storage.
         unsafe {
-            if payload.as_ref().rc.fetch_sub(1, Ordering::Release) != 1 {
-                return None;
-            }
+            if payload.as_ref().rc.fetch_sub(1, Ordering::Release) != 1 { return None; }
             core::sync::atomic::fence(Ordering::Acquire);
             let data = ptr::addr_of!((*payload.as_ptr()).data).read();
-            Global.deallocate(payload.cast(), Layout::new::<StrongArcPayload<T>>());
-            Some(data)
+            Some((data, VacantStrong(payload)))
         }
     }
 

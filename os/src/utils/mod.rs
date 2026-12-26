@@ -62,7 +62,11 @@ pub fn fast_copy(dst: &mut [u8], src: &[u8]) {
     if len >= 512 {
         let n = bulk_la64(dst, Some(src));
         if n != 0 {
-            if n != len { dst[n..].copy_from_slice(&src[n..]); }
+            match len - n {
+                0 => {}
+                8 => dst[n..n+8].copy_from_slice(&src[n..n+8]),
+                _ => dst[n..].copy_from_slice(&src[n..]),
+            }
             return;
         }
     }
@@ -241,4 +245,46 @@ pub fn fast_zero(dst: &mut [u8]) {
     } else {
         dst.fill(0);
     }
+}
+
+// For one already verified page, there is no second page to split or
+// remainder to handle on a complete word/vector transfer. Other lengths,
+// alignments and CPU configurations retain the general copying routine.
+#[cfg(not(feature = "smp"))]
+#[inline(always)]
+pub(crate) fn copy_resident(dst: &mut [u8], src: &[u8]) {
+    let len = dst.len();
+    assert_eq!(len, src.len());
+    #[cfg(target_arch = "riscv64")]
+    if len >= 128 && (len | dst.as_ptr() as usize | src.as_ptr() as usize) & 7 == 0 {
+        unsafe extern "C" {
+            fn alpha_copy_rv64(dst: *mut u8, src: *const u8, len: usize);
+        }
+        // SAFETY: positive whole words in disjoint aligned RAM ranges.
+        unsafe { alpha_copy_rv64(dst.as_mut_ptr(), src.as_ptr(), len); }
+        return;
+    }
+    #[cfg(target_arch = "loongarch64")]
+    if len >= 512 && len <= crate::config::PAGE_SIZE {
+        let caps: usize;
+        unsafe {
+            core::arch::asm!("cpucfg {}, {}", out(reg) caps, in(reg) 2usize, options(nostack, nomem));
+        }
+        if caps & 0xc0 == 0xc0 {
+            unsafe extern "C" {
+                fn alpha_bulk_la64(dst: *mut u8, src: *const u8, len: usize);
+            }
+            // SAFETY: positive whole vectors, at most one page. Use
+            // the ordinary helper that saves and restores LASX state.
+            let whole = len & !31;
+            unsafe { alpha_bulk_la64(dst.as_mut_ptr(), src.as_ptr(), whole); }
+            match len - whole {
+                0 => {}
+                8 => dst[whole..whole+8].copy_from_slice(&src[whole..whole+8]),
+                _ => dst[whole..].copy_from_slice(&src[whole..]),
+            }
+            return;
+        }
+    }
+    crate::utils::fast_copy(dst, src);
 }

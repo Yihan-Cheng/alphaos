@@ -49,16 +49,23 @@ impl TmpFile {
     // into both unique_tmp_file and the owning conversion below.
     #[cfg(not(feature = "smp"))]
     #[inline(never)]
-    pub(crate) fn close_cached(table: &mut crate::task::fs::FdTable, fd: usize) -> Option<()> {
+    pub(crate) fn close_cached(table: &mut crate::task::fs::FdTable, fd: usize, newly_linked: bool) -> Option<()> {
         let mut slot = LAST_CLOSED.lock();
         if slot.is_some() { return None; }
-        let info = table.fd_table.get_mut(fd)?.as_mut()?;
+        let desc = table.fd_table.get_mut(fd)?;
+        let info = desc.as_mut()?;
         let tmp = crate::fs::vfs::dentry::exclusive_leaf::<_, false>(&mut info.file)?.unique_tmp_file()?;
-        if !tmp.resident_close() { return None; }
+        // A successful create on this entry published the child and inode
+        // in a live directory. A full trap, another close, or any unlink
+        // revokes the new-link proof. The description itself must still
+        // be exclusive, even when no link or mount can have disappeared.
+        if !newly_linked && !tmp.resident_close() { return None; }
+        debug_assert!(!newly_linked || tmp.created_leaf && tmp.resident_close());
         // All three references have other owners. None of these
         // releases can invoke an inode, mount or dentry destructor.
         let detached = (tmp.inner.take(), tmp.inode.take(), tmp.mount.take());
-        let file = table.take_file(fd).unwrap().file;
+        let file = desc.take().unwrap().file;
+        table.mark_free(fd);
         *slot = Some(file.into_tmp_file().unwrap());
         drop(slot);
         drop(detached);
@@ -67,14 +74,25 @@ impl TmpFile {
 
     #[cfg(not(feature = "smp"))]
     #[inline]
-    pub(crate) fn resident_first_write(&self, buf: &[u8], copy: usize) -> bool {
+    pub(crate) fn readable_cache(&self) -> Option<&crate::fs::page::cache::PageCache> {
+        if !self.allows_stream(false) { return None; }
+        self.inode.as_deref()?.as_tmp()?.readable_cache()
+    }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(crate) fn resident_first_write(&self, buf: &[u8], copy: usize, proof: &mut [usize; 16], fresh: bool) -> bool {
         use crate::fs::vfs::fstype::MountFlags;
         let Some(tmp) = self.inode.as_deref().and_then(Inode::as_tmp) else { return false; };
-        if !self.allows_stream(true) || self.pos() != 0
+        if !fresh && (!self.allows_stream(true) || self.pos() != 0
             || tmp.inode_type() != crate::fs::vfs::inode::InodeMode::FILE
-            || !self.mount.as_ref().is_some_and(|m| !m.inner().mount_flags().contains(MountFlags::MS_RDONLY))
+            || !self.mount.as_ref().is_some_and(|m| !m.inner().mount_flags().contains(MountFlags::MS_RDONLY)))
             || !tmp.try_write_resident(buf, copy) { return false; }
-        tmp.inode_inner().update_mtime();
+        // Creation on this vector already installed this tick's mtime.
+        // An IRQ or clock syscall expires the creation proof.
+        if !fresh {
+            tmp.inode_inner().set_mtime(crate::fs::vfs::inode::resident_time(proof));
+        }
         self.set_pos(buf.len());
         true
     }
@@ -339,5 +357,12 @@ impl File for TmpFile {
     }
     async fn write(&self, buf: &[u8]) -> Result<usize, SysError> {
         self.write_now(buf)
+    }
+}
+
+
+impl Drop for TmpFile {
+    fn drop(&mut self) {
+        crate::syscall::ofd::release(self);
     }
 }

@@ -120,7 +120,19 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>, a0: usize) -> Option
     let result = match syscall_id {
         nr::SYSCALL_READ | nr::SYSCALL_WRITE => {
             let write = syscall_id == nr::SYSCALL_WRITE;
-            let value = match sc::start_stream(task, a0, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), write) {
+            let ptr = cx.syscall_arg_nth(1);
+            let len = cx.syscall_arg_nth(2);
+            #[cfg(not(feature = "smp"))]
+            if let Some(result) = sc::fs::small_pipe(task, a0, ptr, len, write) {
+                match result {
+                    ControlFlow::Continue(op) => return Some(PendingTrap::Stream(op)),
+                    ControlFlow::Break(n) => {
+                        task.get_trap_cx().set_ret_nth(0, n as usize);
+                        return (n == -SysError::EINTR.code()).then_some(PendingTrap::Interrupted);
+                    }
+                }
+            }
+            let value = match sc::start_stream(task, a0, ptr, len, write) {
                 Ok(ControlFlow::Continue(op)) => return Some(PendingTrap::Stream(op)),
                 Ok(ControlFlow::Break(n)) => n,
                 Err(e) => -e.code(),
@@ -168,7 +180,16 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>, a0: usize) -> Option
             cx.syscall_arg_nth(4), cx.syscall_arg_nth(5)),
         nr::SYSCALL_CLOCK_GETTIME => sc::sys_clock_gettime(a0, cx.syscall_arg_nth(1)),
         nr::SYSCALL_GETTIMEOFDAY => sc::sys_gettimeofday(a0),
-        nr::SYSCALL_KILL => sc::kill_from(task, a0 as isize, cx.syscall_arg_nth(1) as i32),
+        nr::SYSCALL_KILL => {
+            let sig = cx.syscall_arg_nth(1) as i32;
+            #[cfg(not(feature = "smp"))]
+            if sig != 0 && task.deliver_self(a0 as isize, sig) {
+                // Both the handler arguments and the return value in the
+                // saved frame have already been installed.
+                return None;
+            }
+            sc::kill_from(task, a0 as isize, sig)
+        }
         nr::SYSCALL_RT_SIGACTION => sc::rt_sigaction_from(task, a0 as i32, cx.syscall_arg_nth(1), cx.syscall_arg_nth(2), cx.syscall_arg_nth(3)),
         nr::SYSCALL_RT_SIGPROCMASK => sc::rt_sigprocmask_from(task, a0 as i32, cx.syscall_arg_nth(1) as *const _, cx.syscall_arg_nth(2) as *mut _, cx.syscall_arg_nth(3)),
         nr::SYSCALL_RT_SIGRETURN => sc::rt_sigreturn_from(task),
@@ -248,7 +269,15 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>, a0: usize) -> Option
         // operation often has to sleep. Keep them on the normal path.
         && matches!(result, Ok(n) if n > 64 && n <= crate::config::PAGE_SIZE as isize)
     {
-        task.get_trap_cx().repeat.kind = hal::trap::Repeat::LOCAL_IO;
+        let hint = &mut task.get_trap_cx().repeat;
+        hint.kind = hal::trap::Repeat::LOCAL_IO;
+        // An IRQ, a different trap or a scheduling point ends the
+        // lifetime of both same-direction VM checks.
+        hint.data[0] = 0;
+        hint.data[4] = 0; // no TCP or UDP socket borrow survives a full trap
+        hint.data[6] = 0; // UDP input address
+        hint.data[8] = 0; // UDP output address and socklen pair
+        hint.data[2] = 0;
     }
     // sigreturn may have replaced the entire frame, including a0.
     task.get_trap_cx().set_ret_nth(0, result.unwrap_or_else(|err| -err.code()) as usize);
@@ -440,6 +469,7 @@ pub fn trap_return(task: &TaskControlBlock, repeat_identity: bool, allow_checked
             Repeat::DIRECT_ATTR => fast_nr::SYSCALL_FSTAT,
             Repeat::EXTENDED_ATTR => crate::syscall::SyscallId::SYSCALL_STATX as usize,
             Repeat::ACTION => fast_nr::SYSCALL_RT_SIGACTION,
+            Repeat::READY_SET => fast_nr::SYSCALL_PSELECT6,
             _ => usize::MAX,
         }
             && (hint.kind != hal::trap::Repeat::ZERO
@@ -447,6 +477,7 @@ pub fn trap_return(task: &TaskControlBlock, repeat_identity: bool, allow_checked
         // A regular file stream can alternate absolute seeks and short
         // reads/writes. Each hit checks the current fd, VM and cache anew.
         let resident = allow_checked && match hint.kind {
+            Repeat::HEAP_GROW => cx.syscall_id() == fast_nr::SYSCALL_BRK,
             Repeat::LOCAL_IO => matches!(cx.syscall_id(),
                 fast_nr::SYSCALL_SENDTO | fast_nr::SYSCALL_RECVFROM),
             Repeat::FILE_IO => matches!(cx.syscall_id(),
@@ -468,7 +499,12 @@ pub fn trap_return(task: &TaskControlBlock, repeat_identity: bool, allow_checked
                 // even if the previous trap was a fault on the same page.
                 if hint.kind == 0 {
                     cx.repeat.address = 0;
-                    cx.repeat.extra = 0; // invalidate last input range as well
+                    cx.repeat.extra = 0;
+                    cx.repeat.data[2] = 0; // directory and credentials
+                    cx.repeat.data[7] = 0; // unlink admission
+                    cx.repeat.data[12] = 0; // no same-slice tmpfs description
+                    cx.repeat.data[11] = 0; // no fresh writable tmpfs fd
+                    cx.repeat.data[8] = 0; // coarse filesystem timestamp
                 }
                 unsafe { hal::trap::set_resident_entry(); }
             } else if repeat_identity {

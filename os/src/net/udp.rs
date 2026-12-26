@@ -232,19 +232,23 @@ impl UdpSocket {
     }
 
     #[cfg(not(feature = "smp"))]
-    pub(crate) fn append_resident(&self, to: Option<IpEndpoint>, data: &[u8]) -> Option<usize> {
+    // Named sends have checked the IPv4 loopback address. For a
+    // connected send, only local_peer_port can authorize this route.
+    pub(crate) fn append_resident(&self, local_dst: Option<u16>, data: &[u8]) -> Option<usize> {
         if self.write_closed() { return None; }
-        let dst = match to { Some(addr) => addr, None => self.loopback_peer()? };
+        let dst = local_dst.unwrap_or_else(|| self.local_peer_port.load(Ordering::Acquire) as u16);
+        let source = self.bound_port.load(Ordering::Acquire);
+        if dst == 0 || source == 0 || source > u16::MAX as u32 { return None; }
         let seq = self.loopback_datagrams.load(Ordering::Relaxed);
         if seq % LOOPBACK_SEND_BURST == LOOPBACK_SEND_BURST - 1 { return None; }
-        udp_loopback::append_resident(self.loopback_source()?, dst, data,
+        udp_loopback::append_resident(source as u16, dst, data,
             &self.peer_cache, 384 * 1024)?;
         self.loopback_datagrams.store(seq.wrapping_add(1), Ordering::Relaxed);
         Some(data.len())
     }
 
     #[cfg(not(feature = "smp"))]
-    pub(crate) fn pop_resident(&self, dst: &mut [u8]) -> Option<(usize, IpEndpoint)> {
+    pub(crate) fn pop_resident(&self, dst: &mut [u8]) -> Option<(usize, u16)> {
         if self.bound_port.load(Ordering::Acquire) == 0 { return None; }
         let result = self.loopback.pop_resident(dst)?;
         self.received_local.store(true, Ordering::Relaxed);

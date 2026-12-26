@@ -43,9 +43,41 @@ int main(void) {
         CHECK(!memcmp(result, source + a, 1024));
     }
     CHECK(lseek(alias, 0, SEEK_CUR) == 4096);
+    // The same buffer and page can recur across seeks. Read the live
+    // bytes every time, and drop the translation on truncation or EOF.
+    for (int i = 0; i < 32; i++) {
+        off_t pos = (i % 4) * 1024;
+        CHECK(lseek(fd, pos, SEEK_SET) == pos);
+        CHECK(read(fd, result, 1024) == 1024 && !memcmp(result, source + pos, 1024));
+        memset(result, 0x91, 1024);
+    }
+    CHECK(ftruncate(fd, P + 1111) == 0);
+    CHECK(lseek(fd, P, SEEK_SET) == P);
+    CHECK(read(fd, result, 512) == 512 && !memcmp(result, source + P, 512));
+    CHECK(read(fd, result, 512) == 512 && !memcmp(result, source + P + 512, 512));
+    memset(result, 0x91, 512);
+    CHECK(read(fd, result, 512) == 87 && !memcmp(result, source + P + 1024, 87));
+    CHECK(result[87] == 0x91 && read(fd, result, 512) == 0);
+    CHECK(pwrite(fd, source + P, P, P) == P);
+    CHECK(lseek(alias, P, SEEK_SET) == P);
     // The array stays put, but each call may change both base and length.
     // Start with a file-page crossing and a different destination split.
     static struct iovec vec[2] __attribute__((aligned(P)));
+    // Repeat the same vector, then let the read overwrite the array.
+    vec[0]=(struct iovec){result,15};
+    vec[1]=(struct iovec){result+64,113};
+    CHECK(lseek(fd,0,SEEK_SET)==0);
+    for(int j=0;j<32;j++){
+        CHECK(readv(fd,vec,2)==128);
+        CHECK(!memcmp(result,source+128*j,15));
+        CHECK(!memcmp(result+64,source+128*j+15,113));
+    }
+    vec[0]=(struct iovec){vec, sizeof(vec[0])};
+    vec[1]=(struct iovec){result+P,16};
+    CHECK(readv(fd,vec,2)==32);
+    CHECK(!memcmp(vec,source+P,16) && !memcmp(result+P,source+P+16,16));
+    vec[0]=(struct iovec){NULL,0};
+    CHECK(readv(fd,vec,2)==16 && !memcmp(result+P,source+P+32,16));
     memset(result, 0xa5, N);
     vec[0] = (struct iovec){result + P - 7, 19};
     vec[1] = (struct iovec){result + 64, 13};

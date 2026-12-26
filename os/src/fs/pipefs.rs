@@ -440,25 +440,47 @@ impl PipeFile {
         Poll::Ready(Ok(n))
     }
 
+    // Only publish into an empty pipe with a single waiting reader.
+    // A blocked or shared writer must use the normal FIFO protocol.
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    pub(crate) fn send_word(&self, bytes: &[u8]) -> bool {
+        let meta = self.pipe.pipe_meta.lock();
+        if meta.is_read_closed || !self.can_pass_word(&meta, bytes.len()) { return false; }
+        Self::publish_word(meta, bytes);
+        true
+    }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    fn can_pass_word(&self, meta: &PipeMeta, n: usize) -> bool {
+        n <= 8 && meta.read_waker.first.is_some() && meta.read_waker.more.is_empty()
+            && meta.empty() && self.pipe.inner.size() > 8
+    }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    fn publish_word(mut meta: PipeGuard<'_>, bytes: &[u8]) {
+        meta.shifted.clear();
+        Self::copy_word(&mut meta.word.0[..bytes.len()], bytes);
+        meta.word_len = bytes.len();
+        let w = meta.read_waker.first.take().unwrap();
+        drop(meta);
+        w.wake();
+    }
+
     #[inline(always)]
     pub(crate) fn write_bytes(&self, waker: &Waker, buf: &[u8]) -> Poll<Result<usize, SysError>> {
         debug_assert!(!self.operate && !buf.is_empty());
-        let mut meta = self.pipe.pipe_meta.lock();
+        let meta = self.pipe.pipe_meta.lock();
         if meta.is_read_closed {
             return Poll::Ready(Err(SysError::EPIPE));
         }
         // Publish before waking. Only the one-reader case can transfer
         // its waker without building and dropping a waiter list.
         #[cfg(not(feature = "smp"))]
-        if buf.len() <= 8 && meta.read_waker.first.is_some()
-            && meta.read_waker.more.is_empty() && meta.empty() && self.pipe.inner.size() > 8
-        {
-            meta.shifted.clear();
-            Self::copy_word(&mut meta.word.0[..buf.len()], buf);
-            meta.word_len = buf.len();
-            let w = meta.read_waker.first.take().unwrap();
-            drop(meta);
-            w.wake();
+        if self.can_pass_word(&meta, buf.len()) {
+            Self::publish_word(meta, buf);
             return Poll::Ready(Ok(buf.len()));
         }
         self.write_fifo(meta, waker, buf)
@@ -488,6 +510,12 @@ impl PipeFile {
 #[async_trait]
 impl File for PipeFile {
     fn poll_io(&self) -> Option<&dyn PollIo> { Some(self) }
+
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    fn short_pipe(&self, write: bool) -> Option<&Self> {
+        (write != self.operate && !self.inner.flags.load().contains(OpenFlags::O_PATH)).then_some(self)
+    }
 
     #[inline]
     fn checked_stream(&self, write: bool) -> Result<super::vfs::file::StreamTarget<'_>, SysError> {

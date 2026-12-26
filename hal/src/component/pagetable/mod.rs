@@ -226,6 +226,25 @@ impl<A: FrameAllocatorHal + Clone> PageTable<A> {
         }
     }
 
+    // Borrow one base-page table without creating parents. No leaf
+    // reference survives the exclusive borrow of the address space.
+    #[inline(always)]
+    fn private_leaf(&mut self, vpn: VirtPageNum) -> Option<&mut [PageTableEntry; 512]> {
+        use crate::addr::{PhysAddrHal, PhysPageNumHal, VirtPageNumHal};
+        use crate::constant::{Constant, ConstantsHal};
+
+        let mut ppn = self.root_ppn;
+        for &index in &vpn.indexes()[..Constant::PG_LEVEL - 1] {
+            let parent = &ppn.start_addr().get_ref::<[PageTableEntry; 512]>()[index];
+            #[cfg(target_arch = "riscv64")]
+            if !parent.is_valid() || parent.is_leaf() { return None; }
+            #[cfg(target_arch = "loongarch64")]
+            if parent.bits == 0 { return None; }
+            ppn = parent.ppn();
+        }
+        Some(ppn.start_addr().get_mut::<[PageTableEntry; 512]>())
+    }
+
     /// Install one private page in an existing base-page table. A
     /// missing parent, huge mapping, present PTE or failed reservation
     /// leaves the original translation untouched. No speculative tables.
@@ -234,25 +253,39 @@ impl<A: FrameAllocatorHal + Clone> PageTable<A> {
         &mut self, vpn: VirtPageNum, perm: MapPerm,
         provide: impl FnOnce() -> Option<PhysPageNum>,
     ) -> bool {
-        use crate::addr::{PhysAddrHal, PhysPageNumHal, VirtPageNumHal};
-        use crate::constant::{Constant, ConstantsHal};
-
-        let mut ppn = self.root_ppn;
-        for &index in &vpn.indexes()[..Constant::PG_LEVEL - 1] {
-            let parent = &ppn.start_addr().get_ref::<[PageTableEntry; 512]>()[index];
-            #[cfg(target_arch = "riscv64")]
-            if !parent.is_valid() || parent.is_leaf() { return false; }
-            #[cfg(target_arch = "loongarch64")]
-            if parent.bits == 0 { return false; }
-            ppn = parent.ppn();
-        }
-        let entry = &mut ppn.start_addr().get_mut::<[PageTableEntry; 512]>()[vpn.0 & 511];
+        let Some(leaf) = self.private_leaf(vpn) else { return false };
+        let entry = &mut leaf[vpn.0 & 511];
         if entry.bits != 0 { return false; }
         let Some(frame) = provide() else { return false; };
         let mut mapped = PageTableEntry::mapped(frame, perm);
         mapped.set_dirty(true);
         *entry = mapped;
         true
+    }
+
+    /// Install an increasing sequence within one existing leaf. The
+    /// provider commits an owner for a vacant PTE and optionally requests
+    /// another page. On failure the successful prefix remains installed.
+    #[inline]
+    pub fn try_fill_private_run(
+        &mut self, mut page: VirtPageNum, perm: MapPerm,
+        mut provide: impl FnMut(VirtPageNum) -> Option<(PhysPageNum, Option<VirtPageNum>)>,
+        mut installed: impl FnMut(VirtPageNum),
+    ) -> bool {
+        let Some(leaf) = self.private_leaf(page) else { return false };
+        let mut template = PageTableEntry::mapped(PhysPageNum(0), perm);
+        template.set_dirty(true);
+        loop {
+            let dst = &mut leaf[page.0 & 511];
+            if dst.bits != 0 { return false; }
+            let Some((ppn, next)) = provide(page) else { return false };
+            template.set_ppn(ppn);
+            *dst = template;
+            installed(page);
+            let Some(next) = next else { return true };
+            if next.0 <= page.0 || next.0 >> 9 != page.0 >> 9 { return false; }
+            page = next;
+        }
     }
 
     /// Borrow the remainder of a single base-page table without

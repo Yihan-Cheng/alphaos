@@ -82,7 +82,7 @@ impl PagePacket {
         }
         {
             let src = UserSliceRaw::new(ptr as *const u8, PAGE_SIZE).ensure_read(vm)?;
-            crate::utils::fast_copy(&mut head, src.to_ref());
+            crate::utils::copy_resident(&mut head, src.to_ref());
         }
         // No borrow survives a PTE update. Only resident, private,
         // validated pages enter the run. A miss uses ordinary copy I/O.
@@ -97,7 +97,7 @@ impl PagePacket {
     fn copy_to(&self, dst: &mut [u8]) -> usize {
         let len = dst.len().min(self.len);
         let first = len.min(PAGE_SIZE);
-        crate::utils::fast_copy(&mut dst[..first], &self.head[..first]);
+        crate::utils::copy_resident(&mut dst[..first], &self.head[..first]);
         if len > first {
             self.body.copy_to(0, &mut dst[first..len]);
         }
@@ -169,8 +169,10 @@ struct Datagram {
 // Keep commonly sized packet buffers in their queue slots. Only the
 // head/count move on dequeue. At most RECYCLE_COUNT buffers are allocated
 // lazily, each with at most RECYCLE_SIZE bytes of reusable capacity.
+// All inputs have already passed the 127.0.0.1 route check. Preserve
+// the source port in each slot, not another copy of the IPv4/IPv6 enum.
 struct PacketSlot {
-    source: IpEndpoint,
+    source_port: u16,
     bytes: Vec<u8>,
 }
 
@@ -187,30 +189,30 @@ impl PacketRing {
         debug_assert!(self.used < RECYCLE_COUNT && data.len() <= RECYCLE_SIZE);
         let tail = (self.head + self.used) % RECYCLE_COUNT;
         if tail == self.slots.len() {
-            self.slots.push(PacketSlot { source, bytes: Vec::new() });
+            self.slots.push(PacketSlot { source_port: source.port, bytes: Vec::new() });
         }
         let slot = &mut self.slots[tail];
         if slot.bytes.len() == data.len() {
-            crate::utils::fast_copy(&mut slot.bytes, data);
+            copy_segment(&mut slot.bytes, data);
         } else {
             slot.bytes.clear();
             slot.bytes.reserve_exact(data.len());
             slot.bytes.extend_from_slice(data);
         }
-        slot.source = source;
+        slot.source_port = source.port;
         self.used += 1;
     }
 
     #[inline]
-    fn pop(&mut self, dst: &mut [u8], cap: usize) -> Option<(usize, IpEndpoint, usize)> {
+    fn pop(&mut self, dst: &mut [u8], cap: usize) -> Option<(usize, u16, usize)> {
         let slot = &self.slots[self.head];
         let len = slot.bytes.len();
         let n = len.min(cap);
         if n > dst.len() { return None; }
-        crate::utils::fast_copy(&mut dst[..n], &slot.bytes[..n]);
+        copy_segment(&mut dst[..n], &slot.bytes[..n]);
         self.used -= 1;
         self.head = if self.used == 0 { 0 } else { (self.head + 1) % RECYCLE_COUNT };
-        Some((n, slot.source, len))
+        Some((n, slot.source_port, len))
     }
 }
 
@@ -218,7 +220,7 @@ impl PacketRing {
 struct InboxState {
     // The source marks occupancy, even for a zero-byte message.
     // Always drain the inline head, then ring, then datagrams.
-    first_source: Option<IpEndpoint>,
+    first_source: Option<u16>,
     first_len: u8,
     first_data: InlineBytes,
     datagrams: VecDeque<Datagram>,
@@ -273,9 +275,11 @@ pub(super) struct Inbox {
 static PORTS: SpinLock<BTreeMap<u16, Vec<Binding>>> = SpinLock::new(BTreeMap::new());
 static PORTS_GEN: AtomicU64 = AtomicU64::new(1);
 
+// Every cache lookup first requires the loopback route. Binding
+// changes (including connect and close) revoke via PORTS_GEN.
 pub(super) struct PeerCache {
     gen: u64,
-    dst: IpEndpoint,
+    dst_port: u16,
     inbox: Weak<Inbox>,
 }
 
@@ -345,7 +349,7 @@ pub(super) fn deliver_pages(
     // cache and also handles unbound receivers and rebinding.
     let gen = PORTS_GEN.load(Ordering::Acquire);
     let queue = cache.lock().as_ref()
-        .filter(|entry| entry.gen == gen && entry.dst == destination)?.inbox.upgrade()?;
+        .filter(|entry| entry.gen == gen && entry.dst_port == destination.port)?.inbox.upgrade()?;
     // With an established run, all operations needed by the common
     // burst case are non-faulting: the source head has already been
     // checked for read access and all following pages are still pinned.
@@ -369,7 +373,7 @@ pub(super) fn deliver_pages(
                     // The VM lock spans verification and the entire copy.
                     // No mapping or permission changes occur on a hit.
                     let src = unsafe { core::slice::from_raw_parts(ptr as *const u8, PAGE_SIZE) };
-                    crate::utils::fast_copy(&mut head, src);
+                    crate::utils::copy_resident(&mut head, src);
                     state.datagrams.push_back(Datagram {
                         source: IpEndpoint::new(LOCAL_IPV4, local.port),
                         data: DatagramData::Pages(PagePacket { head, body, len }),
@@ -419,13 +423,13 @@ pub(super) fn deliver_pages(
 // point is a side-effect-free miss. No Arc can die on this UP path:
 // the upgraded inbox had another live owner before the upgrade.
 #[cfg(not(feature = "smp"))]
-pub(super) fn append_resident(local: IpListenEndpoint, destination: IpEndpoint, data: &[u8],
+pub(super) fn append_resident(source: u16, dst: u16, data: &[u8],
     cache: &SpinLock<Option<PeerCache>>, max_queued: usize) -> Option<()> {
-    if destination.addr != LOCAL_IPV4 || destination.port == 0 || raw::observes_udp()
+    if raw::observes_udp()
         || !(INLINE_DGRAM_CAP + 1..=RECYCLE_SIZE).contains(&data.len()) { return None; }
     let gen = PORTS_GEN.load(Ordering::Acquire);
     let inbox = cache.lock().as_ref()
-        .filter(|e| e.gen == gen && e.dst == destination)?.inbox.upgrade()?;
+        .filter(|e| e.gen == gen && e.dst_port == dst)?.inbox.upgrade()?;
     let mut state = inbox.state.lock();
     if !matches!(&state.reader, SocketWaiters::Empty)
         || state.shutdown != 0 || state.bytes + data.len() >= max_queued
@@ -436,8 +440,8 @@ pub(super) fn append_resident(local: IpListenEndpoint, destination: IpEndpoint, 
     let tail = (ring.head + ring.used) % RECYCLE_COUNT;
     let slot = ring.slots.get_mut(tail)?;
     if slot.bytes.len() != data.len() { return None; }
-    crate::utils::fast_copy(&mut slot.bytes, data);
-    slot.source = IpEndpoint::new(LOCAL_IPV4, local.port);
+    crate::utils::copy_resident(&mut slot.bytes, data);
+    slot.source_port = source;
     ring.used += 1;
     state.bytes += data.len();
     Some(())
@@ -461,7 +465,7 @@ pub(super) fn deliver_cached(
     {
         let guard = cache.lock();
         if let Some(entry) = guard.as_ref() {
-            if entry.gen == gen && entry.dst == destination {
+            if entry.gen == gen && entry.dst_port == destination.port {
                 if let Some(queue) = entry.inbox.upgrade() {
                     drop(guard);
                     return Some(queue.enqueue(source, data));
@@ -503,7 +507,7 @@ fn deliver_uncached(source: IpEndpoint, destination: IpEndpoint, gen: u64,
     if let Some(queue) = queue {
         *cache.lock() = Some(PeerCache {
             gen,
-            dst: destination,
+            dst_port: destination.port,
             inbox: Arc::downgrade(&queue),
         });
         return Some(queue.enqueue(source, data));
@@ -586,7 +590,7 @@ impl Inbox {
         // Only complete pages strictly after head were replaced. The
         // caller's VM lock holds the validated translation throughout.
         let dst = unsafe { core::slice::from_raw_parts_mut(head as *mut u8, PAGE_SIZE) };
-        crate::utils::fast_copy(dst, &packet.head);
+        crate::utils::copy_resident(dst, &packet.head);
         if let Some(end) = end {
             // Bytes outside the datagram are private to the sender.
             // Do not expose them or overwrite the receiver's suffix.
@@ -622,7 +626,7 @@ impl Inbox {
     // datagram could free a frame or buffer with interrupts masked.
     #[cfg(not(feature = "smp"))]
     #[inline]
-    pub(super) fn pop_resident(&self, dst: &mut [u8]) -> Option<(usize, IpEndpoint)> {
+    pub(super) fn pop_resident(&self, dst: &mut [u8]) -> Option<(usize, u16)> {
         let mut state = self.state.lock();
         if state.shutdown != 0 { return None; }
         if let Some(source) = state.first_source {
@@ -659,12 +663,12 @@ impl Inbox {
             copy_segment(&mut dst[..n], &state.first_data.0[..n]);
             state.first_source = None;
             state.bytes -= len;
-            return Some((n, source));
+            return Some((n, IpEndpoint::new(LOCAL_IPV4, source)));
         }
         if state.ring.used != 0 {
             let (n, source, len) = state.ring.pop(dst, cap)?;
             state.bytes -= len;
-            return Some((n, source));
+            return Some((n, IpEndpoint::new(LOCAL_IPV4, source)));
         }
         let Some(front) = state.datagrams.front() else {
             if let Some(waker) = reader {
@@ -715,7 +719,7 @@ impl Inbox {
                 && state.ring.used == 0 && state.datagrams.is_empty()
             {
                 copy_segment(&mut state.first_data.0[..data.len()], data);
-                state.first_source = Some(source);
+                state.first_source = Some(source.port);
                 state.first_len = data.len() as u8;
             } else if data.len() > INLINE_DGRAM_CAP && data.len() <= RECYCLE_SIZE
                 && state.ring.used < RECYCLE_COUNT && state.datagrams.is_empty()

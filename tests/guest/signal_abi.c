@@ -31,6 +31,19 @@ int main(void){
     CHECK(!act(a,NULL));
     CHECK(act(NULL,end)<0 && errno==EFAULT);
     CHECK(!act(NULL,p+1) && !memcmp(p+1,a,32));
+    // An aligned exchange straddles two resident stack pages.
+    // Mutate a word on the second page after repeated installations.
+    unsigned char stack[4*4096] __attribute__((aligned(4096)));
+    unsigned char *new=stack+4096-16, *old=stack+3*4096-8;
+    memcpy(new,a,32);
+    for(int i=0;i<50;i++) {
+        memset(old,0x55,32);
+        CHECK(!act(new,old) && !memcmp(old,a,32));
+    }
+    a[3]=8;
+    memcpy(new,a,32);
+    CHECK(!act(new,old) && !memcmp(old,a,24) && old[24]==4);
+    CHECK(!act(NULL,old) && !memcmp(old,a,32));
     puts("SIG ABI PASS 24/32 byte frames, unaligned alias, guard page and failed exchange");
     return 0;
 }

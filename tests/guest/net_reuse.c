@@ -163,6 +163,46 @@ static void datagrams(void) {
     puts("NET REUSE UDP PASS private edges, drained reuse, changed body, recvfrom, truncation, fork, producer exit");
 }
 
+// Keep the same virtual addresses and alternate the ports, file
+// descriptors and output sizes. Invalidating a mapping or replacing a
+// descriptor must end any task-local fast path before the next packet.
+static void bursts(void) {
+    int out[2], in[2];
+    struct sockaddr_in a={.sin_family=AF_INET,.sin_addr.s_addr=htonl(INADDR_LOOPBACK)}, src;
+    for(int j=0;j<2;j++) {
+        in[j]=socket(AF_INET,SOCK_DGRAM,0);
+        out[j]=socket(AF_INET,SOCK_DGRAM,0);
+        CHECK(in[j]>=0 && out[j]>=0);
+        a.sin_port=htons(39731+j);
+        CHECK(!bind(in[j],(void*)&a,sizeof a));
+        a.sin_port=htons(39733+j);
+        CHECK(!bind(out[j],(void*)&a,sizeof a));
+    }
+    for(int j=0;j<128;j++) {
+        int t=(j/9)&1, r=(j/13)&1;
+        a.sin_port=htons(39731+r);
+        tx[0]=j; tx[1007]=j^99;
+        CHECK(sendto(out[t],tx,1008,0,(void*)&a,sizeof a)==1008);
+        memset(&src,0x55,sizeof src);
+        socklen_t len=j%2 ? 4 : sizeof src;
+        CHECK(recvfrom(in[r],rx,1008,0,(void*)&src,&len)==1008);
+        CHECK(len==sizeof src && src.sin_port==htons(39733+t));
+        CHECK(src.sin_addr.s_addr==(j%2?0x55555555:htonl(INADDR_LOOPBACK)));
+        CHECK(rx[0]==j && rx[1007]==(j^99));
+    }
+    CHECK(dup2(out[0],out[1])==out[1]);
+    a.sin_port=htons(39731);
+    CHECK(sendto(out[1],tx,1008,0,(void*)&a,sizeof a)==1008);
+    CHECK(!mprotect(rx,P,PROT_READ));
+    CHECK(recv(in[0],rx,1008,0)<0 && errno==EFAULT);
+    CHECK(!mprotect(rx,P,PROT_READ|PROT_WRITE));
+    socklen_t len=sizeof src;
+    CHECK(recvfrom(in[0],rx,1008,MSG_DONTWAIT,(void*)&src,&len)==1008);
+    CHECK(src.sin_port==htons(39733) && !memcmp(tx,rx,1008));
+    for(int j=0;j<2;j++) CHECK(!close(out[j]) && !close(in[j]));
+    puts("NET REUSE BURST PASS ports, socklen, aliases, protection change and fd replacement");
+}
+
 int main(void) {
     alarm(20);
     for(int i=0;i<N;i++) original[i]=i*13u+(i>>9)*7u;
@@ -172,6 +212,7 @@ int main(void) {
     CHECK(!munmap(tx,N) && !munmap(rx,N));
     tx=area(); rx=area();
     datagrams();
+    bursts();
     CHECK(!munmap(tx,N) && !munmap(rx,N));
     puts("NET REUSE ALL PASSED");
     return 0;

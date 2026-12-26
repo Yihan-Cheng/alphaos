@@ -397,6 +397,10 @@ pub fn run_until_shutdown() {
                 Instruction::enable_interrupt();
             }
             crate::timer::timer::TIMER_MANAGER.check_idle(now);
+            #[cfg(not(feature = "smp"))]
+            if !has_runnable_task() {
+                crate::mm::allocator::scrub_idle_page();
+            }
             core::hint::spin_loop();
         }
     }

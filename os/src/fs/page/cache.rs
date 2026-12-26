@@ -17,13 +17,14 @@ static DISK_CACHES: crate::sync::mutex::SpinNoIrqLock<Vec<Weak<PageCache>>> =
     crate::sync::mutex::SpinNoIrqLock::new(Vec::new());
 
 pub fn reclaim_disk_cache_if_low() {
-    const LOW_PAGES: usize = 8192;
-    const TARGET_PAGES: usize = 16384;
-    let (_, free) = crate::mm::allocator::frame_counts();
-    if free >= LOW_PAGES {
+    // Leave room for private pages and tmpfs at exec. Reclaim only clean
+    // disk pages in batches, scaling the thresholds down on small systems.
+    let (total, free) = crate::mm::allocator::frame_counts();
+    let target = (total / 4).min(32768);
+    if free >= target * 3 / 4 {
         return;
     }
-    let mut remaining = TARGET_PAGES - free;
+    let mut remaining = target - free;
     let mut caches = DISK_CACHES.lock();
     caches.retain(|entry| {
         let Some(cache) = entry.upgrade() else { return false; };
@@ -48,41 +49,8 @@ pub fn reclaim_all_disk_cache() -> usize {
 
 const DIRECT_MAX_PAGES: usize = 4096; // 16 MiB direct O(1) index
 
-// For one already verified page, there is no second page to split or
-// remainder to handle on a complete word/vector transfer. Other lengths,
-// alignments and CPU configurations retain the general copying routine.
 #[cfg(not(feature = "smp"))]
-#[inline(always)]
-fn copy_resident(dst: &mut [u8], src: &[u8]) {
-    let len = dst.len();
-    assert_eq!(len, src.len());
-    #[cfg(target_arch = "riscv64")]
-    if len >= 128 && (len | dst.as_ptr() as usize | src.as_ptr() as usize) & 7 == 0 {
-        unsafe extern "C" {
-            fn alpha_copy_rv64(dst: *mut u8, src: *const u8, len: usize);
-        }
-        // SAFETY: positive whole words in disjoint aligned RAM ranges.
-        unsafe { alpha_copy_rv64(dst.as_mut_ptr(), src.as_ptr(), len); }
-        return;
-    }
-    #[cfg(target_arch = "loongarch64")]
-    if len >= 512 && len <= PAGE_SIZE && len & 31 == 0 {
-        let caps: usize;
-        unsafe {
-            core::arch::asm!("cpucfg {}, {}", out(reg) caps, in(reg) 2usize, options(nostack, nomem));
-        }
-        if caps & 0xc0 == 0xc0 {
-            unsafe extern "C" {
-                fn alpha_bulk_la64(dst: *mut u8, src: *const u8, len: usize);
-            }
-            // SAFETY: positive whole vectors, at most one page. Use
-            // the ordinary helper that saves and restores LASX state.
-            unsafe { alpha_bulk_la64(dst.as_mut_ptr(), src.as_ptr(), len); }
-            return;
-        }
-    }
-    crate::utils::fast_copy(dst, src);
-}
+use crate::utils::copy_resident;
 
 pub struct PageCache {
     /// from file offset(should be page aligned)
@@ -277,7 +245,16 @@ impl PageCache {
             return None;
         }
         let direct = self.direct.rlock();
-        let page = direct.get(offset / PAGE_SIZE)?.as_deref()?;
+        // A multi-page write can populate the authoritative tree without
+        // building the optional dense index. Keep alias detection active
+        // for those pages, too. Both locks follow direct -> pages.
+        let tree;
+        let page = if let Some(Some(page)) = direct.get(offset / PAGE_SIZE) {
+            page.as_ref()
+        } else {
+            tree = self.pages.rlock();
+            tree.get(&(offset - within))?.as_ref()
+        };
         // A shared mapping can point back into this exact frame. Falling
         // through to fast_copy would treat two overlapping virtual aliases
         // as disjoint. Use a single frame view and memmove semantics.
@@ -312,6 +289,49 @@ impl PageCache {
         Some(())
     }
 
+    /// Read again from the same pinned description, without caching file
+    /// contents. The only other admitted operation is a seek. Any write,
+    /// IRQ, fault, close, task switch or other trap expires this window.
+    ///
+    /// Safety: same UP resident slice and writable, single-page direct
+    /// mapping as transfer_one. Start with an empty window (word 0 = 0)
+    /// and never reuse it for a different cache, direction or user RAM.
+    #[cfg(not(feature = "smp"))]
+    #[inline(always)]
+    pub(crate) unsafe fn repeat_read(&self, offset: usize, ram: usize, len: usize,
+        window: &mut [usize]) -> Option<()>
+    {
+        let within = offset % PAGE_SIZE;
+        let base = offset - within;
+        if window[0] == 0 || window[1] != base {
+            let end = self.end.load(Ordering::Acquire);
+            let limit = end.checked_sub(base)?.min(PAGE_SIZE);
+            let direct = self.direct.rlock();
+            let Some(Some(page)) = direct.get(base / PAGE_SIZE) else {
+                drop(direct);
+                return unsafe { self.transfer_one(offset, ram, len, false) };
+            };
+            let addr = page.get_slice::<u8>().as_ptr() as usize;
+            if ram & !(PAGE_SIZE - 1) == addr {
+                // Aliasing reads can modify the source. Keep memmove and
+                // dirty tracking in the common transfer implementation.
+                drop(direct);
+                return unsafe { self.transfer_one(offset, ram, len, false) };
+            }
+            window[0] = addr;
+            window[1] = base;
+            window[2] = limit;
+        }
+        if within + len > window[2] { return None; }
+        // The fd pins the cache, and no cache mutation or reclaim can
+        // run inside this uninterrupted single-core read/seek sequence.
+        // User mappings may have changed bytes. Reload on every call.
+        let src = unsafe { core::slice::from_raw_parts((window[0] + within) as *const u8, len) };
+        let dst = unsafe { core::slice::from_raw_parts_mut(ram as *mut u8, len) };
+        copy_resident(dst, src);
+        Some(())
+    }
+
     /// Gather from at most two adjacent cache pages into verified RAM
     /// fragments. Validate the entire source before the first user store.
     /// Safety: each non-empty fragment is a writable, single-page direct
@@ -325,8 +345,18 @@ impl PageCache {
         let first = offset / PAGE_SIZE;
         let last = (offset + len - 1) / PAGE_SIZE;
         let direct = self.direct.rlock();
-        let pages = direct.get(first..=last)?;
-        if pages.iter().any(Option::is_none) { return None; }
+        let tree;
+        let fallback;
+        let pages = match direct.get(first..=last) {
+            Some(slice) if slice.iter().all(Option::is_some) => slice,
+            _ => {
+                tree = self.pages.rlock();
+                let a = tree.get(&(first * PAGE_SIZE))?;
+                let b = if first == last { a } else { tree.get(&(last * PAGE_SIZE))? };
+                fallback = [Some(a.clone()), Some(b.clone())];
+                &fallback[..]
+            }
+        };
 
         let mut pos = offset % PAGE_SIZE;
         for &(mut user, mut left) in dst {
@@ -354,6 +384,34 @@ impl PageCache {
             }
         }
         Some(len)
+    }
+
+    // Extend a densely indexed cache by one fully initialized page.
+    // Only non-reclaiming reserves are usable from the masked UP entry.
+    // For sparse or tree-backed files a fault, hole, growth allocation
+    // or alias must be resolved by the full write path.
+    #[cfg(not(feature = "smp"))]
+    #[inline(never)]
+    pub(crate) fn append_resident(&self, base: usize, src: &[u8]) -> Option<()> {
+        let idx = base / PAGE_SIZE;
+        if idx >= DIRECT_MAX_PAGES || base % PAGE_SIZE != 0 || src.is_empty()
+            || src.len() > PAGE_SIZE || !self.dense.load(Ordering::Relaxed)
+            || self.end() != base || !crate::mm::allocator::heap_allocator::metadata_headroom()
+        { return None; }
+        let mut direct = self.direct.wlock();
+        if direct.len() != idx || idx == direct.capacity() { return None; }
+        let run = crate::mm::allocator::try_short_run(1)?;
+        let frame = crate::mm::allocator::try_page_owner(run)?;
+        let bytes = frame.range_ppn.get_slice_mut::<u8>();
+        let (head, tail) = bytes.split_at_mut(src.len());
+        copy_resident(head, src);
+        crate::utils::fast_zero(tail);
+        let page = Arc::try_new(Page {
+            is_dirty: core::sync::atomic::AtomicBool::new(true), index: base, frame,
+        }).ok()?;
+        direct.push(Some(page));
+        self.end.store(base + src.len(), Ordering::Release);
+        Some(())
     }
 
     // Sequential extension of a cache-only file. The common first write

@@ -73,10 +73,12 @@ impl User {
     #[inline(always)]
     fn enqueue(self: Arc<Self>, ready: &mut super::ReadyQueues, waking: bool) {
         self.state.store(QUEUED, Ordering::Relaxed);
-        if waking && ready.wakeup.is_none()
-            && NEED_RT_LOOKUP.get(self.tid).is_some_and(|hint| !hint.load(Ordering::Acquire))
-        {
-            ready.wakeup = Some(Runnable::User(self));
+        // Under the UP queue lock a normal task can use the exact
+        // same FIFO/wakeup placement as ReadyQueues::insert. An occupied
+        // wakeup slot still moves to the tail. A FIFO preemption token
+        // belongs only to an RT task requeued by the poller.
+        if NEED_RT_LOOKUP.get(self.tid).is_some_and(|hint| !hint.load(Ordering::Acquire)) {
+            ready.insert_normal(Runnable::User(self), waking);
         } else {
             self.enqueue_with_policy(ready, waking);
         }
