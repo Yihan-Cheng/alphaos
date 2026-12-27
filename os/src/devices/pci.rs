@@ -1,3 +1,5 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
+// Dependency: virtio-drivers 0.9.0 (see Cargo.lock and THIRD_PARTY.md).
 use core::{ops::Range, ptr::null_mut};
 
 use alloc::{sync::Arc, vec::Vec};

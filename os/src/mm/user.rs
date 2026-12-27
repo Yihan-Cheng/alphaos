@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 use core::{fmt::Debug, marker::PhantomData, ops::{Add, Deref, DerefMut, Sub}, ptr::null_mut, slice, str};
 
 use alloc::sync::Arc;

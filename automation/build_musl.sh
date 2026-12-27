@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Runtime sources: musl 1.2.5, https://musl.libc.org/releases/musl-1.2.5.tar.gz (see third_party/musl-COPYRIGHT).
 # Build only the ELF interpreter + shared C runtime. No installed sysroot,
 # downloaded objects or host headers are used by the guest.
 set -euo pipefail

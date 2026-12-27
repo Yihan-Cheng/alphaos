@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! Bounded byte FIFO. Interrupt users keep fixed storage. Streams can start
 //! small without changing their advertised maximum or the order of bytes.
 #![allow(missing_docs)]

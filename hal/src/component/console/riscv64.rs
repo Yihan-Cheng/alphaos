@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 impl core::fmt::Write for crate::component::console::Stdout {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         for c in s.chars() {

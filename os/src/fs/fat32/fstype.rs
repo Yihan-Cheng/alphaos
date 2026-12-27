@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! fat32 file system implementation for VFS file system type
 
 use alloc::{string::{String, ToString}, sync::Arc};

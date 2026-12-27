@@ -1,3 +1,4 @@
+// Source: lwext4_rust / lwext4, https://github.com/PACTHEMAN123/ext4fs @ 6de4d23b340f. See THIRD_PARTY.md.
 #![no_std]
 #![feature(linkage)]
 #![feature(c_variadic, c_size_t)]

@@ -1,3 +1,5 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
+// Design comparison: RocketOS 1361ad0 (mapping ranges).
 use core::ops::{Deref, DerefMut, Range};
 
 use super::Resident;

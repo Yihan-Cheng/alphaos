@@ -1,3 +1,4 @@
+// Dependency: lullabyeoytl/smoltcp_chronix @ 5ac01e1 (see Cargo.lock and THIRD_PARTY.md).
 //! IPv4 loopback UDP delivery. A connected endpoint wins over a wildcard listener.
 
 use alloc::{

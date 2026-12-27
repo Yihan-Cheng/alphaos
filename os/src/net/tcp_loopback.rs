@@ -1,3 +1,4 @@
+// Dependency: lullabyeoytl/smoltcp_chronix @ 5ac01e1 (see Cargo.lock and THIRD_PARTY.md).
 //! In-kernel IPv4 loopback TCP stream fast-path.
 //!
 //! Bypasses smoltcp packetization, IP/TCP headers, software checksums, and

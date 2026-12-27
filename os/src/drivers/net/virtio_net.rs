@@ -1,3 +1,6 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
+// Dependency: lullabyeoytl/smoltcp_chronix @ 5ac01e1 (see Cargo.lock and THIRD_PARTY.md).
+// Dependency: virtio-drivers 0.9.0 (see Cargo.lock and THIRD_PARTY.md).
 use core::any::Any;
 
 use crate::devices::{as_dev_err, net::{NetBuf, NetBufBox, NetBufPool, NetBufPtr, NET_BUF_LEN}, DevError, DevResult, NetBufPtrTrait, NetDevice};

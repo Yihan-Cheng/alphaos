@@ -1,3 +1,4 @@
+// Source: lwext4_rust / lwext4, https://github.com/PACTHEMAN123/ext4fs @ 6de4d23b340f. See THIRD_PARTY.md.
 use core::str::FromStr;
 
 use crate::bindings::*;

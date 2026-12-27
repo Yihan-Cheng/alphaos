@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 // From https://github.com/Godones/rCoreloongArch
 
 use core::ops::{Deref, DerefMut};

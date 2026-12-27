@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! time related syscall
 
 use core::{fmt::Error, ops::DerefMut, sync::atomic::{AtomicU64, AtomicUsize}, time::Duration};

@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! Pipe file system
 //! pipe is at the level of inode
 //! every pipe has a Read File and Write File

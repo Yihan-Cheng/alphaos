@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! Memory management implementation
 //!
 //! SV39 page-based virtual-memory architecture for RV64 systems, and

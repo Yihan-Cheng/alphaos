@@ -1,3 +1,4 @@
+# Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 .altmacro
 .macro SAVE_GP n
     sd x\n, \n*8(sp)

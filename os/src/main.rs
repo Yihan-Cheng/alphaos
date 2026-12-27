@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! The main module and entrypoint
 //!
 //! Various facilities of the kernels are implemented as submodules. The most

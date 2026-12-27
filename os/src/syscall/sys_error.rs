@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 use strum::FromRepr;
 
 /// reference: linux/include/uapi/asm-generic/errno.h

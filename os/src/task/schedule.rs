@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 use alloc::sync::Arc;
 use hal::{constant::{Constant, ConstantsHal}, println, trap::{TrapContext, TrapContextHal}};
 use core::{

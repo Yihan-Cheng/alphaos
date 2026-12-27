@@ -1,3 +1,4 @@
+// Source: lwext4_rust / lwext4, https://github.com/PACTHEMAN123/ext4fs @ 6de4d23b340f. See THIRD_PARTY.md.
 use alloc::alloc::{alloc, dealloc, Layout};
 use alloc::slice::from_raw_parts_mut;
 // use alloc::string::String;

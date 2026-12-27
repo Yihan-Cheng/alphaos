@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 use core::{alloc::GlobalAlloc, marker::PhantomPinned, mem, pin::Pin, ptr::{null_mut, slice_from_raw_parts_mut, NonNull}, usize};
 
 use alloc::{alloc::{AllocError, Allocator, Global}, boxed::Box, collections::btree_map::BTreeMap, format, string::ToString};

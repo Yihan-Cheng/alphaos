@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 pub use super::uart::{console_getchar, console_putchar};
 
 impl core::fmt::Write for super::Stdout {

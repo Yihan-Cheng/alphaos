@@ -1,3 +1,6 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
+// Dependency: lullabyeoytl/smoltcp_chronix @ 5ac01e1 (see Cargo.lock and THIRD_PARTY.md).
+// Dependency: virtio-drivers 0.9.0 (see Cargo.lock and THIRD_PARTY.md).
 #![allow(dead_code)]
 
 pub mod net;

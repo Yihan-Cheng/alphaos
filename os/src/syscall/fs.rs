@@ -1,3 +1,5 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
+// Dependency: virtio-drivers 0.9.0 (see Cargo.lock and THIRD_PARTY.md).
 //! File and filesystem-related syscalls
 use core::{any::Any, cmp, future::{poll_fn, Future}, ops::DerefMut, ptr::copy_nonoverlapping, task::Poll};
 

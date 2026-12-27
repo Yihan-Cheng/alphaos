@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //！ clocks
 //! A clock may be system-wide and hence visible for all processes, 
 //! or per-process if it measures time only within a single process.

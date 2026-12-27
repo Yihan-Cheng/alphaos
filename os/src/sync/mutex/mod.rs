@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 use crate::sync::mutex::spin_rw_mutex::SpinRwMutex;
 
 use self::spin_mutex::SpinMutex;

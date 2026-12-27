@@ -1,3 +1,5 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
+// Design comparison: StarryX 3a3971c (file cache layers).
 //! Page Cache
 //! each inode will hold a page cache
 //! (todos): 1. radix tree to manage the offset to page

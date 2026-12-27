@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! signal manager
 //! every process & thread have a signal manager
 //! it is responsible for receving signal and check and handle them

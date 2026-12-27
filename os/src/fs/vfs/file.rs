@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! virtual file system file object
 
 use core::{any::Any, sync::atomic::{AtomicUsize, Ordering}, task::Poll};

@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! Implementation of [`FrameAllocator`] which
 //! controls all the frames in the operating system.
 use crate::sync::mutex::spin_mutex::SpinMutex;

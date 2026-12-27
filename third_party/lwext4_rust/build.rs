@@ -1,3 +1,4 @@
+// Source: lwext4_rust / lwext4, https://github.com/PACTHEMAN123/ext4fs @ 6de4d23b340f. See THIRD_PARTY.md.
 // AlphaOS modification of the pinned lwext4_rust build integration.
 // Source and retained license declarations: docs/baseline/lwext4-source-lock.json.
 use std::{env, fs, path::PathBuf, process::Command};

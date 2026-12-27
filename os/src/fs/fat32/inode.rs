@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! fat32 inode implement for vfs
 //! fat only have file and dir, they will be view same as Inode in VFS
 

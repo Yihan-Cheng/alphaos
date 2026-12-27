@@ -1,3 +1,4 @@
+/* Based on the Chronix user linker script @ 413b2c0f774c. See THIRD_PARTY.md. */
 
 OUTPUT_ARCH(riscv)
 ENTRY(_start)
