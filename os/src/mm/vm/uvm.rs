@@ -11,9 +11,6 @@ use crate::{config::PAGE_SIZE, fs::{page, utils::FileReader, vfs::{dentry::globa
 
 use super::{KernVmArea, KernVmAreaType, KernVmSpaceHal, MapFlags, MaxEndVpn, PageFaultAccessType, StartPoint, UserVmArea, UserVmAreaType, UserVmAreaView, UserVmFile, UserVmSpaceHal};
 
-#[cfg(not(feature = "smp"))]
-mod scan;
-
 /// User's VmSpace
 pub struct UserVmSpace {
     page_table: PageTable,
@@ -42,8 +39,6 @@ pub struct UserVmSpace {
     // that box used to throw away its neighbour's allocated slot array.
     #[cfg(not(feature = "smp"))]
     spare_anon: AnonSpares,
-    #[cfg(not(feature = "smp"))]
-    scan: Option<Box<scan::Span>>,
     file_hint: VirtPageNum,
     // Repeated I/O often alternates a read-only path / source with a
     // writable destination. Never use a read hit to authorize a write.
@@ -142,8 +137,6 @@ impl UserVmSpace {
             anon_patterns: None,
             #[cfg(not(feature = "smp"))]
             spare_anon: AnonSpares::default(),
-            #[cfg(not(feature = "smp"))]
-            scan: None,
             file_hint: VirtAddr(Constant::USER_FILE_BEG).floor(),
             verified_read: [0..0, 0..0],
             verified_write: [0..0, 0..0],

@@ -7,8 +7,6 @@ pub trait TimerHal {
     fn read() -> usize;
     /// set next time interrupt
     fn set_timer(timer: usize);
-    /// Arm an optional brief sampling IRQ within the current time slice.
-    fn set_sample(at:usize) {Self::set_timer(at);}
     /// get timer freq
     fn get_timer_freq() -> usize;
 }
