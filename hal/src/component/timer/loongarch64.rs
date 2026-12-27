@@ -33,15 +33,6 @@ impl TimerHal for Timer {
         }
     }
 
-    fn set_sample(at:usize) {
-        // Only the bounded extra samples use a shorter minimum. Ordinary
-        // wakeups and scheduler ticks retain their existing clamp.
-        register::ticlr::clear_timer_interrupt();
-        let ticks = at.saturating_sub(Timer::read()).max(16);
-        let cfg = ((ticks+3) & !3) | 1;
-        unsafe { core::arch::asm!("csrwr {}, 0x41", in(reg) cfg); }
-    }
-
     fn get_timer_freq() -> usize {
         // CPUCFG describes a fixed counter frequency on the virt board.
         use core::sync::atomic::{AtomicUsize, Ordering};
