@@ -159,8 +159,14 @@ impl TaskControlBlock {
     pub(crate) fn deliver_self(self: &Arc<Self>, pid: isize, signo: i32) -> bool {
         if pid <= 0 || pid as usize != self.pid() || !self.is_leader()
             || !(1..crate::signal::SIGRTMIN as i32).contains(&signo)
-            || !self.with_mut_thread_group(|group| group.only_member(self.tid()))
-            || crate::executor::needs_preemption(self) { return false; }
+        { return false; }
+        // Keep the group -> signal lock order and the same IRQ guard
+        // through the recipient and pending-work checks. Only the UP
+        // resident-frame path can complete without sleeping or faulting.
+        let group = self.thread_group.lock();
+        if !group.only_member(self.tid()) || crate::executor::needs_preemption(self) {
+            return false;
+        }
         let mut mgr = self.sig_manager.lock();
         // Check for pending work once under the same lock as receive().
         if self.signal_work.load(Ordering::Acquire) { return false; }
@@ -170,21 +176,20 @@ impl TaskControlBlock {
         if !action.is_user || flags.intersects(SigActionFlag::SA_SIGINFO
             | SigActionFlag::SA_ONSTACK | SigActionFlag::SA_NODEFER | SigActionFlag::SA_RESETHAND)
             || mgr.blocked_sigs.contain_sig(sig) || mgr.saved_sigmask.is_some()
-            || mgr.top_ucontext() != 0 || !mgr.bitmap.is_empty() || !mgr.pending_rt_sigs.is_empty()
+            || mgr.top_ucontext() != 0 || mgr.has_pending()
         { return false; }
         let cx = self.get_trap_cx();
         let Some(sp) = (*cx.sp()).checked_sub(size_of::<UContext>()) else { return false; };
         let addr = sp & !15;
-        let vm = self.get_vm_space().lock();
+        let mut vm = self.get_vm_space().lock();
         if !vm.resident_socket_span(addr, size_of::<UContext>(), true) { return false; }
         // The synchronous dispatcher holds SUM. The VM guard pins the
         // whole aligned user frame, including a possible page boundary.
         let frame = unsafe { &mut *(addr as *mut UContext) };
         let old = mgr.blocked_sigs;
-        mgr.blocked_sigs.add_sig(sig);
-        mgr.blocked_sigs |= action.sa.sa_mask[0];
-        mgr.blocked_sigs.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
-        mgr.wake_sigs = !mgr.blocked_sigs;
+        let mut blocked = old | action.sa.sa_mask[0];
+        blocked.add_sig(sig);
+        mgr.set_sigmask(blocked);
         // The saved frame must contain the successful syscall result.
         cx.set_ret_nth(0, 0);
         Self::save_user_frame(frame, old, cx, 0, self.get_signal_stack());
@@ -304,7 +309,7 @@ impl TaskControlBlock {
 
                     // Avoid a second, empty dequeue on sigreturn. New signals
                     // set the hint while holding this same manager lock.
-                    if sig_manager.bitmap.is_empty() && sig_manager.pending_rt_sigs.is_empty() {
+                    if !sig_manager.has_pending() {
                         self.signal_work.store(false, Ordering::Release);
                     }
                     *trap_cx.sepc() = sig_action.sa.sa_handler;
@@ -319,6 +324,15 @@ impl TaskControlBlock {
                     *trap_cx.ra() = restorer;
                     // The thread pointer remains live in trap_cx throughout delivery.
 
+                    break;
+                } else if sig_action.sa.sa_handler == crate::signal::ign_sig_handler as *const () as usize
+                    && !from_sigsuspend && !sig_manager.has_pending()
+                {
+                    // The last ignored signal (often SIGCHLD) has already
+                    // been dequeued and restart handling above is complete.
+                    // Publish under receive's lock instead of calling the
+                    // empty kernel handler and relocking for an empty pass.
+                    self.signal_work.store(false, Ordering::Release);
                     break;
                 } else {
                     drop(sig_manager);
@@ -335,9 +349,7 @@ impl TaskControlBlock {
             } else {
                 // Blocked signals must be reconsidered after a later mask change.
                 // The same lock serializes clearing the hint and new arrivals.
-                if sig_manager.bitmap.is_empty()
-                    && sig_manager.pending_rt_sigs.values().all(|queue| queue.is_empty())
-                {
+                if !sig_manager.has_pending() {
                     self.signal_work.store(false, Ordering::Release);
                 }
                 if let Some(saved) = sig_manager.saved_sigmask.take() {

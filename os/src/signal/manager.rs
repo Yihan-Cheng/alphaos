@@ -120,6 +120,14 @@ impl SigManager {
         }
     }
 
+    /// Real-time queues keep their allocation after the last dequeue.
+    /// Their presence alone must not force another delivery pass.
+    #[inline]
+    pub fn has_pending(&self) -> bool {
+        !self.bitmap.is_empty() || (!self.pending_rt_sigs.is_empty()
+            && self.pending_rt_sigs.values().any(|queue| !queue.is_empty()))
+    }
+
     /// return all pending signals
     pub fn pending_sigs(&self) -> SigSet {
         let mut ret = self.bitmap;
@@ -233,11 +241,19 @@ impl SigManager {
     }
 
     /// Push a user UContext pointer onto the per-thread signal frame stack
+    #[inline(always)]
     pub fn push_ucontext(&mut self, ucontext_ptr: usize) {
         if self.current_frame != 0 {
-            self.ucontext_stack.push(self.current_frame);
+            self.save_parent_frame();
         }
         self.current_frame = ucontext_ptr;
+    }
+
+    // Keep Vec growth and its register spills off the non-nested path.
+    #[cold]
+    #[inline(never)]
+    fn save_parent_frame(&mut self) {
+        self.ucontext_stack.push(self.current_frame);
     }
 
     /// Pop the latest user UContext pointer from the per-thread signal frame stack

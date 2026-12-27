@@ -960,19 +960,33 @@ impl TcpSocket {
             } 
         })
     }
-    pub(super) fn poll_local_stream(&self, waker: &core::task::Waker,
+    // A probe never sleeps. A blocking poll must recheck with its
+    // own waker under the pair or listen-table lock before sleeping.
+    pub(super) fn poll_local_stream(&self, waker: Option<&core::task::Waker>,
         read: bool, write: bool) -> Option<PollState> {
-        if matches!(self.state(), SocketState::Connected) {
-            self.loopback_ref().map(|lb| lb.poll_state(waker, read, write))
-        } else {
-            None
+        match self.state() {
+            SocketState::Connected => self.loopback_ref().map(|lb| lb.poll_state(waker, read, write)),
+            #[cfg(not(feature = "smp"))]
+            SocketState::Listening if waker.is_none() => {
+                let readable = if read {
+                    let port = self.local_endpoint()?.port;
+                    // Wildcard listeners can also receive over the NIC.
+                    // A snapshot must not displace a sleeping acceptor.
+                    super::poll_interfaces();
+                    LISTEN_TABLE.can_accept(port, None)
+                } else {
+                    false
+                };
+                Some(PollState { readable, writable: false, hangup: false })
+            }
+            _ => None,
         }
     }
 
     async fn poll_stream(&self) -> PollState {
         let waker = get_waker().await;
         if let Some(lb) = self.loopback_ref() {
-            return lb.poll_state(&waker, true, true);
+            return lb.poll_state(Some(&waker), true, true);
         }
         let handle = unsafe {
             self.handle.get().read().unwrap()

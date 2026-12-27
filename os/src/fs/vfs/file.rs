@@ -201,6 +201,12 @@ pub trait File: Send + Sync + DowncastSync {
         None
     }
 
+    /// Snapshot for the first select/poll pass. A caller that needs to
+    /// sleep must poll again with its wait future before suspending.
+    fn poll_probe(&self, waker: &core::task::Waker, events: PollEvents) -> Option<PollEvents> {
+        self.poll_now(waker, events)
+    }
+
     /// Whether this file uses the default readiness without registering a waker.
     fn uses_default_poll(&self) -> bool {
         false

@@ -360,27 +360,36 @@ impl PageRun {
             || matches!(area.file, UserVmFile::Shm(_)) || end > area.range_va.end.0
             || area.map_perm != (MapPerm::U | MapPerm::R | MapPerm::W) { return false; }
         let mut vpn = VirtAddr(addr).floor();
-        let mut rest = &self.entries[..len / PAGE_SIZE];
-        while !rest.is_empty() {
-            let Some(leaves) = vm.get_page_table().small_entries_from(vpn) else { return false; };
-            let n = rest.len().min(leaves.len());
-            // Full pages in local streams often occupy a single leaf
-            // table. Compare consecutive entries four at a time while
-            // retaining the same exact PPN and permissions check.
-            let actual = &leaves[..n];
-            let expected = &rest[..n];
-            let split = n & !3;
-            let (words, tail) = actual.split_at(split);
-            let (saved, remaining) = expected.split_at(split);
-            for (p, e) in words.chunks_exact(4).zip(saved.chunks_exact(4)) {
-                if p[0].bits != e[0] || p[1].bits != e[1]
-                    || p[2].bits != e[2] || p[3].bits != e[3] { return false; }
-            }
-            if !tail.iter().zip(remaining).all(|(p, &e)| p.bits == e) { return false; }
-            rest = &rest[n..];
-            vpn += n;
+        let want = &self.entries[..len / PAGE_SIZE];
+        let Some(leaf) = vm.get_page_table().small_entries_from(vpn) else { return false; };
+        // A run has at most 32 pages. Compare the common single-table
+        // span directly, or split exactly once at a leaf-table boundary.
+        if let Some(first) = leaf.get(..want.len()) {
+            return Self::same_entries(first, want);
         }
-        true
+        let (head, tail) = want.split_at(leaf.len());
+        if !Self::same_entries(leaf, head) { return false; }
+        vpn += head.len();
+        let Some(next) = vm.get_page_table().small_entries_from(vpn) else { return false; };
+        next.get(..tail.len()).is_some_and(|rest| Self::same_entries(rest, tail))
+    }
+
+    // Compare every PTE bit including the frame number, access rights
+    // and COW. Slices have equal lengths and never cross a leaf table.
+    #[inline]
+    fn same_entries(entries: &[hal::pagetable::PageTableEntry], saved: &[usize]) -> bool {
+        if entries.len() != saved.len() { return false; }
+        let mut tail = entries;
+        let mut end = saved;
+        while let (Some((p, a)), Some((e, b))) =
+            (tail.split_first_chunk::<4>(), end.split_first_chunk::<4>())
+        {
+            tail = a;
+            end = b;
+            if p[0].bits != e[0] || p[1].bits != e[1]
+                || p[2].bits != e[2] || p[3].bits != e[3] { return false; }
+        }
+        tail.iter().zip(end).all(|(p, &e)| p.bits == e)
     }
 
     pub(crate) fn receive(&self, vm: &mut UserVmSpace, addr: usize) -> Option<()> {
@@ -516,7 +525,13 @@ impl DeliveredTail {
         use crate::mm::vm::UserVmAreaType;
         let Some(area) = vm.get_area_ref(hal::addr::VirtAddr(addr)) else { return; };
         if !matches!(area.vma_type, UserVmAreaType::Mmap | UserVmAreaType::Heap)
-            || !area.file.is_none() || !area.map_flags.is_empty() { return; }
+            || area.file.is_shm() || !area.map_flags.is_empty() { return; }
+        // A MAP_PRIVATE file destination is eligible only after copyout
+        // has broken COW. Require a writable dirty leaf. capture_private
+        // also checks exclusive frame ownership before write protection.
+        if area.file.is_file() && vm.resident_buffer(addr, PAGE_SIZE, true).is_none() {
+            return;
+        }
         let Some(page) = PageRun::capture_private(vm, addr, PAGE_SIZE) else { return; };
         if let Ok(page) = alloc::sync::Arc::try_new(page) {
             self.dest.retain(page);

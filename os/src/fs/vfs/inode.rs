@@ -81,11 +81,11 @@ impl InodeInner {
     // fields normally unchanged for a new file owned by the same process.
     #[cfg(not(feature = "smp"))]
     #[inline(always)]
-    pub(crate) fn reset_regular(&mut self, mount: &Arc<dyn SuperBlock>, mode: InodeMode,
+    pub(crate) fn reset_regular(&mut self, mount: &Weak<dyn SuperBlock>, mode: InodeMode,
         uid: u32, gid: u32, stamp: TimeSpec)
     {
-        if !self.super_block.as_ref().is_some_and(|old| core::ptr::addr_eq(old.as_ptr(), Arc::as_ptr(mount))) {
-            self.super_block = Some(Arc::downgrade(mount));
+        if !self.super_block.as_ref().is_some_and(|old| Weak::ptr_eq(old, mount)) {
+            self.super_block = Some(mount.clone());
         }
         self.ino = inode_alloc();
         *self.size.get_mut() = 0;

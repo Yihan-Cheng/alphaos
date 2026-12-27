@@ -375,7 +375,7 @@ pub(crate) fn small_pipe(task: &TaskControlBlock, fd: usize, addr: usize,
     let table = task.fd_table.lock();
     let file = table.get_file_ref(fd).ok()?;
     let pipe = file.short_pipe(write)?;
-    let vm = task.get_vm_space().lock();
+    let mut vm = task.get_vm_space().lock();
     if !vm.resident_socket_span(addr, n, !write) { return None; }
     if write {
         // SAFETY: a readable user span, guarded until the last load.

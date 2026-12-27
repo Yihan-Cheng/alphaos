@@ -50,21 +50,22 @@ alpha_bulk_la64:
     addi.d $a0, $a0, 1024
     beqz $a2, .Ldone
 .Lcopy_tail:
-    # The short remainder has at most one run of each size. Keep all
-    # offsets inside the caller-checked complete vectors.
-    .irp amount,512,256,128,64,32
-    andi $t2, $a2, \amount
-    beqz $t2, 1f
-    .set tail_off, 0
-    .rept (\amount / 32)
+    # Remainder is 32..992 bytes, in whole vectors. Each 32-byte
+    # transfer takes eight bytes of code. Enter that suffix and use
+    # signed offsets -a2 through -32 relative to the checked ends.
+    add.d $a1, $a1, $a2
+    add.d $a0, $a0, $a2
+    srli.d $t2, $a2, 2
+    la.pcrel $t1, .Lcopy_tail_done
+    sub.d $t1, $t1, $t2
+    jirl $zero, $t1, 0
+    .set tail_off, 4096 - 992
+    .rept 31
     .word 0x2c8000a0 + (tail_off << 10)
     .word 0x2cc00080 + (tail_off << 10)
     .set tail_off, tail_off + 32
     .endr
-    addi.d $a1, $a1, \amount
-    addi.d $a0, $a0, \amount
-1:
-    .endr
+.Lcopy_tail_done:
     b .Ldone
 .Lclear:
     .word 0x75270000 # xvxor.v xr0, xr0, xr0

@@ -436,6 +436,10 @@ __trap_resident:
     sd t2, 7*8(sp)
     sd t3, 28*8(sp)
     add t3, t1, a2
+    # Length is a positive multiple of 256. Whole KiB spans only
+    # need one pointer update and branch per four 256-byte chunks.
+    andi t2, a2, 1023
+    beqz t2, .Lread_kib
 .Lread_run:
     .set rd_off, 0
     .rept 32
@@ -446,6 +450,18 @@ __trap_resident:
     addi t0, t0, 256
     addi t1, t1, 256
     bne t1, t3, .Lread_run
+    j .Lread_finish
+.Lread_kib:
+    .set rd_off, 0
+    .rept 128
+    ld t2, rd_off(t0)
+    sd t2, rd_off(t1)
+    .set rd_off, rd_off + 8
+    .endr
+    addi t0, t0, 1024
+    addi t1, t1, 1024
+    bne t1, t3, .Lread_kib
+.Lread_finish:
     ld t2, 7*8(sp)
     ld t3, 28*8(sp)
     li t0, 67

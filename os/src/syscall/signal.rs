@@ -188,12 +188,16 @@ pub(crate) fn rt_sigaction_from(task: &crate::task::task::TaskControlBlock, sign
     {
         return Err(SysError::EINVAL);
     }
+    if action == 0 && old_action == 0 { return Ok(0); }
 
-
+    // On UP no other thread can join or leave the group in this
+    // synchronous syscall. Check membership before taking either lock.
+    #[cfg(not(feature = "smp"))]
+    let sole = action != 0 && task.with_thread_group(|tg| tg.only_member(task.tid()));
     // sig_manager -> VM matches sigprocmask and signal frame setup.
     // Copy the input before touching old_action (the two may alias).
     // Reading three words must still work at the end of a mapped page.
-    let sig_manager = task.sig_manager.lock();
+    let mut sig_manager = task.sig_manager.lock();
     let mut vm = task.get_vm_space().lock();
     let parsed_new_action = if action != 0 {
         let checked = UserPtrRaw::new(action as *const KernelSigActionNoRestorer)
@@ -230,11 +234,6 @@ pub(crate) fn rt_sigaction_from(task: &crate::task::task::TaskControlBlock, sign
     };
 
     let k_sig_hand = &sig_manager.sig_handler[signo as usize];
-    // Compare even on installation without a request for the old action.
-    #[cfg(not(feature = "smp"))]
-    let unchanged = k_sig_hand.is_user && parsed_new_action == Some(k_sig_hand.sa)
-        && (sig_manager.uses_sa_restorer
-            || k_sig_hand.sa.sa_flags as u32 & SigActionFlag::SA_RESTORER.bits() == 0);
     if old_action != 0 {
         // Take one snapshot. For a user action the internal handler already
         // is the ABI value. The short ABI does not have a restorer word.
@@ -266,43 +265,52 @@ pub(crate) fn rt_sigaction_from(task: &crate::task::task::TaskControlBlock, sign
             })?;
         }
     }
+    let Some(sa) = parsed_new_action else { return Ok(0); };
     #[cfg(not(feature = "smp"))]
-    let uses_restorer = sig_manager.uses_sa_restorer;
-    drop(vm);
-    drop(sig_manager);
-    #[cfg(not(feature = "smp"))]
-    if unchanged && task.with_mut_thread_group(|tg| tg.only_member(task.tid())) {
+    if sole {
+        let restorer = sa.sa_flags & SigActionFlag::SA_RESTORER.bits() as usize != 0;
+        if !k_sig_hand.is_user || k_sig_hand.sa != sa || restorer && !sig_manager.uses_sa_restorer {
+            // No sibling needs the update. Keep the signal lock until the
+            // new action (including ignored and exec masks) is published.
+            drop(vm);
+            return publish_disposition(task, signo as usize, sa, Some(&mut sig_manager));
+        }
         // Repeated installations still read and compare every user word
         // before copying the prior disposition. Any change goes through
         // mask canonicalization, validation and publication again.
-        if old_action != 0 && (action | old_action) & 7 == 0 {
-            let sa = parsed_new_action.unwrap();
-            let restorer = sa.sa_flags & SigActionFlag::SA_RESTORER.bits() as usize != 0;
-            let len = if restorer { 32 } else { 24 };
-            let vm = task.get_vm_space().lock();
-            if !restorer && uses_restorer { return Ok(0); }
-            if let (Some(address), Some(extra)) =
-                (vm.repeat_word(old_action, len, true), vm.repeat_word(action, len, false))
+        if old_action != 0 && (action | old_action) & 7 == 0 && restorer == sig_manager.uses_sa_restorer {
+            use crate::config::PAGE_SIZE;
+            let len = if restorer { size_of::<KernelSigActionWithRestorer>() }
+                else { size_of::<KernelSigActionNoRestorer>() };
+            let Some(address) = vm.repeat_word(old_action, len, true) else { return Ok(0); };
+            // After any output COW, reuse the same private frame for an
+            // input wholly on its first page. Require independent read
+            // permission even on architectures with write-only mappings.
+            let extra = if action / PAGE_SIZE == old_action / PAGE_SIZE
+                && action % PAGE_SIZE <= PAGE_SIZE - len && vm.resident_input(action, len)
             {
-                let hint = &mut task.get_trap_cx().repeat;
-                hint.fd_or_signo = signo as usize;
-                hint.address = address;
-                hint.extra = extra;
-                hint.data[0] = sa.sa_handler;
-                hint.data[1] = sa.sa_flags;
-                hint.data[2] = if restorer { sa.sa_restorer } else { sa.sa_mask[0].bits() };
-                hint.data[3] = sa.sa_mask[0].bits();
-                hint.data[4] = usize::from(restorer);
-                hint.kind = hal::trap::Repeat::ACTION;
-            }
+                address - old_action % PAGE_SIZE + action % PAGE_SIZE
+            } else {
+                let Some(src) = vm.repeat_word(action, len, false) else { return Ok(0); };
+                src
+            };
+            let hint = &mut task.get_trap_cx().repeat;
+            hint.fd_or_signo = signo as usize;
+            hint.address = address;
+            hint.extra = extra;
+            hint.data[0] = sa.sa_handler;
+            hint.data[1] = sa.sa_flags;
+            hint.data[2] = if restorer { sa.sa_restorer } else { sa.sa_mask[0].bits() };
+            hint.data[3] = sa.sa_mask[0].bits();
+            hint.data[4] = usize::from(restorer);
+            hint.kind = hal::trap::Repeat::ACTION;
         }
         return Ok(0);
     }
 
-    if let Some(action) = parsed_new_action {
-        return publish_disposition(task, signo as usize, action);
-    }
-    Ok(0)
+    drop(vm);
+    drop(sig_manager);
+    publish_disposition(task, signo as usize, sa, None)
 }
 
 #[inline(always)]
@@ -320,7 +328,8 @@ fn put_signal_value<T: Copy>(vm: &mut crate::mm::vm::UserVmSpace, addr: usize, v
 // Keep action construction, group propagation and potential table COW
 // outside the register set for queries and identical reinstallations.
 #[inline(never)]
-fn publish_disposition(task: &crate::task::task::TaskControlBlock, signo: usize, mut sig_action: SigAction) -> SysResult {
+fn publish_disposition(task: &crate::task::task::TaskControlBlock, signo: usize,
+    mut sig_action: SigAction, sole: Option<&mut SigManager>) -> SysResult {
     let new_sigaction = match sig_action.sa_handler {
         SIG_DFL => {
             let mut dfl = KSigAction::new(signo, false);
@@ -344,7 +353,11 @@ fn publish_disposition(task: &crate::task::task::TaskControlBlock, signo: usize,
             is_user: true,
         },
     };
-    task.set_sigaction(signo, new_sigaction);
+    if let Some(manager) = sole {
+        manager.set_sigaction(signo, new_sigaction);
+    } else {
+        task.set_sigaction(signo, new_sigaction);
+    }
     Ok(0)
 }
 
@@ -413,10 +426,8 @@ pub(crate) fn rt_sigprocmask_from(task: &crate::task::task::TaskControlBlock, ho
             put_signal_value(&mut vm, old_set as usize, old)?;
         }
     }
-    if let Some(mut mask) = next {
-        mask.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
-        sig_manager.blocked_sigs = mask;
-        sig_manager.wake_sigs = !mask;
+    if let Some(mask) = next {
+        sig_manager.set_sigmask(mask);
     }
     Ok(0)
 }

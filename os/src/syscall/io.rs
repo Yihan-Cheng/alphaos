@@ -147,7 +147,7 @@ pub(crate) fn try_poll_ready(fds: usize, n: usize, timeout: usize, mask: usize)
                 if file.uses_default_poll() {
                     events & (PollEvents::IN | PollEvents::OUT)
                 } else {
-                    file.poll_now(w, events)? & events
+                    file.poll_probe(w, events)? & events
                 }
             } else {
                 PollEvents::INVAL
@@ -277,19 +277,29 @@ fn select_regular(
 fn select_word(nfds: usize, rd: usize, wr: usize, timeout: usize, mask: usize)
     -> Option<SysResult>
 {
+    use crate::config::PAGE_SIZE;
     let task = current_task().unwrap();
+    let _sum = crate::processor::context::SumGuard::new();
     let mut vm = task.get_vm_space().lock();
     if mask != 0 {
         let desc = UserPtrRaw::new(mask as *const [usize; 2]).ensure_read(&mut vm)?;
         if desc.to_ref()[0] != 0 { return None; }
     }
     let valid = u64::MAX >> (64 - nfds);
-    let mut input = |ptr: usize| -> Option<u64> {
-        if ptr == 0 { return Some(0); }
-        let bits = UserPtrRaw::new(ptr as *const u64).ensure_read(&mut vm)?;
-        Some(*bits.to_ref() & valid)
-    };
-    let (read, write) = (input(rd)?, input(wr)?);
+    // Each non-null set is a single aligned word. Compare original VAs,
+    // not canonicalized page numbers. Each phase checks its own permission
+    // under the VM lock, including after a fork or a read-only mapping.
+    let same_page = rd != 0 && rd / PAGE_SIZE == wr / PAGE_SIZE;
+    let read = if rd != 0 {
+        vm.ensure_read_page(rd).ok()?;
+        // SAFETY: aligned word wholly inside the verified page.
+        unsafe { (rd as *const u64).read() & valid }
+    } else { 0 };
+    let write = if wr != 0 {
+        if !same_page { vm.ensure_read_page(wr).ok()?; }
+        // SAFETY: either the read set proved this page or we did so here.
+        unsafe { (wr as *const u64).read() & valid }
+    } else { 0 };
     let immediate = if timeout == 0 { false } else {
         let spec = UserPtrRaw::new(timeout as *const TimeSpec).ensure_read(&mut vm)?;
         let spec = spec.to_ref();
@@ -298,14 +308,14 @@ fn select_word(nfds: usize, rd: usize, wr: usize, timeout: usize, mask: usize)
     };
     drop(vm);
     let waker = task.waker_ref().as_ref()?;
-    let (r, w) = match task.with_fd_table(|table| {
+    let (r, w, count) = match task.with_fd_table(|table| {
         let defaults = table.default_poll_word(0);
         let (mut r, mut w) = (defaults & read, defaults & write);
         let mut scan = (read | write) & !defaults;
         while scan != 0 {
-            let fd = scan.trailing_zeros() as usize;
+            let bit = scan & scan.wrapping_neg();
+            let fd = bit.trailing_zeros() as usize;
             scan &= scan - 1;
-            let bit = 1u64 << fd;
             let Ok(file) = table.get_file_ref(fd) else { return Some(Err(SysError::EBADF)); };
             if file.uses_default_poll() {
                 r |= read & bit;
@@ -315,25 +325,39 @@ fn select_word(nfds: usize, rd: usize, wr: usize, timeout: usize, mask: usize)
             let mut events = PollEvents::empty();
             if bit & read != 0 { events.insert(PollEvents::IN); }
             if bit & write != 0 { events.insert(PollEvents::OUT); }
-            let ready = file.poll_now(waker, events)?;
+            let ready = file.poll_probe(waker, events)?;
             if ready.intersects(PollEvents::IN | PollEvents::HUP | PollEvents::ERR) { r |= read & bit; }
             if ready.intersects(PollEvents::OUT | PollEvents::ERR) { w |= write & bit; }
         }
-        Some(Ok((r, w)))
+        // Single descriptor probes count at most one result per set.
+        // Avoid software popcount on machines without a bit-count ISA.
+        let active = r | w;
+        let count = if active & active.wrapping_sub(1) == 0 {
+            (r != 0) as isize + (w != 0) as isize
+        } else {
+            (r.count_ones() + w.count_ones()) as isize
+        };
+        Some(Ok((r, w, count)))
     })? {
         Ok(sets) => sets,
         Err(e) => return Some(Err(e)),
     };
-    if r | w == 0 && !immediate { return None; }
+    if count == 0 && !immediate { return None; }
     let mut vm = task.get_vm_space().lock();
-    for (ptr, bits) in [(rd, r), (wr, w)] {
-        if ptr != 0 {
-            let Some(out) = UserPtrRaw::new(ptr as *mut u64).ensure_write(&mut vm)
-                else { return Some(Err(SysError::EFAULT)); };
-            out.write(bits);
-        }
+    if rd != 0 {
+        if vm.ensure_write_page(rd).is_err() { return Some(Err(SysError::EFAULT)); }
+        // SAFETY: the VM guard pins the aligned word after resolving COW.
+        unsafe { (rd as *mut u64).write(r); }
     }
-    Some(Ok((r.count_ones() + w.count_ones()) as isize))
+    if wr != 0 {
+        if !same_page && vm.ensure_write_page(wr).is_err() {
+            return Some(Err(SysError::EFAULT));
+        }
+        // SAFETY: both inputs were copied before the first store. This
+        // page was validated for writing above, even if the sets alias.
+        unsafe { (wr as *mut u64).write(w); }
+    }
+    Some(Ok(count))
 }
 
 /// Return immediately if every bit can be resolved synchronously.
@@ -346,16 +370,13 @@ pub fn try_sync_pselect6(
     sigmask_ptr: usize,
 ) -> Option<SysResult> {
     const MAX_FDS: usize = crate::task::fs::MAX_FDS;
-    const SET_CAP: usize = MAX_FDS.div_ceil(8);
     if nfds == 0 {
         return None;
     }
     if nfds < 0 || nfds as usize > MAX_FDS {
         return Some(Err(SysError::EINVAL));
     }
-    let task = current_task().unwrap();
     let nfds = nfds as usize;
-    let bytes = nfds.div_ceil(usize::BITS as usize) * size_of::<usize>();
     #[cfg(not(feature = "smp"))]
     if nfds <= 64 && exceptfds_ptr == 0
         && (readfds_ptr | writefds_ptr | timeout_ptr | sigmask_ptr) & 7 == 0
@@ -370,6 +391,17 @@ pub fn try_sync_pselect6(
             return Some(res);
         }
     }
+    select_many(nfds, readfds_ptr, writefds_ptr, exceptfds_ptr, timeout_ptr, sigmask_ptr)
+}
+
+// Keep the full array snapshots and scan's stack frame out of small probes.
+#[inline(never)]
+fn select_many(nfds: usize, readfds_ptr: usize, writefds_ptr: usize,
+    exceptfds_ptr: usize, timeout_ptr: usize, sigmask_ptr: usize) -> Option<SysResult>
+{
+    const SET_CAP: usize = crate::task::fs::MAX_FDS.div_ceil(8);
+    let task = current_task().unwrap();
+    let bytes = nfds.div_ceil(usize::BITS as usize) * size_of::<usize>();
     let pointers = [readfds_ptr, writefds_ptr, exceptfds_ptr];
     let mut sets = [[0u8; SET_CAP]; 3];
     let timeout;
@@ -466,7 +498,7 @@ pub fn try_sync_pselect6(
                     if s0[byte] & mask != 0 { requested.insert(PollEvents::IN); }
                     if s1[byte] & mask != 0 { requested.insert(PollEvents::OUT); }
                     if s2[byte] & mask != 0 { requested.insert(PollEvents::PRI); }
-                    let Some(result) = entry.file.poll_now(w, requested) else {
+                    let Some(result) = entry.file.poll_probe(w, requested) else {
                         return Err(None);
                     };
                     let mut ready = result & requested;

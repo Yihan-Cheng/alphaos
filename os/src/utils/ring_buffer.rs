@@ -17,34 +17,45 @@ pub struct RingBuffer {
 // Both slices have length n. Use byte copies even on unaligned user VAs.
 #[inline(always)]
 pub(crate) fn copy_segment(dst: &mut [u8], src: &[u8]) {
+    // Pipe wakeups and byte-at-a-time callers need no size dispatch.
+    if src.len() == 1 { dst[0] = src[0]; return; }
+    // Route streams and complete cache lines before the other short
+    // dispatch. The latter still require two aligned, disjoint slices.
+    #[cfg(all(target_os = "none", not(feature = "smp")))]
+    if (128..=crate::config::PAGE_SIZE).contains(&src.len()) {
+        return super::copy_resident(dst, src);
+    }
+    if src.len() == 64 && (dst.as_ptr() as usize | src.as_ptr() as usize) & 7 == 0 {
+        assert_eq!(dst.len(), 64);
+        // SAFETY: the equal length, non-overlapping buffers cover all
+        // eight words, including on CPUs without unaligned word access.
+        unsafe {
+            core::ptr::copy_nonoverlapping(src.as_ptr().cast::<u64>(), dst.as_mut_ptr().cast(), 8);
+        }
+        return;
+    }
     match src.len() {
-        1 => dst[0] = src[0],
         2 => dst[..2].copy_from_slice(&src[..2]),
         4 => dst[..4].copy_from_slice(&src[..4]),
         8 => dst[..8].copy_from_slice(&src[..8]),
-        // A cache line or less. The aligned, disjoint slices permit
+        // Partial cache lines. The aligned, disjoint slices permit
         // native word transfers even on strict-alignment machines.
-        n if n >= 16 && n <= 64 && (n | dst.as_ptr() as usize | src.as_ptr() as usize) & 7 == 0 => {
+        n if n >= 16 && n < 64 && (n | dst.as_ptr() as usize | src.as_ptr() as usize) & 7 == 0 => {
             assert_eq!(dst.len(), n);
             // SAFETY: each slice spans exactly n bytes. Both pointers
             // are word aligned and the loop only visits complete words.
             let src = src.as_ptr().cast::<u64>();
             let dst = dst.as_mut_ptr().cast::<u64>();
-            // The two slices cannot overlap. Use a fixed-size copy for
-            // whole cache lines and common partial lines, avoiding a
-            // conditional branch between consecutive word transfers.
+            // The two slices cannot overlap. Fixed-size copies avoid
+            // conditional branches between consecutive word transfers.
             unsafe {
                 match n {
-                    64 => core::ptr::copy_nonoverlapping(src, dst, 8),
                     32 => core::ptr::copy_nonoverlapping(src, dst, 4),
                     16 => core::ptr::copy_nonoverlapping(src, dst, 2),
                     _ => for i in 0..n / 8 { dst.add(i).write(src.add(i).read()); },
                 }
             }
         }
-        #[cfg(target_os = "none")]
-        #[cfg(not(feature = "smp"))]
-        128..=crate::config::PAGE_SIZE => super::copy_resident(dst, src),
         _ => fast_copy(dst, src),
     }
 }

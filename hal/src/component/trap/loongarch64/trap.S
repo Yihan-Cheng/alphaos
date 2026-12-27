@@ -461,6 +461,10 @@ __trap_resident:
     ori $t4, $t2, 7
     csrwr $t4, 2
     .word 0x2cc001e0 # xvst xr0, t3, 0
+    # As on RV64 the length is a checked, nonzero multiple of 256.
+    # Do not widen an incomplete KiB or use an additional vector register.
+    andi $t4, $a2, 1023
+    beqz $t4, .Lread_kib_start
     add.d $t4, $t1, $a2
 .Lread_run:
     .set rd_off, 0
@@ -472,6 +476,20 @@ __trap_resident:
     addi.d $t0, $t0, 256
     addi.d $t1, $t1, 256
     bne $t1, $t4, .Lread_run
+    b .Lread_finish
+.Lread_kib_start:
+    add.d $t4, $t1, $a2
+.Lread_kib:
+    .set rd_off, 0
+    .rept 32
+    .word 0x2c800180 + (rd_off << 10) # xvld xr0, t0, rd_off
+    .word 0x2cc001a0 + (rd_off << 10) # xvst xr0, t1, rd_off
+    .set rd_off, rd_off + 32
+    .endr
+    addi.d $t0, $t0, 1024
+    addi.d $t1, $t1, 1024
+    bne $t1, $t4, .Lread_kib
+.Lread_finish:
     .word 0x2c8001e0 # xvld xr0, t3, 0
     csrwr $t2, 2
     ld.d $t2, $sp, 14*8
