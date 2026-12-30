@@ -270,6 +270,7 @@ impl SigManager {
 
     /// dequeue a pending signal to handle
     /// called by `check_and_handle`
+    #[inline]
     pub fn dequeue_one(&mut self) -> Option<SigInfo> {
         // If both standard and real-time signals are pending for a process,
         // Chronix, like many other implementations, gives priority to standard signals
@@ -284,6 +285,15 @@ impl SigManager {
             }
             // Blocked standard signals must not starve realtime signals.
         }
+        if self.pending_sigs.is_empty() && self.pending_rt_sigs.is_empty() {
+            return None;
+        }
+        self.dequeue_queued()
+    }
+
+    // Keep queue rotation and tree iteration out of the single-signal path.
+    #[inline(never)]
+    fn dequeue_queued(&mut self) -> Option<SigInfo> {
         let len = self.pending_sigs.len();
         let mut cnt = 0usize;
         while cnt < len {
@@ -343,9 +353,10 @@ impl SigManager {
         None
     }
     
-    /// reset the signal manager
-    /// see https://man7.org/linux/man-pages/man7/signal.7.html
-    pub fn reset_on_exec(&mut self) {
+    /// exec and CLONE_CLEAR_SIGHAND both restore caught signals to
+    /// their defaults. Keep explicit SIG_IGN, the blocked set and the
+    /// signal ABI. Fork already initialized a separate empty frame stack.
+    pub(crate) fn reset_caught_actions(&mut self) {
         // 1. Signal dispositions
         // During an execve(2), the dispositions of handled
         // signals are reset to the default; the dispositions of ignored
@@ -369,6 +380,12 @@ impl SigManager {
             }
             self.reset_on_exec_mask = SigSet::empty();
         }
+    }
+
+    /// reset the signal manager
+    /// see https://man7.org/linux/man-pages/man7/signal.7.html
+    pub fn reset_on_exec(&mut self) {
+        self.reset_caught_actions();
         self.current_frame = 0;
         self.ucontext_stack.clear();
         self.saved_sigmask = None;

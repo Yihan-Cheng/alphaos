@@ -149,10 +149,33 @@ impl RingBuffer {
         n
     }
 
+    // A resident TCP send cannot allocate while IRQs are masked. Check
+    // free space once, then commit all bytes or none. The byte vector's
+    // length is always <= the logical limit, including after a failed grow.
     #[cfg(not(feature = "smp"))]
-    #[inline]
-    pub(crate) fn room_without_growth(&self) -> usize {
-        self.arr.len() - self.used
+    #[inline(always)]
+    pub(crate) fn write_resident(&mut self, buf: &[u8]) -> Option<usize> {
+        let cap = self.arr.len();
+        let n = buf.len();
+        if n > cap - self.used { return None; }
+        if n == 0 { return Some(0); }
+        let end = self.head + self.used;
+        let tail = if end >= cap { end - cap } else { end };
+        if tail + n <= cap {
+            copy_segment(&mut self.arr[tail..tail + n], buf);
+        } else {
+            self.write_wrapped(tail, buf);
+        }
+        self.used += n;
+        Some(n)
+    }
+
+    #[inline(never)]
+    fn write_wrapped(&mut self, tail: usize, buf: &[u8]) {
+        let first = self.arr.len() - tail;
+        let (prefix, suffix) = buf.split_at(first);
+        copy_segment(&mut self.arr[tail..], prefix);
+        copy_segment(&mut self.arr[..suffix.len()], suffix);
     }
 
     #[inline]
@@ -204,10 +227,10 @@ impl RingBuffer {
         if tail >= self.arr.len() {
             tail -= self.arr.len();
         }
-        let first = n.min(self.arr.len() - tail);
-        fast_copy(&mut self.arr[tail..tail + first], &buf[..first]);
-        if first < n {
-            fast_copy(&mut self.arr[..n - first], &buf[first..n]);
+        if tail + n <= self.arr.len() {
+            copy_segment(&mut self.arr[tail..tail + n], &buf[..n]);
+        } else {
+            self.write_wrapped(tail, &buf[..n]);
         }
         self.used += n;
         n

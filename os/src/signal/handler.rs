@@ -87,8 +87,22 @@ pub fn cont_sig_handler(signo: i32) {
         let mut resumed = false;
         for t in tg.iter() {
             if t.is_stopped() {
-                t.wake();
+                // Stop temporarily narrows the wake mask to job control.
+                // Restore ordinary signal delivery before resuming waits.
+                // This correction belongs to the UP wait fast path.
+                // SMP must not nest the signal lock under the group
+                // lock here (SA_RESETHAND also takes them in reverse).
+                #[cfg(not(feature = "smp"))]
+                t.with_mut_sig_manager(|s| {
+                    s.wake_sigs = !s.blocked_sigs | SigSet::SIGKILL | SigSet::SIGSTOP;
+                });
                 t.set_running();
+                // The thread executing SIGCONT has already been woken
+                // to deliver it. A second self-notification can instead
+                // complete its next blocking syscall spuriously.
+                if !alloc::sync::Arc::ptr_eq(&task, &t) {
+                    t.wake();
+                }
                 resumed = true;
             }
         }

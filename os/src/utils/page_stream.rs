@@ -126,8 +126,7 @@ impl PageStream {
     pub(crate) unsafe fn resident_bytes(&mut self, ptr: usize, len: usize, send: bool) -> Option<usize> {
         if !self.pages.is_empty() { return None; }
         if send {
-            if len > self.bytes.room_without_growth() { return None; }
-            Some(self.bytes.write(unsafe { core::slice::from_raw_parts(ptr as *const u8, len) }))
+            self.bytes.write_resident(unsafe { core::slice::from_raw_parts(ptr as *const u8, len) })
         } else {
             if self.bytes.is_empty() { return None; }
             Some(self.bytes.read(unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len) }))

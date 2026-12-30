@@ -86,9 +86,20 @@ impl Ext4File {
         let ram = vm.resident_buffer(addr, len, !write)?;
         // SAFETY: the VM guard pins this exact user translation. The
         // caller keeps the descriptor table stable until completion.
-        unsafe { self.ext4_inode.as_ref()?.resident_transfer(pos, ram, len, write)?; }
+        // The first transfer already resolves the file page and checks
+        // aliasing. On UP, IRQ callbacks may request a reschedule but
+        // cannot remap or evict these pages. A handoff or full user trap
+        // expires this borrow. Publish only after a successful transfer.
+        let inode = self.ext4_inode.as_ref()?;
+        let mut window = [0usize; 5];
+        if write {
+            unsafe { inode.transfer_with_window(pos, ram, len, true, Some(&mut window))?; }
+        } else {
+            unsafe { inode.resident_cache().repeat_read(pos, ram, len, &mut window)?; }
+        }
         if offset.is_none() { self.set_pos(pos + len); }
         self.remember_io(task, fd, addr, len, write, ram);
+        task.get_trap_cx().repeat.data[5..10].copy_from_slice(&window);
         Some(len as isize)
     }
 

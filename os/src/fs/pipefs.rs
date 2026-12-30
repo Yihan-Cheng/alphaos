@@ -349,7 +349,7 @@ impl PipeFile {
             let mut vm = task.get_vm_space().lock();
             // The reader may now have a different VM or a protected
             // destination. Revalidate even a single word on every wake.
-            let dst = raw.ensure_write(&mut vm).ok_or(SysError::EFAULT)?;
+            let dst = raw.recheck_write(&mut vm).ok_or(SysError::EFAULT)?;
             drop(vm);
             // In the one-waiter case consume the word directly. Do not
             // repeat the initial wait/EOF checks or construct a waiter.

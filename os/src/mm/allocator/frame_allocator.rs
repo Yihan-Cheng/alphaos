@@ -318,39 +318,60 @@ pub fn init_frame_allocator() {
     );
 }
 
-// Scrub at most one frame per empty UP scheduler pass. The frame is
-// exclusively owned while clearing, with no allocator lock held. Do
-// not enter reclaim, split runs, or leave less than 64 MiB unscrubbed.
-// A clean frame loses its designation on allocation, including a
-// speculative allocation whose page table insertion later fails.
+// Build a small reserve before accepting the first user fault. The
+// frames remain free and drainable, including for large contiguous
+// allocations. Do not assume that unused firmware RAM contains zeros.
+// No allocator or pool lock is held across the actual stores.
+#[cfg(not(feature = "smp"))]
+pub(crate) fn prime_clean_pages() {
+    let available = FRAME_ALLOCATOR.lock().last;
+    let count = (available / 8).min(CLEAN_CAP / 2)
+        .min(available.saturating_sub(16384));
+    for _ in 0..count / 32 {
+        if !scrub_batch::<32>() { break; }
+    }
+}
+
+// Keep the interruptible idle batch small. If work arrives, hand the
+// unprocessed suffix back as dirty pages before dispatching the task.
 #[cfg(not(feature = "smp"))]
 pub(crate) fn scrub_idle_page() {
+    scrub_batch::<4>();
+}
+
+#[cfg(not(feature = "smp"))]
+fn scrub_batch<const N: usize>() -> bool {
     let mut a = FRAME_ALLOCATOR.lock();
-    // Keep most free memory outside the single-page pool so that
-    // contiguous allocations need not drain it during normal operation.
-    if a.clean_len >= CLEAN_CAP.min(a.last / 4) || a.last <= 16384 + a.clean_len { return; }
-    let n = if a.cache_len > 128 {
-        a.cache_len -= 1;
-        a.free_cache[a.cache_len]
-    } else if a.next < a.range.end.0 {
-        let n = a.next;
-        a.next += 1;
-        n
-    } else { return; };
-    a.last -= 1;
+    let available = CLEAN_CAP.min(a.last / 4).saturating_sub(a.clean_len)
+        .min(a.last.saturating_sub(16384 + a.clean_len));
+    if available < N { return false; }
+    let mut pages = [0usize; N];
+    let cached = a.cache_len.saturating_sub(128).min(N);
+    let fresh = N - cached;
+    if fresh > a.range.end.0 - a.next { return false; }
+    pages[..cached].copy_from_slice(&a.free_cache[a.cache_len - cached..a.cache_len]);
+    for (n, slot) in pages[cached..].iter_mut().enumerate() { *slot = a.next + n; }
+    a.cache_len -= cached;
+    a.next += fresh;
+    a.last -= N;
+    let before = a.clean_len;
     drop(a);
-    let frame = FrameTracker::new_in(PhysPageNum(n)..PhysPageNum(n + 1), FrameAllocator);
-    crate::utils::fast_zero(frame.range_ppn.get_slice_mut());
-    let mut a = FRAME_ALLOCATOR.lock();
-    let i = a.clean_len;
-    if i == CLEAN_CAP { drop(a); return; }
-    a.clean[i] = frame.leak().start.0;
-    a.clean_len = i + 1;
-    a.last += 1;
-    drop(a);
-    // Prepare ownership metadata at the same rate as free pages. Never
-    // take the heap lock while holding a frame or owner pool lock.
-    if (i + 1) % 16 == 0 { page_owners::reserve_idle_batch(i + 1); }
+    let mut done = 0;
+    for &n in &pages {
+        if crate::executor::has_runnable_task() { break; }
+        // These frames are absent from every free list until publication.
+        let frame = FrameTracker::new_in(PhysPageNum(n)..PhysPageNum(n + 1), FrameAllocator);
+        crate::utils::fast_zero(frame.range_ppn.get_slice_mut());
+        frame.leak();
+        done += 1;
+    }
+    if done != 0 { return_clean(&pages[..done]); }
+    if done != N { return_singles(&pages[done..]); }
+    // Keep the existing bounded owner budget and fallible provisioning.
+    if before / 16 != (before + done) / 16 {
+        page_owners::reserve_idle_batch(before + done);
+    }
+    done == N
 }
 
 /// Best effort only. Keep 32 MiB for demand faults and never enter reclaim
@@ -471,7 +492,7 @@ mod page_owners {
         if remaining != 0 && !crate::executor::has_runnable_task()
             && super::super::heap_allocator::metadata_headroom()
         {
-            reserve_empty(remaining.min(16));
+            reserve_empty(remaining.min(32));
         }
     }
 
@@ -519,7 +540,18 @@ mod page_owners {
         let base = pool.n.checked_sub(count)?;
         let mut a = super::FRAME_ALLOCATOR.lock();
         if a.last < 16384 + count { return None; }
-        let clean = count.min(a.clean_len);
+        // Clean hits need one slice from each stack. Avoid the partial
+        // run partitioning and variable-sized suffix on this path.
+        if count <= a.clean_len {
+            let top = a.clean_len - count;
+            attach_run(out, &mut pool.entries[base..base + count],
+                a.clean[top..a.clean_len].iter().copied());
+            pool.n = base;
+            a.clean_len = top;
+            a.last -= count;
+            return Some(count);
+        }
+        let clean = a.clean_len;
         let cached = (count - clean).min(a.cache_len);
         let fresh = count - clean - cached;
         if fresh > a.range.end.0 - a.next { return None; }

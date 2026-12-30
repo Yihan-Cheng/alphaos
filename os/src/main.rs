@@ -104,6 +104,8 @@ fn main(id: usize, first: bool) -> bool {
         hal::trap::init();       
         devices::init();
         fs::init();
+        #[cfg(not(feature = "smp"))]
+        mm::allocator::prime_clean_pages();
         // fs::vfs::file::list_apps(); 
         // fs::ext4::page_cache_test();       
         task::schedule::spawn_kernel_task(

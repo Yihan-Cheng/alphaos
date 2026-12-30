@@ -32,23 +32,26 @@ pub(crate) fn may_have_waiters() -> bool {
     cfg!(feature = "smp") || ACTIVE_FUTEX_WAITERS.load(Ordering::Acquire) != 0
 }
 
-fn add_awaiter(fm: &mut FutexManager, task: &Arc<TaskControlBlock>, key: FutexHashKey, mask: u32) {
-    if task.signal_work.load(Ordering::Acquire) {
-        task.with_mut_sig_manager(|s| {
-            s.wake_sigs = !s.blocked_sigs | crate::signal::SigSet::SIGKILL | crate::signal::SigSet::SIGSTOP;
-            task.set_interruptable();
-        });
-    } else {
-        task.set_interruptable();
+fn add_awaiter(fm: &mut FutexManager, task: &Arc<TaskControlBlock>, key: FutexHashKey, mask: u32)
+    -> Result<(), SysError>
+{
+    // Publish sleep intent before checking pending signals. A signal
+    // that arrived before publication cannot have notified this waiter.
+    // Later senders see Interruptable and wake the task even mid-poll.
+    task.set_interruptable();
+    if task.signal_work.load(Ordering::Acquire) && task.with_mut_sig_manager(|s| {
+        s.wake_sigs = !s.blocked_sigs | SigSet::SIGKILL | SigSet::SIGSTOP;
+        s.check_pending_flag(s.wake_sigs & !s.ignored_sets())
+    }) {
+        task.set_running();
+        return Err(SysError::EINTR);
     }
-    fm.add_waiter(
-        &key,
-        FutexWaiter { 
-            tid: task.tid(), 
-            waker: task.waker().clone().unwrap(),
-            mask
-        } 
-    )
+    fm.add_waiter(&key, FutexWaiter {
+        tid: task.tid(),
+        waker: task.waker().clone().unwrap(),
+        mask,
+    });
+    Ok(())
 }
 
 fn resolve_key(uaddr_raw: usize, is_private: bool) -> Result<FutexHashKey, SysError> {
@@ -146,7 +149,7 @@ pub(crate) fn start_wait(task: &Arc<TaskControlBlock>, addr: usize, op: i32, val
     if uaddr.load(Ordering::Acquire) != val {
         return Err(SysError::EAGAIN);
     }
-    add_awaiter(&mut fm, task, key, mask);
+    add_awaiter(&mut fm, task, key, mask)?;
     Ok(key)
 }
 
@@ -157,7 +160,7 @@ pub(crate) fn finish_wait(task: &TaskControlBlock, key: FutexHashKey) -> SysResu
     if task.signal_work.load(Ordering::Acquire) {
         let mut fm = futex_manager();
         let interrupted = task.with_sig_manager(|s| {
-            let wake_up_sigs = !s.blocked_sigs;
+            let wake_up_sigs = !s.blocked_sigs & !s.ignored_sets();
             s.check_pending_flag(wake_up_sigs)
         });
         if interrupted {
@@ -251,7 +254,7 @@ pub async fn sys_futex(
                         }
                         dur = raw_timeout;
                     }
-                    add_awaiter(&mut fm, &task, key, mask);
+                    add_awaiter(&mut fm, &task, key, mask)?;
                 }
                 let rem = suspend_timeout(&task, dur).await;
                 let mut fm = futex_manager();
@@ -272,7 +275,7 @@ pub async fn sys_futex(
                     if uaddr.load(Ordering::Acquire) != val {
                         return Err(SysError::EAGAIN);
                     }
-                    add_awaiter(&mut fm, &task, key, mask);
+                    add_awaiter(&mut fm, &task, key, mask)?;
                 }
                 suspend_now().await;
             }

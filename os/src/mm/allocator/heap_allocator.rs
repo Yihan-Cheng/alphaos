@@ -64,7 +64,7 @@ unsafe impl GlobalAlloc for HeapAllocator {
 // of tmpfs creates. Reusable cached blocks count as free.
 #[inline]
 pub(crate) fn metadata_headroom() -> bool {
-    HEAP_INSTANCE.lock().live_bytes() < KERNEL_HEAP_SIZE - 8 * 1024 * 1024
+    HEAP_INSTANCE.lock().live_below(KERNEL_HEAP_SIZE - 8 * 1024 * 1024)
 }
 
 /// heap space ([u8; KERNEL_HEAP_SIZE])

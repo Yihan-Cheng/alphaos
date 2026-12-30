@@ -57,6 +57,8 @@ bitflags! {
         const PARENT = 0x00008000;
         /// Set to add to same thread group.
         const THREAD = 0x00010000;
+        /// New mount namespace.
+        const NEWNS = 0x00020000;
         /// Set to shared SVID SEM_UNDO semantics.
         const SYSVSEM = 0x00040000;
         /// Set TLS info.
@@ -167,9 +169,12 @@ async fn wait_child(
     use core::{future::poll_fn, task::Poll};
 
     // The outer wait syscall owns a strong reference through completion.
-    let mask = task.with_sig_manager(|manager| !manager.blocked_sigs);
-    task.set_interruptable();
-    task.set_wake_up_sigs(mask);
+    // Publish the sleep state and its mask under the same lock as
+    // recv_sigs, before registering and scanning for child events.
+    task.with_mut_sig_manager(|manager| {
+        manager.wake_sigs = !manager.blocked_sigs | SigSet::SIGKILL | SigSet::SIGSTOP;
+        task.set_interruptable();
+    });
 
     let result = poll_fn(|cx| {
         // Register before scanning. An event published during the scan queues a repoll.
@@ -185,6 +190,15 @@ async fn wait_child(
         };
         for (_, child) in candidates.filter(|(_, child)| selector.matches(child)) {
             matched = true;
+            // On UP the registered waiter cannot race another running
+            // child in this synchronous scan. Reaping still takes the
+            // group lock and checks the live count, even for a leader.
+            #[cfg(not(feature = "smp"))]
+            if !options.intersects(WaitOptions::WUNTRACED | WaitOptions::WCONTINUED)
+                && !child.is_zombie()
+            {
+                continue;
+            }
             let mut group = child.thread_group.lock();
             if child.is_zombie() && group.get_alive() == 0 {
                 if !options.contains(WaitOptions::WEXITED) {
@@ -229,6 +243,13 @@ async fn wait_child(
             return Poll::Ready(Ok(0));
         }
         drop(children);
+        // On UP, receive() sets this hint under the signal lock before
+        // waking the interruptible task. An arrival after this check
+        // queues a repoll, exactly as after the locked scan below.
+        #[cfg(not(feature = "smp"))]
+        if !task.signal_work.load(Ordering::Acquire) {
+            return Poll::Pending;
+        }
         let interrupted = task.with_sig_manager(|manager| {
             manager.check_pending_flag(!(manager.blocked_sigs | manager.ignored_sets()))
         });
@@ -521,9 +542,20 @@ pub fn sys_clone_sync(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, tls: Vi
 
 #[inline]
 fn clone_task(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, child_tid: VirtAddr, tls: VirtAddr) -> SysResult {
+    clone_with_actions(flags, stack, parent_tid, child_tid, tls, false)
+}
+
+#[inline]
+fn clone_with_actions(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, child_tid: VirtAddr,
+    tls: VirtAddr, clear_handlers: bool) -> SysResult {
     let flags = CloneFlags::from_bits_truncate(flags & !0xff);
     let task = current_task().unwrap();
     let child = task.prepare_fork(flags);
+    if clear_handlers {
+        // Copy-on-write before publication. No sibling or parent can
+        // observe the child with its old caught signal dispositions.
+        child.sig_manager.lock().reset_caught_actions();
+    }
     let tid = child.tid();
     child.get_trap_cx().set_ret_nth(0, 0);
     if stack.0 != 0 {
@@ -558,7 +590,13 @@ fn clone_task(flags: u64, stack: VirtAddr, parent_tid: VirtAddr, child_tid: Virt
                 return Err(SysError::EFAULT);
             }
             if flags.contains(CloneFlags::VM) {
-                vm.ensure_write_page(child_tid.0).map_err(|_| SysError::EFAULT)?;
+                // Both u32 destinations are aligned. The parent check
+                // above resolved this page under the very same VM guard.
+                let checked = flags.contains(CloneFlags::PARENT_SETTID)
+                    && parent_tid.0 / PAGE_SIZE == child_tid.0 / PAGE_SIZE;
+                if !checked {
+                    vm.ensure_write_page(child_tid.0).map_err(|_| SysError::EFAULT)?;
+                }
                 // SAFETY: the aligned u32 fits one checked page in
                 // this shared VM. Keep its lock through the store.
                 unsafe { (child_tid.0 as *mut u32).write(tid as u32); }
@@ -817,108 +855,111 @@ pub fn sys_setsid() -> SysResult {
     let task = current_task().unwrap();
     Ok(task.pid() as isize)
 }
-///  long syscall(SYS_clone3, struct clone_args *cl_args, size_t size);
-///  glibc provides no wrapper for clone3(), necessitating the
-/// use of syscall(2).
-pub async fn sys_clone3(cl_args_ptr: usize, size: usize) -> SysResult {
-    let task = current_task().unwrap();
-    // log::info!("[sys_clone3]: cl_args_ptr: {:x}, size: {}" , cl_args_ptr, size);
+// The published clone3 ABI has an initial 64-byte prefix, followed
+// by optional set_tid (v1) and cgroup (v2) fields. A libc trampoline
+// may keep private words after this struct. They are not syscall input.
+#[derive(Copy, Clone)]
+#[repr(C)]
+struct ClonePrefix {
+    flags: u64,
+    pidfd: u64,
+    child_tid: usize,
+    parent_tid: usize,
+    exit_signal: u64,
+    stack: usize,
+    stack_size: usize,
+    tls: usize,
+}
 
-    if size > PAGE_SIZE {
+// clone3-only flag, outside the legacy clone(2) mask.
+const CLEAR_SIGHAND: u64 = 1u64 << 32;
+const CLONE_ARGS_SIZE_VER0: usize = 64;
+const CLONE_ARGS_SIZE_VER2: usize = 88;
+const _: () = assert!(size_of::<ClonePrefix>() == CLONE_ARGS_SIZE_VER0);
+
+fn read_clone_args(addr: usize, size: usize) -> Result<ClonePrefix, SysError> {
+    if size > PAGE_SIZE { return Err(SysError::E2BIG); }
+    if size < CLONE_ARGS_SIZE_VER0 { return Err(SysError::EINVAL); }
+    if addr == 0 { return Err(SysError::EFAULT); }
+    let task = current_task().unwrap();
+    let mut vm = task.get_vm_space().lock();
+    let bytes = crate::mm::UserSliceRaw::new(addr as *const u8, size)
+        .ensure_read(&mut vm).ok_or(SysError::EFAULT)?;
+    let data = bytes.to_ref();
+    if size > CLONE_ARGS_SIZE_VER2 && data[CLONE_ARGS_SIZE_VER2..].iter().any(|&b| b != 0) {
         return Err(SysError::E2BIG);
     }
-    if size < CLONE_ARGS_SIZE_VER0 {
+    // SAFETY: all fields are integers, the entire prefix is readable,
+    // and both SUM and the VM lock survive the possibly unaligned copy.
+    let args = unsafe { data.as_ptr().cast::<ClonePrefix>().read_unaligned() };
+    // The v1 extension contains a set_tid pointer and count, both
+    // zero-extended on a short input. Never silently ignore a request
+    // for explicit task IDs. A v2 cgroup fd only applies with its flag.
+    if size > CLONE_ARGS_SIZE_VER0
+        && data[CLONE_ARGS_SIZE_VER0..size.min(80)].iter().any(|&b| b != 0)
+    {
+        return Err(SysError::EOPNOTSUPP);
+    }
+    Ok(args)
+}
+
+fn spawn_from_prefix(args: ClonePrefix) -> SysResult {
+    use hal::constant::{Constant, ConstantsHal};
+    let flags = CloneFlags::from_bits_truncate(args.flags);
+    // Reject malformed combinations before reserving a TID or modifying
+    // the parent's mappings. clone3 has a separate exit_signal field.
+    let clear_handlers = args.flags & CLEAR_SIGHAND != 0;
+    if args.flags & !(u32::MAX as u64 | CLEAR_SIGHAND) != 0
+        || (clear_handlers && flags.contains(CloneFlags::SIGHAND))
+        || args.flags & 0x7f != 0 || flags.contains(CloneFlags::DETACHED)
+        || args.exit_signal > crate::signal::SIGRTMAX as u64
+        || (args.stack == 0) != (args.stack_size == 0)
+        || (flags.contains(CloneFlags::SIGHAND) && !flags.contains(CloneFlags::VM))
+        || (flags.contains(CloneFlags::THREAD) && !flags.contains(CloneFlags::SIGHAND))
+        || (flags.intersects(CloneFlags::THREAD | CloneFlags::PARENT) && args.exit_signal != 0)
+        || (flags.contains(CloneFlags::FS) && flags.intersects(CloneFlags::NEWNS | CloneFlags::NEWUSER))
+        || (flags.contains(CloneFlags::NEWPID) && flags.intersects(CloneFlags::THREAD | CloneFlags::PARENT))
+    {
         return Err(SysError::EINVAL);
     }
-    // let cl_args = unsafe {
-    //     Instruction::set_sum();
-    //     *(cl_args_ptr as *const CloneArgs)
-    // };
-    let cl_args = *UserPtrRaw::new(cl_args_ptr as *const CloneArgs)
-    .ensure_read(&mut task.get_vm_space().lock())
-    .ok_or(SysError::EFAULT)?
-    .to_ref();
-    let flags = cl_args.flags;
-    // log::info!("[sys_clone3]: flags: {:x}", flags);
-    let stack = VirtAddr::from(cl_args.stack);
-    // log::info!("[sys_clone3]: stack: {:x}", stack.0);
-    let parent_tid = VirtAddr(cl_args.parent_tid);
-    // log::info!("[sys_clone3]: parent_tid: {:x}", parent_tid.0);
-    let tls = VirtAddr::from(cl_args.tls);
-    // log::info!("[sys_clone3]: tls: {:x}", tls.0);
-    let child_tid = VirtAddr(cl_args.child_tid);
-    // log::info!("[sys_clone3]: child_tid: {:x}", child_tid.0);
-    // log::info!("[sys_clone3]: stack_size: {}, set_tid_size: {}, cgroup: {}" , cl_args.stack_size, cl_args.set_tid_size, cl_args.cgroup);
-    #[cfg(target_arch="riscv64")]
+    let top = args.stack.checked_add(args.stack_size).ok_or(SysError::EINVAL)?;
+    if top > Constant::USER_ADDR_SPACE.end { return Err(SysError::EINVAL); }
+    // No PID descriptor is published by clone_task. Validate the output
+    // address, but never return a child PID for an unfulfilled request.
+    if flags.contains(CloneFlags::PIDFD) {
+        if args.pidfd == 0 { return Err(SysError::EFAULT); }
+        let task = current_task().unwrap();
+        let mut vm = task.get_vm_space().lock();
+        UserPtrRaw::new(args.pidfd as *mut i32).ensure_write(&mut vm)
+            .ok_or(SysError::EFAULT)?;
+        return Err(SysError::EOPNOTSUPP);
+    }
+    if args.flags & 0x80 != 0
+        || flags.intersects(CloneFlags::NEWNS | CloneFlags::NEWUSER | CloneFlags::NEWPID
+            | CloneFlags::NEWNET | CloneFlags::NEWIPC | CloneFlags::NEWUTS | CloneFlags::NEWCGROUP)
     {
-        sys_clone(flags, stack + cl_args.stack_size, parent_tid, tls, child_tid).await
-    } 
-    #[cfg(target_arch="loongarch64")] 
-    {
-        sys_clone(flags, stack + cl_args.stack_size, parent_tid, child_tid, tls).await
+        return Err(SysError::EOPNOTSUPP);
+    }
+    clone_with_actions(args.flags & !CLEAR_SIGHAND, VirtAddr(top), VirtAddr(args.parent_tid),
+        VirtAddr(args.child_tid), VirtAddr(args.tls), clear_handlers)
+}
+
+// Ordinary clone3 has no suspension point. Defer vfork before creating
+// the child or copying out any TID, so its parent can sleep as usual.
+#[cfg(not(feature = "smp"))]
+pub(crate) fn try_clone3(addr: usize, size: usize) -> Option<SysResult> {
+    match read_clone_args(addr, size) {
+        Err(e) => Some(Err(e)),
+        Ok(args) if args.flags & CloneFlags::VFORK.bits() != 0 => None,
+        Ok(args) => Some(spawn_from_prefix(args)),
     }
 }
 
-//  * @flags:        Flags for the new process.
-//  *                All flags are valid except for CSIGNAL and
-//  *                CLONE_DETACHED.
-//  * @pidfd:        If CLONE_PIDFD is set, a pidfd will be
-//  *                returned in this argument.
-//  * @child_tid:    If CLONE_CHILD_SETTID is set, the TID of the
-//  *                child process will be returned in the child's
-//  *                memory.
-//  * @parent_tid:   If CLONE_PARENT_SETTID is set, the TID of
-//  *                the child process will be returned in the
-//  *                parent's memory.
-//  * @exit_signal:  The exit_signal the parent process will be
-//  *                sent when the child exits.
-//  * @stack:        Specify the location of the stack for the
-//  *                child process.
-//  *                Note, @stack is expected to point to the
-//  *                lowest address. The stack direction will be
-//  *                determined by the kernel and set up
-//  *                appropriately based on @stack_size.
-//  * @stack_size:   The size of the stack for the child process.
-//  * @tls:          If CLONE_SETTLS is set, the tls descriptor
-//  *                is set to tls.
-//  * @set_tid:      Pointer to an array of type *pid_t. The size
-//  *                of the array is defined using @set_tid_size.
-//  *                This array is used to select PIDs/TIDs for
-//  *                newly created processes. The first element in
-//  *                this defines the PID in the most nested PID
-//  *                namespace. Each additional element in the array
-//  *                defines the PID in the parent PID namespace of
-//  *                the original PID namespace. If the array has
-//  *                less entries than the number of currently
-//  *                nested PID namespaces only the PIDs in the
-//  *                corresponding namespaces are set.
-//  * @set_tid_size: This defines the size of the array referenced
-//  *                in @set_tid. This cannot be larger than the
-//  *                kernel's limit of nested PID namespaces.
-//  * @cgroup:       If CLONE_INTO_CGROUP is specified set this to
-//  *                a file descriptor for the cgroup.
-/// clone_args structure for clone3()
-/// * struct clone_args - arguments for the clone3 syscall
-#[derive(Debug, Copy, Clone)]
-#[repr(C)]
-struct CloneArgs {
-    pub flags: u64,
-    pub pidfd: usize,
-    pub child_tid: usize,
-    pub parent_tid: usize,
-    pub exit_signal: i32,
-    pub _pad: i32,
-    pub stack: usize,
-    pub stack_size: usize,
-    pub tls: usize,
-    pub set_tid: usize,
-    pub set_tid_size: usize,
-    pub cgroup: i32,
-    pub idle: i32,
-    pub func: usize,
-    pub func_arg: usize,
+pub async fn sys_clone3(addr: usize, size: usize) -> SysResult {
+    let args = read_clone_args(addr, size)?;
+    let tid = spawn_from_prefix(args)?;
+    if args.flags & CloneFlags::VFORK.bits() != 0 {
+        suspend_now().await;
+    }
+    Ok(tid)
 }
-
-const  CLONE_ARGS_SIZE_VER0: usize = 64;
-const _CLONE_ARGS_SIZE_VER1:usize =  80; /* sizeof second published struct */
-const _CLONE_ARGS_SIZE_VER2: usize =  88; /* sizeof third published struct */

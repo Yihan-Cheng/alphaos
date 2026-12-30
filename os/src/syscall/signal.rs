@@ -440,13 +440,10 @@ pub fn sys_rt_sigreturn() -> SysResult {
 pub(crate) fn rt_sigreturn_from(task: &crate::task::task::TaskControlBlock) -> SysResult {
     let _sum_guard = SumGuard::new();
     let mut sig_manager = task.sig_manager.lock();
-    let ucontext_ptr = sig_manager
-        .pop_ucontext()
-        .unwrap_or_else(|| task.sig_ucontext_ptr());
-    task.set_sig_ucontext_ptr(sig_manager.top_ucontext());
-    if ucontext_ptr == 0 {
-        return Err(SysError::EINVAL);
-    }
+    // Delivery and return use the same locked per-thread frame stack.
+    // In particular, exec clears the stack and must not revive a saved
+    // address from a previous address space via an independent mirror.
+    let ucontext_ptr = sig_manager.pop_ucontext().ok_or(SysError::EINVAL)?;
     let mut vm = task.get_vm_space().lock();
     let frame = UserPtrRaw::new(ucontext_ptr as *const UContext)
         .ensure_read(&mut vm)
@@ -454,10 +451,7 @@ pub(crate) fn rt_sigreturn_from(task: &crate::task::task::TaskControlBlock) -> S
     // Read the saved mask, PC, integer and floating-point registers in place.
     let ucontext = frame.to_ref();
     // restore the old sig mask (never block SIGKILL or SIGSTOP)
-    let mut restored_mask = SigSet::from_bits_truncate(ucontext.uc_sigmask);
-    restored_mask.remove(SigSet::SIGKILL | SigSet::SIGSTOP);
-    sig_manager.blocked_sigs = restored_mask;
-    sig_manager.wake_sigs = !restored_mask;
+    sig_manager.set_sigmask(SigSet::from_bits_truncate(ucontext.uc_sigmask));
     // Keep the VM pinned until the last register has been read.
     let cx = task.get_trap_cx();
     unsafe { ucontext.restore_old_context(cx) };

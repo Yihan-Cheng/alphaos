@@ -2782,13 +2782,14 @@ fn try_cache_read(task: &TaskControlBlock, fd: usize, file: &dyn File, ptr: usiz
     let vm = task.get_vm_space().lock();
     let bytes = if vector { len * size_of::<IoVec>() } else { len };
     let ram = vm.resident_buffer(ptr, bytes, !vector)?;
+    let mut first = [0usize; 3];
     let done = if vector {
         // SAFETY: the descriptor array occupies one readable user page.
         let hint = &mut task.get_trap_cx().repeat;
         unsafe { read_cached_vector(&vm, cache, pos, ram, len, &mut hint.data)? }
     } else {
         // SAFETY: the complete writable output is pinned by the VM guard.
-        unsafe { cache.transfer_one(pos, ram, len, false)?; }
+        unsafe { cache.repeat_read(pos, ram, len, &mut first)?; }
         len
     };
     file.set_pos(pos + done);
@@ -2800,7 +2801,10 @@ fn try_cache_read(task: &TaskControlBlock, fd: usize, file: &dyn File, ptr: usiz
     hint.data[1] = if vector { 2 } else { 0 };
     hint.data[2] = file.file_inner().offset.as_ptr() as usize;
     hint.data[4] = core::ptr::from_ref(cache) as usize;
-    hint.data[5] = 0; // no page survives re-arming
+    // Vector proofs own words 6 onward, including when the descriptor
+    // array aliases a destination. Only scalar reads retain a page.
+    if vector { hint.data[5] = 0; }
+    else { hint.data[5..8].copy_from_slice(&first); }
     hint.kind = hal::trap::Repeat::FILE_IO;
     Some(done as isize)
 }

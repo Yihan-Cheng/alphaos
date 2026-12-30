@@ -87,7 +87,7 @@ mod fast_nr {
     numbers! {
         SYSCALL_READ, SYSCALL_WRITE, SYSCALL_LSEEK, SYSCALL_GETPID, SYSCALL_GETPPID,
         SYSCALL_OPENAT, SYSCALL_CLOSE, SYSCALL_UNLINKAT, SYSCALL_FSTAT, SYSCALL_FSTATAT,
-        SYSCALL_EXIT, SYSCALL_EXIT_GROUP, SYSCALL_CLONE, SYSCALL_FUTEX, SYSCALL_SET_ROBUST_LIST,
+        SYSCALL_EXIT, SYSCALL_EXIT_GROUP, SYSCALL_CLONE, SYSCALL_CLONE3, SYSCALL_FUTEX, SYSCALL_SET_ROBUST_LIST,
         SYSCALL_BRK, SYSCALL_MADVISE, SYSCALL_MMAP, SYSCALL_MUNMAP, SYSCALL_MPROTECT,
         SYSCALL_CLOCK_GETTIME, SYSCALL_GETTIMEOFDAY, SYSCALL_RT_SIGACTION, SYSCALL_KILL,
         SYSCALL_RT_SIGPROCMASK, SYSCALL_RT_SIGRETURN, SYSCALL_PPOLL, SYSCALL_PSELECT6,
@@ -178,6 +178,11 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>, a0: usize) -> Option
         // and timed futex operations in their original futures.
         nr::SYSCALL_EXIT => sc::sys_exit(a0 as i32),
         nr::SYSCALL_EXIT_GROUP => sc::sys_exit_group(a0 as i32),
+        #[cfg(not(feature = "smp"))]
+        nr::SYSCALL_CLONE3 => match sc::try_clone3(a0, cx.syscall_arg_nth(1)) {
+            Some(result) => result,
+            None => return Some(PendingTrap::Syscall(SYSCALL_CLONE3)),
+        },
         nr::SYSCALL_CLONE if a0 as u64 & sc::CloneFlags::VFORK.bits() == 0 => sc::sys_clone_sync(
             a0 as u64, cx.syscall_arg_nth(1).into(), VirtAddr(cx.syscall_arg_nth(2)),
             VirtAddr(cx.syscall_arg_nth(3)), VirtAddr(cx.syscall_arg_nth(4))),
@@ -188,6 +193,12 @@ pub(crate) fn enter_user_trap(task: &Arc<TaskControlBlock>, a0: usize) -> Option
                 cx.syscall_arg_nth(2) as u32, cx.syscall_arg_nth(5) as u32)
             {
                 Ok(key) => return Some(PendingTrap::Futex(key)),
+                // Preserve SA_RESTART on interruption before enqueue,
+                // just as on interruption after a suspended wait.
+                Err(SysError::EINTR) => {
+                    cx.set_ret_nth(0, (-SysError::EINTR.code()) as usize);
+                    return Some(PendingTrap::Interrupted);
+                }
                 Err(err) => Err(err),
             }
         }

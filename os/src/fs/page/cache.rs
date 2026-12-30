@@ -542,12 +542,18 @@ impl PageCache {
         { return None; }
         let mut direct = self.direct.wlock();
         if direct.len() != idx || idx == direct.capacity() { return None; }
-        let run = crate::mm::allocator::try_short_run(1)?;
+        // Preserve the allocator's clean-page proof only for the
+        // unpublished frame. A whole-page write needs no such reserve.
+        let (run, clean) = if src.len() == PAGE_SIZE {
+            (crate::mm::allocator::try_short_run(1)?, false)
+        } else {
+            crate::mm::allocator::try_private_frame()?
+        };
         let frame = crate::mm::allocator::try_page_owner(run)?;
         let bytes = frame.range_ppn.get_slice_mut::<u8>();
         let (head, tail) = bytes.split_at_mut(src.len());
         copy_resident(head, src);
-        crate::utils::fast_zero(tail);
+        if !clean { crate::utils::fast_zero(tail); }
         let addr = bytes.as_mut_ptr() as usize;
         let page = Arc::try_new(Page {
             is_dirty: core::sync::atomic::AtomicBool::new(true), index: base, frame,

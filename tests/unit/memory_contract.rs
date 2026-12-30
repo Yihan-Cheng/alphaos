@@ -79,3 +79,39 @@ fn fixed_and_growing_rings_match_a_bounded_queue() {
 
 #[path = "../../os/src/mm/allocator/cached_heap.rs"]
 mod cached_heap;
+
+#[cfg(not(feature = "smp"))]
+#[test]
+fn resident_send_never_grows_or_partially_commits() {
+    // Exercise every head, occupied length and request length, including
+    // a full queue, wrapped writes and a larger logical growth limit.
+    for size in 1..=12 {
+        for head in 0..size {
+            for used in 1..=size {
+                for n in 0..=size + 1 {
+                    let mut ring = ring_buffer::RingBuffer::stream(size * 2, size);
+                    let initial: Vec<u8> = (0..size as u8).collect();
+                    let payload = vec![0xf1; n];
+                    let mut output = vec![0xcc; size + 1];
+                    assert_eq!(ring.write(&initial), size);
+                    assert_eq!(ring.read(&mut output[..head]), head);
+                    assert_eq!(ring.write(&initial[..head]), head);
+                    // Drain from the front to cover every physical position.
+                    assert_eq!(ring.read(&mut output[..size - used]), size - used);
+                    let mut expected = initial[head..].to_vec();
+                    expected.extend_from_slice(&initial[..head]);
+                    expected.drain(..size - used);
+                    let fits = n <= size - used;
+                    assert_eq!(ring.write_resident(&payload), fits.then_some(n));
+                    if fits { expected.extend_from_slice(&payload); }
+                    output.fill(0xcc);
+                    assert_eq!(ring.read(&mut output), expected.len());
+                    assert_eq!(&output[..expected.len()], expected.as_slice());
+                    assert_eq!(output[expected.len()], 0xcc);
+                    assert_eq!(ring.write_resident(&vec![0; size + 1]), None);
+                    assert!(ring.is_empty());
+                }
+            }
+        }
+    }
+}

@@ -91,19 +91,16 @@ impl LocalUserFuture {
         continuation.get_or_insert_with(|| Self::start_continuation(task))
             .as_mut().poll(cx)
     }
-}
-
-#[cfg(not(feature = "smp"))]
-impl Future for LocalUserFuture {
-    type Output = ();
-
+    // Only the UP executor drives this object. The pinned continuation
+    // and the current-task Arc both remain in place until switch-out.
     #[inline(always)]
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        let this = self.get_mut();
+    pub(crate) fn poll_task(&mut self) -> Poll<()> {
         executor::begin_user_poll();
-        switch_to_current_task(current_processor(), &mut this.task, &mut this.env);
-        let result = Self::poll_current(&this.task, &mut this.continuation, cx);
-        switch_out_current_task(current_processor(), &mut this.env);
+        switch_to_current_task(current_processor(), &mut self.task, &mut self.env);
+        let waker = self.task.waker_ref().as_ref().expect("scheduled task waker");
+        let result = Self::poll_current(&self.task, &mut self.continuation,
+            &mut Context::from_waker(waker));
+        switch_out_current_task(current_processor(), &mut self.env);
         result
     }
 }
@@ -282,7 +279,9 @@ fn poll_slice(task: &Arc<TaskControlBlock>, cx: &mut Context<'_>)
         }
         if leave_user_loop(current) { return Poll::Ready((old_a0, None)); }
         if current.signal_work.load(Ordering::Acquire) {
-            task.check_and_handle(false, old_a0);
+            // We just acquired the work flag. No suspension or other
+            // consumer can intervene before this delivery on UP.
+            task.handle_pending_signals(false, old_a0);
             repeat_identity = false;
             allow_checked = false;
             if leave_user_loop(current) {

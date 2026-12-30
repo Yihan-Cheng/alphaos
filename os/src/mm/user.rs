@@ -358,6 +358,25 @@ impl<T> Debug for UserSliceRaw<T> {
     }
 }
 
+#[cfg(not(feature = "smp"))]
+impl UserSliceRaw<u8> {
+    /// Recheck a byte buffer after a blocking short read. A single-page
+    /// destination can use the same permission cache as a scalar store.
+    #[inline(always)]
+    pub(crate) fn recheck_write(self, vm: &mut UserVmSpace) -> Option<UserSlice<u8, WriteMark>> {
+        let addr = self.ptr as usize;
+        let left = crate::config::PAGE_SIZE - addr % crate::config::PAGE_SIZE;
+        if self.len == 0 || self.len > left {
+            return self.ensure_write(vm);
+        }
+        vm.ensure_write_page(addr).ok()?;
+        Some(UserSlice {
+            raw: self, _mark: PhantomData, _sum_guard: SumGuard::new(),
+            locker: UserVmPagesLocker {},
+        })
+    }
+}
+
 impl<T> UserSliceRaw<T> {
     /// new user pointer
     pub fn new(ptr: *const T, len: usize) -> Self {

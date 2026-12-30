@@ -9,7 +9,7 @@ use hal::{addr::VirtAddr, println, signal::{sigreturn_trampoline_addr, SigStack,
 
 use crate::{mm::{vm::UserVmSpaceHal, UserPtrRaw}, signal::{core_sig_handler, KSigAction, LinuxSigInfo, SigAction, SigActionFlag, SigHandler, SigInfo, SigSet, SIGCHLD, SIGKILL, SIGSEGV, SIGSTOP}, task::INITPROC_PID, trap::trap_return};
 
-use super::task::TaskControlBlock;
+use super::task::{TaskControlBlock, TaskStatus};
 
 
 /// for the signal mechanism
@@ -49,21 +49,19 @@ impl TaskControlBlock {
     /// receive function at TCB level
     /// as we may need to wake up a task when wake up signal come
     pub fn recv_sigs(&self, sig: SigInfo) {
+        self.enqueue_signal(&mut self.sig_manager.lock(), sig);
+    }
+
+    #[inline]
+    fn enqueue_signal(&self, manager: &mut crate::signal::SigManager, sig: SigInfo) {
         log::debug!("[TCB]: tid {} recv signo {:?}", self.gettid(), sig);
-        self.with_mut_sig_manager(|manager| {
-            manager.receive(sig);
-            self.signal_work.store(true, Ordering::Release);
-            if manager.wake_sigs.contain_sig(sig.si_signo)
-                && (self.is_interruptable() || self.is_stopped())
-            {
-                //info!("[TCB]: tid {} has been wake up", self.gettid());
-                self.wake();
-            } 
-            /* else if manager.wake_sigs.contain_sig(sig.si_signo) && self.is_zombie() {
-                log::info!("[TCB]: wake up tid {} to finish its handle zombie", self.gettid());
-                self.wake();
-            } */
-        });
+        manager.receive(sig);
+        self.signal_work.store(true, Ordering::Release);
+        if manager.wake_sigs.contain_sig(sig.si_signo)
+            && matches!(self.get_status(), TaskStatus::Interruptable | TaskStatus::Stopped)
+        {
+            self.wake();
+        }
     }
     /// Unix has two types of signal: Process level and Thread level
     /// in Process-level, all threads in the same process share the same signal mask
@@ -76,19 +74,18 @@ impl TaskControlBlock {
                 self.recv_sigs(sig_info);
                 return;
             }
-            let mut signal_delivered = false;
             for thread in tg.iter() {
-                if thread.sig_manager.lock().blocked_sigs.contain_sig(sig_info.si_signo) {
+                // Select and enqueue under one signal lock. The group
+                // remains locked in TID order, as on the sole-member path.
+                let mut manager = thread.sig_manager.lock();
+                if manager.blocked_sigs.contain_sig(sig_info.si_signo) {
                     continue;
                 }
-                thread.recv_sigs(sig_info);
-                signal_delivered = true;
-                break;
+                thread.enqueue_signal(&mut manager, sig_info);
+                return;
             }
-            if !signal_delivered {
-                let task = tg.iter().next().unwrap();
-                task.recv_sigs(sig_info);
-            }
+            let task = tg.iter().next().unwrap();
+            task.recv_sigs(sig_info);
         })
     }
 
@@ -194,7 +191,6 @@ impl TaskControlBlock {
         cx.set_ret_nth(0, 0);
         Self::save_user_frame(frame, old, cx, 0, self.get_signal_stack());
         mgr.push_ucontext(addr);
-        self.set_sig_ucontext_ptr(addr);
         cx.set_arg_nth(0, sig);
         *cx.sepc() = action.sa.sa_handler;
         *cx.sp() = addr;
@@ -205,7 +201,7 @@ impl TaskControlBlock {
     }
 
     #[inline(never)]
-    fn handle_pending_signals(self: &Arc<Self>, mut is_intr: bool, old_a0: usize) {
+    pub(super) fn handle_pending_signals(self: &Arc<Self>, mut is_intr: bool, old_a0: usize) {
         loop {
             let mut sig_manager = self.sig_manager.lock();
             if let Some(sig) = sig_manager.dequeue_one() {
@@ -280,7 +276,6 @@ impl TaskControlBlock {
                         sig_manager.top_ucontext(), alt_stack);
                     let ucontext_addr = new_sp;
                     sig_manager.push_ucontext(ucontext_addr);
-                    self.set_sig_ucontext_ptr(ucontext_addr);
 
                     // First argument of every signal handler is signo
                     trap_cx.set_arg_nth(0, sig.si_signo);

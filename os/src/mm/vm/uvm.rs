@@ -27,6 +27,10 @@ pub struct UserVmSpace {
     // retained after training.
     #[cfg(not(feature = "smp"))]
     anon_first_writes: WriteBudget,
+    // Separate first-touch credit for medium anonymous mappings. Small
+    // allocation traffic must not populate otherwise untouched arenas.
+    #[cfg(not(feature = "smp"))]
+    arena_first_writes: WriteBudget,
     // Short-lived stacks often put TLS and the first stack frame at
     // the writable upper end of a guarded anonymous reservation.
     #[cfg(not(feature = "smp"))]
@@ -132,6 +136,8 @@ impl UserVmSpace {
             #[cfg(not(feature = "smp"))]
             anon_first_writes: WriteBudget::default(),
             #[cfg(not(feature = "smp"))]
+            arena_first_writes: WriteBudget::default(),
+            #[cfg(not(feature = "smp"))]
             anon_last_writes: WriteBudget::default(),
             #[cfg(not(feature = "smp"))]
             heap_writes: HeapWrites::default(),
@@ -154,6 +160,7 @@ impl UserVmSpace {
             self.heap_writes = HeapWrites::default();
             self.anon_patterns = None;
             self.anon_first_writes = WriteBudget::default();
+            self.arena_first_writes = WriteBudget::default();
             self.anon_last_writes = WriteBudget::default();
         }
     }
@@ -904,7 +911,13 @@ impl UserVmSpace {
                         } else { fresh()? }
                     } else { fresh()? };
                     #[cfg(not(feature = "smp"))]
-                    if prefill && self.anon_first_writes.left != 0 && len <= 32 * PAGE_SIZE
+                    let credit = if len <= 32 * PAGE_SIZE {
+                        &mut self.anon_first_writes
+                    } else {
+                        &mut self.arena_first_writes
+                    };
+                    #[cfg(not(feature = "smp"))]
+                    if prefill && credit.left != 0 && len <= 256 * PAGE_SIZE
                         && perm == (MapPerm::R | MapPerm::W | MapPerm::U)
                         && flags == (MmapFlags::MAP_PRIVATE | MmapFlags::MAP_ANONYMOUS)
                     {
@@ -912,7 +925,7 @@ impl UserVmSpace {
                         // Keep mremap, MAP_FIXED, guards and shared VMAs lazy.
                         let table = &mut self.page_table;
                         if self.areas.insert_disjoint_with(start..end, vma, |area| {
-                            self.anon_first_writes.fill(area, table, start);
+                            credit.fill(area, table, start);
                         }).is_ok() {
                             self.anon_hint = end;
                             return Ok(va);
@@ -1472,11 +1485,15 @@ impl UserVmSpace {
             if va.0 >= Constant::USER_SHARE_BEG && access_type == PageFaultAccessType::WRITE
                 && area.range_va.start == vpn.start_addr() && area.range_va.end.ceil() == self.anon_hint
                 && area.frames.is_empty() && area.file.is_none() && area.map_flags.is_empty()
-                && area.vma_type == UserVmAreaType::Mmap && area.len <= PAGE_SIZE * 32
+                && area.vma_type == UserVmAreaType::Mmap && area.len <= PAGE_SIZE * 256
                 && area.map_perm == (MapPerm::R | MapPerm::W | MapPerm::U)
             {
                 area.handle_page_fault(&mut self.page_table, vpn, access_type)?;
-                self.anon_first_writes.observe();
+                if area.len <= 32 * PAGE_SIZE {
+                    self.anon_first_writes.observe();
+                } else {
+                    self.arena_first_writes.observe();
+                }
                 return Ok(());
             }
             #[cfg(not(feature = "smp"))]
@@ -2128,9 +2145,26 @@ impl UserVmArea {
         let lo = start.0.saturating_sub(*base);
         if lo >= slots.len() { return true; }
         let tail = &mut slots[lo..];
-        // Retain the original individual unmap/error handling for short
-        // runs, even when the VMA contains a much larger unmapped tail.
-        if tail.len() < 8 || *live < 8 { return false; }
+        // For a small shrink keep the same individual invalidations as
+        // unmap(), without allocating a temporary suffix VMA/owner array.
+        // The entire tail remains pinned until the last invalidation.
+        if tail.len() < 4 {
+            let mut retired = 0;
+            for (i, slot) in tail.iter().enumerate() {
+                if slot.is_none() { continue; }
+                let vpn = VirtPageNum(*base + lo + i);
+                let _ = table.unmap(vpn);
+                unsafe { Instruction::tlb_flush_addr(vpn.start_addr().0); }
+                retired += 1;
+            }
+            if retired != 0 {
+                crate::mm::allocator::release_detached(tail);
+                *live -= retired;
+            }
+            Resident::trim_vacant(slots, lo);
+            return true;
+        }
+        if *live < 4 { return false; }
         *live -= Self::detach_linear(table, asid, VirtPageNum(*base + lo), tail);
         Resident::trim_vacant(slots, lo);
         true
@@ -2269,7 +2303,8 @@ impl UserVmArea {
         // Keep fault-around for a sequential run in a wider mapping.
         if access_type == PageFaultAccessType::WRITE && self.file.is_none()
             && !self.map_flags.contains(MapFlags::SHARED)
-            && matches!(self.vma_type, UserVmAreaType::Heap | UserVmAreaType::Mmap)
+            && (matches!(self.vma_type, UserVmAreaType::Heap | UserVmAreaType::Mmap)
+                || cfg!(not(feature = "smp")) && self.vma_type == UserVmAreaType::Stack)
             && (self.frames.len() < 3 || vpn + 1 == self.range_va.end.ceil()
                 || isolated_touch(&self.frames, vpn))
             && try_private_write(self, page_table, vpn)
@@ -2876,7 +2911,10 @@ impl SparseWrites {
                 let _ = slots.try_reserve_exact(size - slots.len());
             }
         }
-        let mut plan = [first; 7];
+        // Consume a larger batch only after the same leading gap and
+        // multiple subsequent offsets have actually been observed. No
+        // prediction spans a hardware leaf, a hole in the VMA or a guard.
+        let mut plan = [first; 15];
         let mut len = 1;
         while len < plan.len() {
             let Some(at) = next() else { break; };
@@ -2901,9 +2939,16 @@ fn install_sparse(area: &mut UserVmArea, table: &mut PageTable, plan: &[VirtPage
     let old_len = slots.len();
     let last = plan[plan.len() - 1].0.wrapping_sub(*base);
     if plan.len() >= 2 && last >= old_len && last < slots.capacity()
-        && last < super::resident::MAX_SLOTS && last <= (*live + 1) * 16
+        && last < super::resident::MAX_SLOTS
     {
-        slots.resize_with(last + 1, || None);
+        // Each successful insertion would admit the next gap. Prove
+        // this for the whole increasing sequence before extending slots.
+        // A short installation trims every uncommitted slot below.
+        if last <= (*live + 1) * 16 || plan.iter().enumerate().all(|(i, page)| {
+            page.0.wrapping_sub(*base) <= (*live + i + 1) * 16
+        }) {
+            slots.resize_with(last + 1, || None);
+        }
     }
     let mut batch = [const { None }; 15];
     let prefix = if plan.len() >= 2 {
@@ -3168,12 +3213,25 @@ fn zero_anon_fallback(bytes: &mut [u8]) {
 // publish the translation last. Actual faults use the normal paths below.
 #[cfg(not(feature = "smp"))]
 fn prefill_private(vma: &mut UserVmArea, table: &mut PageTable, vpn: VirtPageNum) -> bool {
-    if !matches!(&vma.frames, Resident::Linear { .. })
-        || !crate::mm::allocator::heap_allocator::metadata_headroom()
-    {
-        return false;
-    }
+    if !matches!(&vma.frames, Resident::Linear { .. }) { return false; }
     let installed = table.try_fill_private(vpn, vma.map_perm, || {
+        // Recycled anonymous VMAs already have spare index space. Like
+        // append_cached, use only an existing pair above the free-frame
+        // watermark. Neither side allocates any kernel heap metadata.
+        if let Resident::Linear { base, slots, live } = &mut vma.frames {
+            if slots.is_empty() && slots.capacity() != 0 && *live == 0 {
+                if let Some((frame, clean)) = crate::mm::allocator::take_cached_owner() {
+                    if !clean { zero_anon_frame(&frame); }
+                    let ppn = frame.range_ppn.start;
+                    *base = vpn.0;
+                    slots.push(Some(frame));
+                    *live = 1;
+                    return Some(ppn);
+                }
+            }
+        }
+        // Cold indices and ownership records can require heap growth.
+        if !crate::mm::allocator::heap_allocator::metadata_headroom() { return None; }
         if !vma.frames.prepare(vpn, 1) { return None; }
         let Resident::Linear { base, slots, live } = &mut vma.frames else { return None; };
         let slot = &mut slots[vpn.0 - *base];
@@ -3210,6 +3268,36 @@ fn private_owner_slow() -> Option<(StrongArc<FrameTracker>, bool)> {
 // regions and memory pressure. There is no user page access here.
 #[inline]
 fn try_private_write(vma: &mut UserVmArea, table: &mut PageTable, vpn: VirtPageNum) -> bool {
+    #[cfg(not(feature = "smp"))]
+    if let Resident::Linear { base, slots, live } = &mut vma.frames {
+        // Downward-growing private mappings (for example, thread stacks)
+        // frequently touch just a few adjacent pages below the first one.
+        // A fresh index starts with four slots. Grow at the same bounded
+        // doublings as forward faults so the fifth page can stay linear.
+        // Longer descents and gaps keep their ordinary fault handlers.
+        if vpn.0 + 1 == *base && *live != 0 && slots.len() < 16 {
+            let installed = table.try_fill_private(vpn, vma.map_perm, || {
+                // The PTE is vacant. Reserve before obtaining an owner so
+                // a failed allocation cannot change the base or live slots.
+                let len = slots.len();
+                if len == slots.capacity() && !Resident::grow_slots(slots, len + 1) {
+                    return None;
+                }
+                let (frame, clean) = private_owner()?;
+                if !clean { zero_anon_frame(&frame); }
+                let ppn = frame.range_ppn.start;
+                // The insertion now fits without reallocating. Moving
+                // each original owner up one slot preserves its VPN.
+                slots.insert(0, Some(frame));
+                *base = vpn.0;
+                *live += 1;
+                Some(ppn)
+            });
+            #[cfg(target_arch = "loongarch64")]
+            if installed { invalidate_installed_pairs(vpn, 1); }
+            return installed;
+        }
+    }
     if !vma.frames.prepare(vpn, 1) { return false; }
     let Resident::Linear { base, slots, live } = &mut vma.frames else { return false; };
     let slot = &mut slots[vpn.0 - *base];

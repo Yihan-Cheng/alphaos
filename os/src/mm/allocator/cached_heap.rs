@@ -115,12 +115,16 @@ impl CachedHeap {
         self.buddy.alloc(needed)
     }
 
-    pub(super) fn live_bytes(&self) -> usize {
+    // Buddy includes every free list in its allocated count. Only need
+    // to walk those lists' counters when this upper bound reaches the
+    // caller's threshold, even on kernels with a larger heap.
+    #[inline]
+    pub(super) fn live_below(&self, limit: usize) -> bool {
         let allocated = self.buddy.stats_alloc_actual();
-        if allocated < 128 * 1024 * 1024 { return allocated; }
+        if allocated < limit { return true; }
         let cached: usize = self.counts.iter().enumerate()
             .map(|(i, n)| n << (i + MIN_ORDER)).sum();
-        allocated.saturating_sub(cached)
+        allocated.saturating_sub(cached) < limit
     }
 
     #[inline(always)]
@@ -229,7 +233,11 @@ mod tests {
         let a = Layout::from_size_align(27, 1).unwrap();
         let b = Layout::from_size_align(1, 32).unwrap();
         let first = heap.alloc(a).unwrap();
+        // One live 32-byte block in a batch of cached peers.
+        assert!(!heap.live_below(32));
+        assert!(heap.live_below(33));
         unsafe { heap.dealloc(first, a); }
+        assert!(heap.live_below(1));
         let reused = heap.alloc(b).unwrap();
         assert_eq!(first, reused);
         assert_eq!(reused.as_ptr() as usize % 32, 0);

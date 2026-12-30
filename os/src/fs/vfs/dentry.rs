@@ -210,19 +210,26 @@ impl ChildMap {
     #[cfg(not(feature = "smp"))]
     #[inline(never)]
     pub(crate) fn for_create(number: Option<Number>) -> Result<Box<Self>, SysError> {
-        if let Some(number) = number.filter(|n| n.0 >= 8) {
-            let bucket = Self::index_len(number.0).trailing_zeros() as usize - 6;
-            let mut pool = EMPTY_INDICES.lock();
-            if let Some(stack) = pool.get_mut(bucket) {
-                if stack.len > 0 {
-                    stack.len -= 1;
-                    let map = stack.maps[stack.len].take().unwrap();
-                    debug_assert!(map.used == 0 && map.numbered.iter().all(Option::is_none));
-                    return Ok(map);
-                }
-            }
+        if let Some(map) = number.and_then(|n| Self::take_empty(n.0)) {
+            return Ok(map);
         }
         Box::try_new(Self::default()).map_err(|_| SysError::ENOMEM)
+    }
+
+    // A directory can start at any index, including zero. Reattach
+    // the smallest available array which covers that first name. Only
+    // trim_empty can populate these bins. No grow or allocation here.
+    #[cfg(not(feature = "smp"))]
+    #[inline(never)]
+    fn take_empty(index: usize) -> Option<Box<Self>> {
+        let start = Self::index_len(index).max(64).trailing_zeros() as usize - 6;
+        let mut pool = EMPTY_INDICES.lock();
+        let stack = pool.get_mut(start..)?.iter_mut().find(|s| s.len != 0)?;
+        stack.len -= 1;
+        let map = stack.maps[stack.len].take().unwrap();
+        debug_assert!(map.used == 0 && map.names.is_empty() && map.numbered.len() > index
+            && map.numbered.iter().all(Option::is_none));
+        Some(map)
     }
 
     #[cfg(not(feature = "smp"))]
@@ -1210,11 +1217,15 @@ pub(crate) fn create_cached(words: &[u64; 8], requested: u32, proof: &mut [usize
         return None;
     }
     let mut slot = entry.children.lock();
+    let number = window_index(word);
+    if slot.is_none() {
+        *slot = Some(ChildMap::take_empty(number?)?);
+    }
     let map = slot.as_mut()?;
     // Do not carry the hash table's vacant-entry handle and key through
     // indexed creation. Both routes reserve a vacancy before consuming
     // a spare or publishing a descriptor token.
-    let Some(index) = window_index(word) else {
+    let Some(index) = number else {
         return create_named(&mut map.names, word, |packed| {
             prepare_cached(parent, owner, spares, requested, proof, attrs, packed, false)
         });

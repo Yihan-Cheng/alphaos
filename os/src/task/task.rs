@@ -204,7 +204,7 @@ pub struct TaskControlBlock {
     trap_context: UPSafeCell<core::mem::MaybeUninit<TrapContext>>,
     pub vfork_waker: UPSafeCell<Option<Waker>>,
     /// waker for waiting on events
-    pub waker: UPSafeCell<Option<Waker>>,
+    waker: UPSafeCell<Option<Waker>>,
     // Only the outer poller and its suspended UP run_slice may own this
     // continuation. Signal delivery and wakeups never access it.
     #[cfg(not(feature = "smp"))]
@@ -239,8 +239,6 @@ pub struct TaskControlBlock {
     // Private to a TID. Even when the disposition table is shared,
     // the pending signals and mask belong to this task.
     pub sig_manager: SpinNoIrqLock<SigManager>,
-    /// pointer to user context for signal handling.
-    pub sig_ucontext_ptr: AtomicUsize, 
     /// the signal stack
     pub sig_stack: SpinNoIrqLock<Option<SigStack>>,
     pub(crate) fs: Arc<FsContext>,
@@ -492,7 +490,6 @@ impl Drop for TaskControlBlock {
 impl TaskControlBlock {
     generate_upsafecell_accessors!(
         //trap_cx_ppn: PhysPageNum,
-        waker: Option<Waker>,
         vfork_waker: Option<Waker>,
         tid_address: TidAddress,
         time_recorder: TimeRecorder
@@ -512,7 +509,6 @@ impl TaskControlBlock {
     );
     generate_atomic_accessors!(
         exit_code: usize,
-        sig_ucontext_ptr: usize,
         cpu_allowed: usize,
         processor_id: usize,
         euid: i32,
@@ -745,7 +741,6 @@ impl TaskControlBlock {
             process: Arc::new(ProcessState::new(None, pgid, elf_file)),
             fd_table: Arc::new(crate::sync::mutex::SpinLock::new(FdTable::new())),
             sig_manager: SpinNoIrqLock::new(SigManager::new()),
-            sig_ucontext_ptr: AtomicUsize::new(0),
             sig_stack: SpinNoIrqLock::new(None),
             fs: Arc::new(FsContext::new(root_dentry, 0o022)),
             posix_timers: SpinNoIrqLock::new(BTreeMap::new()),
@@ -772,11 +767,22 @@ impl TaskControlBlock {
     }
 
 
-    /// 
-    pub fn set_waker(&self, waker: Waker) {
-        unsafe{
-            (*self.waker.get()) = Some(waker);
-        }
+    /// The UP poll context borrows this waker. Never create a mutable
+    /// reference from a futex, timer or vfork registration during poll.
+    #[inline(always)]
+    pub fn waker(&self) -> &Option<Waker> {
+        self.waker.get_ref()
+    }
+
+    #[inline(always)]
+    pub fn waker_ref(&self) -> &Option<Waker> {
+        self.waker()
+    }
+
+    pub(crate) fn set_waker(&self, waker: Waker) {
+        #[cfg(not(feature = "smp"))]
+        assert!(self.waker().is_none(), "task waker installed twice");
+        *self.waker.exclusive_access() = Some(waker);
     }
     /// 
     pub fn wake(&self){
@@ -855,6 +861,13 @@ impl TaskControlBlock {
         {
             return self.build_child::<true>(flag);
         }
+        self.build_nonshared_child(flag)
+    }
+
+    // Keep the address-space copy and executable readahead live ranges
+    // out of a shared-resource clone even when the kernel uses fat LTO.
+    #[inline(never)]
+    fn build_nonshared_child(self: &Arc<Self>, flag: CloneFlags) -> Arc<Self> {
         self.build_child::<false>(flag)
     }
 
@@ -970,7 +983,6 @@ impl TaskControlBlock {
             process,
             fd_table,
             sig_manager,
-            sig_ucontext_ptr: AtomicUsize::new(0),
             sig_stack: SpinNoIrqLock::new(child_sig_stack),
             fs,
             posix_timers: SpinNoIrqLock::new(BTreeMap::new()),
@@ -1175,6 +1187,10 @@ impl TaskControlBlock {
     }
 
     pub fn do_exit(self: &Arc<Self>, code: usize) {
+        self.exit_with_group(code, self.thread_group.lock());
+    }
+
+    fn exit_with_group(self: &Arc<Self>, code: usize, mut tg: MutexGuard<'_, ThreadGroup, SpinNoIrq>) {
         if self.is_zombie() {
             return;
         }
@@ -1183,7 +1199,6 @@ impl TaskControlBlock {
         }
         log::debug!("[do_exit] task {} exiting", self.tid());
         self.exit_code.store(code, Ordering::Release);
-        let mut tg = self.thread_group.lock();
         tg.sub_alive(1);
         let is_last = tg.get_alive() == 0;
         if is_last && !tg.group_exiting {
@@ -1233,8 +1248,9 @@ impl TaskControlBlock {
                 }
             }
         }
-        drop(tg);
-        self.do_exit(code)
+        // The group exit decision and the caller's membership accounting
+        // use the same guard. Drop it before robust-list or futex work.
+        self.exit_with_group(code, tg)
     }
 
     /// 
