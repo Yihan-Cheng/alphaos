@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! file system module: offer the file system interface
 //! define the file trait
 //! impl File for OSInode in `inode.rs`

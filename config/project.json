@@ -12,8 +12,10 @@
     "loongarch64"
   ],
   "planned_architectures": [],
-  "demo_video_url": null,
-  "license_decision": "PENDING_TEAM_DECISION",
+  "demo_video_url": "https://pan.baidu.com/s/1e8j_DG_dKb99a040jEexFg?pwd=suis",
+  "design_document": "docs/submission/AlphaOS技术文档.pdf",
+  "document_license": "CC-BY-SA-4.0",
+  "license_decision": "GPL-3.0 root license, third-party terms in THIRD_PARTY.md",
   "rust_toolchain": "nightly-2025-01-18",
   "architecture_validation": {
     "riscv64": "QEMU single-core user-mode smoke 3/3",

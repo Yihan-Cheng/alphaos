@@ -1,3 +1,5 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
+// Design comparison: RocketOS 1361ad0 (mapping ranges).
 use core::ops::{Deref, DerefMut, Range};
 
 use super::Resident;
@@ -1057,8 +1059,7 @@ impl UserVmSpace {
                             // TLB work when the whole interval is already empty.
                             if slots[lo..hi].iter().all(Option::is_none) {
                                 if hi == slots.len() {
-                                    // SAFETY: lo <= len and all discarded slots are None.
-                                    unsafe { slots.set_len(lo); }
+                                    Resident::trim_vacant(slots, lo);
                                 }
                                 return Ok(end);
                             }
@@ -1069,10 +1070,7 @@ impl UserVmSpace {
                             // all surviving pages. A suffix can be truncated,
                             // reducing work on a subsequent fork or discard.
                             if hi == slots.len() {
-                                // SAFETY: detach_linear consumed the whole
-                                // suffix, including shared and COW owners.
-                                debug_assert!(slots[lo..].iter().all(Option::is_none));
-                                unsafe { slots.set_len(lo); }
+                                Resident::trim_vacant(slots, lo);
                             }
                             *live -= retired;
                             return Ok(end);
@@ -1582,7 +1580,7 @@ impl UserVmSpace {
     // all lazy-page, dirty-bit and COW faults. No PTE is updated here.
     #[cfg(not(feature = "smp"))]
     #[inline(always)]
-    pub(crate) fn resident_socket_span(&self, addr: usize, len: usize, write: bool) -> bool {
+    pub(crate) fn resident_socket_span(&mut self, addr: usize, len: usize, write: bool) -> bool {
         let limit = Constant::USER_ADDR_SPACE.end;
         if addr == 0 || addr >= limit || len == 0 || len > limit - addr { return false; }
         let first = addr >> Constant::PAGE_SIZE_BITS;
@@ -1591,7 +1589,11 @@ impl UserVmSpace {
         // capture, mprotect and unmap. A read never grants a write.
         let ranges = if write { &self.verified_write } else { &self.verified_read };
         if ranges.iter().any(|r| r.start <= first && last < r.end) { return true; }
-        self.resident_socket_ptes(first, last, write)
+        if !self.resident_socket_ptes(first, last, write) { return false; }
+        // The complete span passed the same leaf checks as verify_pages.
+        // Share its permission-specific cache and invalidation lifetime.
+        self.remember_verified(first, last + 1, write);
+        true
     }
 
     #[cfg(not(feature = "smp"))]
@@ -1714,6 +1716,20 @@ impl UserVmSpace {
         self.verify_pages(cur, end, access_type)
     }
 
+    #[inline]
+    fn remember_verified(&mut self, first: usize, end: usize, write: bool) {
+        let slots = if write { &mut self.verified_write } else { &mut self.verified_read };
+        // Only touching or overlapping intervals can be merged.
+        for range in slots.iter_mut() {
+            if range.start <= end && first <= range.end {
+                range.start = range.start.min(first);
+                range.end = range.end.max(end);
+                return;
+            }
+        }
+        slots[1] = core::mem::replace(&mut slots[0], first..end);
+    }
+
     // Keep the hit path small. Only a miss walks page tables or faults pages in.
     #[inline(never)]
     fn verify_pages(&mut self, mut cur: VirtPageNum, end: VirtPageNum, access_type: PageFaultAccessType) -> Result<(), ()> {
@@ -1731,6 +1747,24 @@ impl UserVmSpace {
                     if pte.is_valid() && pte.is_user() && pte.is_access()
                         && if write { pte.is_writable() && pte.is_dirty() } else { pte.is_readable() }
                     {
+                        // Stack arguments frequently alternate between input
+                        // and output. Reuse this translation only if the other
+                        // permission was independently established. In
+                        // particular, a read of a COW page cannot prime a
+                        // write, and LoongArch supports non-readable pages.
+                        let other = if write { pte.is_readable() }
+                            else { pte.is_writable() && pte.is_dirty() };
+                        if other {
+                            let hints = if write { &mut self.verified_read } else { &mut self.verified_write };
+                            // Opportunistic fills must not evict either live
+                            // range or duplicate the hot entry. Invalidation
+                            // is identical to a normal single-page hit.
+                            if hints[1].is_empty() && !hints[0].contains(&first) {
+                                hints[1] = first..end.0;
+                            } else if hints[0].is_empty() && !hints[1].contains(&first) {
+                                hints[0] = first..end.0;
+                            }
+                        }
                         let slot = if write { &mut self.verified_write } else { &mut self.verified_read };
                         // Do not evict a run when extending it by a page.
                         if slot[0].end == first && slot[0].start < first {
@@ -1746,17 +1780,7 @@ impl UserVmSpace {
                 self.handle_page_fault(fault_vpn.start_addr(), access_type)?;
                 cur = VirtPageNum(fault_vpn.0 + 1);
             }
-            let slot = if write { &mut self.verified_write } else { &mut self.verified_read };
-            // Sequential I/O often validates adjacent slices of the same
-            // buffer. Merge only touching or overlapping verified ranges.
-            for range in slot.iter_mut() {
-                if range.start <= end.0 && first <= range.end {
-                    range.start = range.start.min(first);
-                    range.end = range.end.max(end.0);
-                    return Ok(());
-                }
-            }
-            slot[1] = core::mem::replace(&mut slot[0], first..end.0);
+            self.remember_verified(first, end.0, write);
             return Ok(());
         }
         for vpn in cur..end {
@@ -1977,7 +2001,7 @@ impl Drop for UserVmSpace {
                     if *live < 128 { continue; }
                     crate::mm::allocator::release_exited(slots, &mut credit, zero_anon_frame);
                     *live = 0;
-                    slots.clear();
+                    Resident::trim_vacant(slots, 0);
                 }
             }
         }
@@ -2108,11 +2132,7 @@ impl UserVmArea {
         // runs, even when the VMA contains a much larger unmapped tail.
         if tail.len() < 8 || *live < 8 { return false; }
         *live -= Self::detach_linear(table, asid, VirtPageNum(*base + lo), tail);
-        // SAFETY: lo < len. After release_detached all slots in the
-        // removed suffix are None, including any shared or COW pages.
-        // Do not walk the same sparse suffix again to drop empty slots.
-        debug_assert!(slots[lo..].iter().all(Option::is_none));
-        unsafe { slots.set_len(lo); }
+        Resident::trim_vacant(slots, lo);
         true
     }
 
@@ -2283,17 +2303,16 @@ impl UserVmArea {
                 }
                 let old_frame = self.frames.get_mut(&vpn).ok_or(())?;
                 if old_frame.get_owners() > 1 {
-                    let new_frame = if old_frame.range_ppn.start == ZERO_PAGE_ARC.range_ppn.start {
-                        demand_zero_frame().ok_or(())?
-                    } else {
-                        let frame = frames_alloc(1).ok_or(())?;
-                        crate::utils::fast_copy(frame.range_ppn.get_slice_mut(), old_frame.range_ppn.get_slice());
-                        frame
-                    };
                     // Acquire the owner before publishing a different PPN.
                     // An exhausted owner pool or heap leaves both the old
                     // translation and its reference intact on failure.
-                    let replacement = crate::mm::allocator::try_page_owner(new_frame).ok_or(())?;
+                    let replacement = if old_frame.range_ppn.start == ZERO_PAGE_ARC.range_ppn.start {
+                        demand_zero_owner().ok_or(())?
+                    } else {
+                        let frame = frames_alloc(1).ok_or(())?;
+                        crate::utils::fast_copy(frame.range_ppn.get_slice_mut(), old_frame.range_ppn.get_slice());
+                        crate::mm::allocator::try_page_owner(frame).ok_or(())?
+                    };
                     pte.set_ppn(replacement.range_ppn.start);
                     *old_frame = replacement;
                 }
@@ -2440,12 +2459,12 @@ impl PageFaultProcessor {
         flush_tlb: bool,
     ) -> Result<(), ()> {
         if access_type.contains(PageFaultAccessType::WRITE) {
-            let frame = demand_zero_frame().ok_or(())?;
+            let frame = demand_zero_owner().ok_or(())?;
             let pte = page_table
                     .map(vpn, frame.range_ppn.start, perm, PageLevel::Small)
                     .expect("vpn is already mapped");
             pte.set_dirty(true);
-            frames.insert(vpn, StrongArc::new(frame));
+            frames.insert(vpn, frame);
         } else { // zero page optimize
             let mut new_perm = perm;
             new_perm.remove(MapPerm::W);
@@ -3085,18 +3104,26 @@ impl HeapWrites {
     }
 }
 
-// A demand fault can also consume a pre-cleared frame. Fall back to
-// normal allocation (including reclaim) below the speculative watermark.
-// A page copied from any nonzero COW source keeps the overwrite path.
+// Stack growth, sparse anonymous faults and writes to the shared zero
+// page can reuse the same paired reserve as private first writes. Secure
+// the owner before clearing or publishing a frame. Below the speculative
+// watermark a demand fault still gets the normal reclaim-capable path.
 #[inline]
-fn demand_zero_frame() -> Option<FrameTracker> {
+fn demand_zero_owner() -> Option<StrongArc<FrameTracker>> {
     #[cfg(not(feature = "smp"))]
-    if let Some((frame, clean)) = crate::mm::allocator::try_private_frame() {
+    if let Some((frame, clean)) = crate::mm::allocator::take_cached_owner() {
         if !clean { zero_anon_frame(&frame); }
         return Some(frame);
     }
-    let frame = FrameAllocator.alloc_tracker(1)?;
-    zero_anon_frame(&frame);
+    #[cfg(not(feature = "smp"))]
+    let (frame, clean) = match crate::mm::allocator::try_private_frame() {
+        Some(pair) => pair,
+        None => (FrameAllocator.alloc_tracker(1)?, false),
+    };
+    #[cfg(feature = "smp")]
+    let (frame, clean) = (FrameAllocator.alloc_tracker(1)?, false);
+    let frame = crate::mm::allocator::try_page_owner(frame)?;
+    if !clean { zero_anon_frame(&frame); }
     Some(frame)
 }
 
@@ -3204,12 +3231,10 @@ fn try_private_write(vma: &mut UserVmArea, table: &mut PageTable, vpn: VirtPageN
 fn fill_anonymous_run(table: &mut PageTable, vpn: VirtPageNum, perm: MapPerm, write: bool,
     slots: &mut [Option<StrongArc<FrameTracker>>]) -> usize
 {
-    // Select a fully vacant prefix before reserving frames. Prefixes
-    // ending at an already resident page must leave it untouched (COW,
-    // a read-only zero mapping, or an earlier speculative fill).
-    let n = slots.iter().position(Option::is_some).unwrap_or(slots.len());
-    if n == 0 { return 0; }
-    let slots = &mut slots[..n];
+    // The caller checked existing holes before extending the array.
+    // Newly appended slots are vacant by construction.
+    let n = slots.len();
+    debug_assert!((2..=32).contains(&n) && slots.iter().all(Option::is_none));
     if !write {
         let zero = &*ZERO_PAGE_ARC;
         let ppn = zero.range_ppn.start;
@@ -3283,14 +3308,25 @@ fn map_anon_fault(
     const MAX_RUN: usize = 32;
     let available = (vma.range_va.end.ceil().0 - vpn.0).min(512 - (vpn.0 & 511));
     let population = vma.frames.len();
-    if vma.frames.prepare(vpn, 1) {
-        let linear = available > 1 && population >= 3 && vpn.0 >= 3
-            && (1..=3).all(|i| vma.frames.get(&VirtPageNum(vpn.0 - i)).is_some());
-        let count = if linear {
-            // After a short dense prefix, use the full bounded run.
+    // Plan against the original array. A sequential append used to grow
+    // once for the fault itself, potentially again for its neighbours,
+    // then scan the freshly initialized slots for collisions.
+    let mut count = 1;
+    if let Resident::Linear { base, slots, .. } = &vma.frames {
+        if available > 1 && population >= 3 && !isolated_touch(&vma.frames, vpn) {
+            // The preceding three slots exist, so offset <= slots.len().
+            // A COW, zero-page or speculative owner ends the vacant run.
+            let offset = vpn.0 - *base;
             let wanted = available.min(if population >= 8 { MAX_RUN } else { 8 });
-            if vma.frames.prepare(vpn, wanted) { wanted } else { 1 }
-        } else { 1 };
+            count = slots[offset..].iter().take(wanted)
+                .position(Option::is_some).unwrap_or(wanted);
+            if count == 0 { return Err(()); }
+        }
+    }
+    // Never let a failed speculative reservation deny a single demand
+    // page. A failed prepare leaves the existing owners untouched.
+    if count > 1 && !vma.frames.prepare(vpn, count) { count = 1; }
+    if count > 1 || vma.frames.prepare(vpn, 1) {
         let Resident::Linear { base, slots, live } = &mut vma.frames else { unreachable!() };
         let write = access.contains(PageFaultAccessType::WRITE);
         let mut perm = vma.map_perm;
@@ -3302,10 +3338,7 @@ fn map_anon_fault(
             // single touch. map_vacant_run checks the PTE before allocating.
             if dest[0].is_some() { return Err(()); }
             table.map_vacant_run(vpn, 1, perm, write, |_| {
-                let frame = if write {
-                    let frame = demand_zero_frame()?;
-                    crate::mm::allocator::try_page_owner(frame)?
-                } else { ZERO_PAGE_ARC.clone() };
+                let frame = if write { demand_zero_owner()? } else { ZERO_PAGE_ARC.clone() };
                 let ppn = frame.range_ppn.start;
                 dest[0] = Some(frame);
                 Some(ppn)
@@ -3340,7 +3373,7 @@ fn map_anon_fault(
                 let index = page.0 - vpn.0;
                 let frame = slots[index].take()?;
                 if index >= initialized { zero_anon_frame(&frame); }
-                StrongArc::new(frame)
+                crate::mm::allocator::try_page_owner(frame)?
             } else {
                 ZERO_PAGE_ARC.clone()
             };
@@ -3357,8 +3390,7 @@ fn map_anon_fault(
     // Publish only after securing the VPN in the frame map. Do not
     // overwrite an existing mapping even on a speculative heap fault.
     let frame = if write {
-        let frame = demand_zero_frame().ok_or(())?;
-        StrongArc::new(frame)
+        demand_zero_owner().ok_or(())?
     } else {
         ZERO_PAGE_ARC.clone()
     };

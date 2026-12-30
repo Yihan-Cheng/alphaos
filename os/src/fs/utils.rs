@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! Read ELF headers without setting up a temporary kernel mapping unless
 //! the reader actually requests bytes beyond the first page.
 use alloc::sync::Arc;

@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! virtual file system file object
 
 use core::{any::Any, sync::atomic::{AtomicUsize, Ordering}, task::Poll};
@@ -198,6 +199,12 @@ pub trait File: Send + Sync + DowncastSync {
     /// Inline readiness with the caller's waker, or defer to async base_poll.
     fn poll_now(&self, _waker: &core::task::Waker, _events: PollEvents) -> Option<PollEvents> {
         None
+    }
+
+    /// Snapshot for the first select/poll pass. A caller that needs to
+    /// sleep must poll again with its wait future before suspending.
+    fn poll_probe(&self, waker: &core::task::Waker, events: PollEvents) -> Option<PollEvents> {
+        self.poll_now(waker, events)
     }
 
     /// Whether this file uses the default readiness without registering a waker.

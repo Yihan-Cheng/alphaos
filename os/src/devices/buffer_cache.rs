@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 use alloc::{collections::btree_map::BTreeMap, sync::Arc, vec::{self, Vec}};
 use fatfs::info;
 use hal::{addr::RangePPNHal, allocator::FrameAllocatorTrackerExt, util::smart_point::StrongArc};

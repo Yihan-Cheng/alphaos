@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //!Implementation of [`Processor`] and Intersection of control flow
 use core::arch::asm;
 use core::sync::atomic::{AtomicU64, AtomicUsize};

@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! fat32 file system implement for the VFS super block
 
 use crate::{fs::{vfs::{inode::InodeMode, Inode, InodeInner}, SuperBlock, SuperBlockInner}, sync::UPSafeCell};

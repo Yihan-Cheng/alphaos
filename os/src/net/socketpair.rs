@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 use core::{future::Future, pin::Pin, task::{Context, Poll, Waker}};
 use alloc::collections::vec_deque::VecDeque;
 use alloc::sync::Arc;

@@ -1,3 +1,4 @@
+/* Library: lwext4 via PACTHEMAN123/ext4fs @ 6de4d23. See THIRD_PARTY.md. */
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Standalone ext3/ext4 formatter using the repository's lwext4 library.
 #include <stdio.h>

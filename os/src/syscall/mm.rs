@@ -1,3 +1,5 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
+// Design comparisons: RocketOS 1361ad0 (VMA intersections), MangoCore 2c96919 (writeback outside the VM lock).
 //! memory related syscall
 #![allow(missing_docs)]
 

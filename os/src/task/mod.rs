@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! Task management implementation
 //!
 //! Everything about task management, like starting and switching tasks is

@@ -1,3 +1,6 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
+// Dependency: lwext4_rust via PACTHEMAN123/ext4fs @ 6de4d23 (see Cargo.lock and THIRD_PARTY.md).
+// Dependency: lullabyeoytl/smoltcp_chronix @ 5ac01e1 (see Cargo.lock and THIRD_PARTY.md).
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use alloc::{sync::Arc, vec::Vec};
@@ -511,7 +514,31 @@ impl UdpSocket {
     pub(super) fn local_tx_ready(&self) -> bool {
         self.local_peer_port.load(Ordering::Acquire) != 0
             && !super::raw::observes_udp()
-            && SOCKET_SET.with_socket_mut::<udp::Socket, _, _>(self.handle, |s| s.can_send())
+            && SOCKET_SET.with_socket::<udp::Socket, _, _>(self.handle, |s| s.can_send())
+    }
+
+    // A one-shot poll must not replace an existing receiver's smoltcp
+    // waker or subscribe a task which may never block. The wait future
+    // repeats the probe and registers under the regular queue locks.
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(super) fn probe_ready(&self, read: bool, write: bool) -> PollState {
+        let closed = self.shutdown_mask.load(Ordering::Acquire);
+        let hangup = closed == SHUTDOWN_MASK;
+        let readable = read && (closed & RCV_SHUTDOWN != 0 || self.loopback.front_len().is_some());
+        let writable = write && (closed & SEND_SHUTDOWN != 0
+            || ((!read || readable) && self.local_tx_ready()));
+        if (!read || readable) && (!write || writable) {
+            return PollState { readable, writable, hangup };
+        }
+        // Missing direction, possibly external packets or a full TX ring.
+        // Poll the NIC before reporting a not-ready snapshot.
+        super::poll_interfaces();
+        SOCKET_SET.with_socket::<udp::Socket, _, _>(self.handle, |socket| PollState {
+            readable: readable || (read && socket.can_recv()),
+            writable: writable || (write && socket.can_send()),
+            hangup,
+        })
     }
 
     pub(super) fn poll_now(&self, waker: &core::task::Waker, read: bool, write: bool) -> PollState {

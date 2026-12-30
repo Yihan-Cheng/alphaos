@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! inode in memory
 
 use core::cmp;
@@ -185,18 +186,6 @@ impl TmpInode {
         Some(self.first.get_mut().take())
     }
 
-    // The private UP unlink already owns the inode and has reserved its
-    // destination. Release the backing extent in place, without moving a
-    // nested Option<FrameTracker> through the directory commit. The same
-    // detach as retire_leaf handles empty files and all short run sizes.
-    #[cfg(not(feature = "smp"))]
-    #[inline(always)]
-    pub(in crate::fs) fn retire_last_link(&mut self) -> bool {
-        if *self.inner.nlink.get_mut() != 1 || !self.retire_leaf() { return false; }
-        *self.inner.nlink.get_mut() = 0;
-        true
-    }
-
     #[cfg(not(feature = "smp"))]
     pub(crate) fn unmetered_dir(&self) -> bool {
         self.quota.is_none() && self.inner.mode().get_type() == InodeMode::DIR
@@ -218,7 +207,7 @@ impl TmpInode {
 
     #[cfg(not(feature = "smp"))]
     #[inline]
-    pub(crate) fn reset_leaf(&mut self, mount: &Arc<dyn SuperBlock>, mode: InodeMode,
+    pub(crate) fn reset_leaf(&mut self, mount: &Weak<dyn SuperBlock>, mode: InodeMode,
         uid: u32, gid: u32, stamp: crate::timer::ffi::TimeSpec) {
         // All optional storage is empty by retire_leaf's contract. Replace
         // the complete identity, timestamps, owner, length and permissions.
@@ -240,7 +229,7 @@ impl TmpInode {
             return Err(SysError::EROFS);
         }
         let key = if self.quota.is_none() {
-            match crate::fs::vfs::dentry::reuse_leaf(key, parent, &mount, mode, uid, gid) {
+            match crate::fs::vfs::dentry::reuse_leaf(key, parent, weak, mode, uid, gid) {
                 Ok((child, inode)) => return Ok((child, inode, mount)),
                 Err(key) => key,
             }

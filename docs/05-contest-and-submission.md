@@ -1,13 +1,12 @@
 # 05 · 比赛与提交
 
-更新于 2026-11-28。作品 AlphaOS，目标为 2026 中西部与华南区域赛 OS 内核实现赛道。本次已按负责人决定将 5.4 合入主线，完整测试和正式平台验收继续推进。
+2026-12-27。作品 AlphaOS 参加中西部与华南区域赛 OS 内核实现赛道。工程根目录存放源码、Makefile 和 Dockerfile。材料入口见[技术文档及附录](submission/README.md)，视频直链及提取码见[根目录 README](../README.md)。
 
 ## 开发、评测与提交仓库
 
-- **开发主仓库**：[GitHub Yihan-Cheng/alphaos](https://github.com/Yihan-Cheng/alphaos)。所有开发、代码评审和版本管理在此进行；本机 `ours/alphaos`。
-- **希冀提交仓库**：[oskernel2026-alphaos](https://gitlab.eduxiji.net/T2026106999913040/oskernel2026-alphaos)。用户于 11/29 确认已创建；命名空间为 `T2026106999913040`。本次公开访问重定向登录页，尚未验证访问权限、默认分支、已有文件和平台测试结果，不再表述为“队伍仓库尚未建立”。
-- `config/project.json` 登记上述来源；报名表完成状态、正式队伍编号字段和赛题提交状态仍需平台回执确认，不能仅由 URL 推断全部手续完成。
-- 后续交付为开发仓库的明确候选提交同步到希冀，并记录 GitHub SHA、希冀 SHA/源树对应、产物 SHA、平台作业号与报告。先读取已有分支再制定同步方式，不覆盖平台仓库的独立内容；本机已添加contest远端并提供受控同步命令；11/30用户重新认证后已核实读取成功，首次候选将同步main。每次推送与平台评测以回执为准。操作见 [02 同步流程](02-build-and-test.md#希冀仓库同步2026-11-29)。
+- [开发主仓库](https://github.com/Yihan-Cheng/alphaos) 与 [希冀提交仓库](https://gitlab.eduxiji.net/T2026106999913040/oskernel2026-alphaos) 分别登记为 `origin`、`contest`。
+- 本次从希冀 `main` 已核实的 `cb58253` 追加材料。推送仓库和发起平台评测分别操作。本次仅推送，不在赛题页面提交。平台成绩需与作业回执核对。
+- 团队名与成员以报名表为准。文档封面列出西北工业大学 AlphaOS，成弈含、杨启明，指导教师张羽。
 
 [官方报名及提交指南](sources/kernel-submission-guide.pdf) 与 [来源记录](sources/manifest.json) 保留。指南要求通过平台开通 GitLab，作品 HTTPS 地址填写到赛题提交栏；历史指南不替代最新平台要求。
 
@@ -19,7 +18,7 @@
 |---|---|---|
 | [官方测例](https://github.com/oscomp/testsuits-for-oskernel/tree/pre-2025) | `pre-2025@8b58dd16d26d30f7c74d48d5832d870d3051b703`，与本地一致 | 平台实际测试盘SHA及可能的子集/配置 |
 | [工具链和Dockerfile](https://github.com/zhouzhouyi-hub/os-contest-image/) | 用户指定来源；当前Dockerfile使用带LA补丁的QEMU 10.0.2，并安装nightly-2025-01-18 | 源码master与指定容器的精确构建对应 |
-| 官方容器 | `docker pull zhouzhouyi/os-contest:20260510` | digest和实际工具版本；本次本机Docker daemon未运行，inspect失败，未执行pull或新测试 |
+| 官方容器 | [Dockerfile](../Dockerfile) 使用 `zhouzhouyi/os-contest:20260510`，已登记的镜像摘要见[资源锁](../tests/resources.lock.json) | 本次未重建容器 |
 | 本地 runner/judge | `oscomp/autotest-for-oskernel@d1bb3a3c4b27274e196a2648518525c1a304e339` | 用户提供的说明未指定runner提交；平台聚合与权重仍需报告/配置验证 |
 | 全国赛 final-2026 | 本轮不作为目标 | 不引入CAgent/BuildStorm作为新增必做题 |
 

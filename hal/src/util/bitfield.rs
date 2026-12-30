@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 #[macro_export]
 macro_rules! bitfield_access {
     ($reg_type:ty, $field:ident, $range:expr, RO) => {

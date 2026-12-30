@@ -1,3 +1,6 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
+// Dependency: lwext4_rust via PACTHEMAN123/ext4fs @ 6de4d23 (see Cargo.lock and THIRD_PARTY.md).
+// Dependency: lullabyeoytl/smoltcp_chronix @ 5ac01e1 (see Cargo.lock and THIRD_PARTY.md).
 use core::{any::Any, clone, f32::consts::E, mem, net::Ipv4Addr, option, panic, ptr::{self, copy_nonoverlapping}};
 
 use alloc::{ffi::CString, string::{String, ToString}, sync::Arc, task, vec::Vec,vec};
@@ -853,8 +856,23 @@ pub(super) fn poll_local_recv(file: &dyn File, ptr: usize, cap: usize,
     use core::task::Poll;
     let Some(socket::Socket { sk: Sock::TCP(tcp), .. }) = file.downcast_ref::<socket::Socket>()
         else { return Poll::Ready(Err(SysError::ENOTSOCK)); };
+    let task = current_task().unwrap();
+    // After a wake, drain an ordinary byte ring under one pair lock.
+    // Never fault in the unused suffix of a short read. A miss (including
+    // a waiting writer) leaves the queue untouched for the normal path.
+    if cap != 0 && cap <= PAGE_SIZE {
+        let mut vm = task.get_vm_space().lock();
+        if vm.resident_socket_span(ptr, cap, true) {
+            // SAFETY: this UP task owns the current address space. The
+            // VM lock pins the freshly checked writable range through
+            // the copy, and resident_bytes cannot fault or wake a peer.
+            if let Some(n) = unsafe { tcp.resident_bytes(ptr, cap, false) } {
+                return Poll::Ready(Ok(n as isize));
+            }
+        }
+    }
     match tcp.local_read_length(Some(waker)) {
-        Ok(n) => Poll::Ready(read_local_stream(current_task().unwrap(), tcp, ptr, n.min(cap))),
+        Ok(n) => Poll::Ready(read_local_stream(task, tcp, ptr, n.min(cap))),
         Err(SysError::EAGAIN) if !tcp.nonblock() => Poll::Pending,
         Err(e) => Poll::Ready(Err(e)),
     }
@@ -962,7 +980,7 @@ pub(super) fn take_datagram(socket: &socket::Socket, ptr: usize, cap: usize, nam
     if cap <= PAGE_SIZE && cap != 0 {
         // Address-space or permission changes while blocked are checked
         // here, including a fork that left this destination COW-only.
-        let vm = task.get_vm_space().lock();
+        let mut vm = task.get_vm_space().lock();
         if vm.resident_socket_span(ptr, cap, true) {
             if let Some(n) = pop_resident_udp(&vm, udp, ptr, cap, name, namelen, None) {
                 return Some(Ok(n));

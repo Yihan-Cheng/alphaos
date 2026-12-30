@@ -36,19 +36,23 @@ alpha_copy_rv64:
     bgeu a2, a4, .Lrv_copy
     beqz a2, .Lrv_done
 .Lrv_tail:
-    .irp amount,512,256,128,64,32,16,8
-    andi t0, a2, \amount
-    beqz t0, 1f
-    .set tail_off, 0
-    .rept (\amount / 8)
+    # a2 is now 8..1016, in whole words. Each ld/sd pair is exactly
+    # eight code bytes. Enter the suffix matching a2 and address its
+    # words relative to the two ends, from -a2 up to -8 inclusive.
+    add a1, a1, a2
+    add a0, a0, a2
+    lla t0, .Lrv_done
+    sub t0, t0, a2
+    jr t0
+    .option push
+    .option norvc
+    .set tail_off, -1016
+    .rept 127
     ld t1, tail_off(a1)
     sd t1, tail_off(a0)
     .set tail_off, tail_off+8
     .endr
-    addi a1, a1, \amount
-    addi a0, a0, \amount
-1:
-    .endr
+    .option pop
 .Lrv_done:
     ret
 .size alpha_copy_rv64, .-alpha_copy_rv64

@@ -1,3 +1,4 @@
+// Dependency: lullabyeoytl/smoltcp_chronix @ 5ac01e1 (see Cargo.lock and THIRD_PARTY.md).
 //! In-kernel IPv4 loopback TCP stream fast-path.
 //!
 //! Bypasses smoltcp packetization, IP/TCP headers, software checksums, and
@@ -324,7 +325,7 @@ impl LoopbackEnd {
         }
     }
 
-    pub fn poll_state(&self, waker: &Waker, read: bool, write: bool) -> PollState {
+    pub fn poll_state(&self, waker: Option<&Waker>, read: bool, write: bool) -> PollState {
         let mut guard = self.pair.lock();
         let p = &mut *guard;
         let (local_rd, local_wr) = if self.is_client {
@@ -355,11 +356,13 @@ impl LoopbackEnd {
         let readable = read && (local_rd || !rx.is_empty() || peer_wr_closed);
         let writable = write && (local_wr || !tx.is_full() || peer_rd_closed);
         let hangup = (peer_wr_closed && peer_rd_closed) || (local_rd && local_wr);
-        if read && !readable { self_r_waker.register(waker); }
-        if write && !writable { self_w_waker.register(waker); }
-        // A close-only poll is independent of ordinary data and space. A
-        // full shutdown on either endpoint is visible to both sides.
-        if !read && !write && !hangup { p.hangup.register(waker); }
+        if let Some(waker) = waker {
+            if read && !readable { self_r_waker.register(waker); }
+            if write && !writable { self_w_waker.register(waker); }
+            // A close-only poll is independent of ordinary data and space. A
+            // full shutdown on either endpoint is visible to both sides.
+            if !read && !write && !hangup { p.hangup.register(waker); }
+        }
         PollState { readable, writable, hangup }
     }
 

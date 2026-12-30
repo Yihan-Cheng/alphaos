@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! The global allocator
 // LoongArch loads the kernel inside its high RAM bank. Leave frame space for
 // file-backed I/O and userspace, including when the low RAM bank is unavailable.

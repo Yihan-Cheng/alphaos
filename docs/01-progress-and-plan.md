@@ -1,5 +1,11 @@
 # 01 · 进度与计划
 
+## 12/27 · 协作区 · 希冀作品材料归档
+
+本次只更新希冀仓库，不发起评测。Codex 在 `delivery/dec27-docs` 以希冀 `main` 的 Wave149（`cb58253`）为父版本整理交付。根目录保留工程和 `make all`，指定镜像写入 Dockerfile。[技术文档与附录](submission/README.md) 标明 Wave140 的实验范围及本次交付的差异，根 README 直接提供视频链接和提取码。
+
+本机 Linux / WSL 离线 `make test` 通过 7 项宿主测试并构建 RV64、LA64 内核，`make auxiliary-disk` 与 `make check` 通过。对照父版本，330 个源码和脚本文件仅加来源注释。PDF 原件共 78 页，SHA-256 为 `10962139e8ab1828f9ed9f0fc73c4e560ffd3217321d9f6e55d13e6b417a72dc`。百度分享地址可到达提取码页面，未验证视频播放。未在本次重建容器或运行平台测例。下一检查点为希冀远端提交号、网盘可播放性及报名表一致性。
+
 ## 12/19 · 协作区 · Wave18 送测候选
 
 Codex，round4-a-process-vm-scheduler，范围 os、hal、automation 构建、tests/unit、00/01。基于 f0efd18，与希冀 e741249 同树。下一检查点为核对希冀实际拉取 SHA、两架构完整性与分项，目标先到 2720，继续争取 2750。

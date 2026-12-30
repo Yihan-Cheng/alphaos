@@ -1,3 +1,5 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
+// Dependency: virtio-drivers 0.9.0 (see Cargo.lock and THIRD_PARTY.md).
 //! File and filesystem-related syscalls
 use core::{any::Any, cmp, future::{poll_fn, Future}, ops::DerefMut, ptr::copy_nonoverlapping, task::Poll};
 
@@ -373,7 +375,7 @@ pub(crate) fn small_pipe(task: &TaskControlBlock, fd: usize, addr: usize,
     let table = task.fd_table.lock();
     let file = table.get_file_ref(fd).ok()?;
     let pipe = file.short_pipe(write)?;
-    let vm = task.get_vm_space().lock();
+    let mut vm = task.get_vm_space().lock();
     if !vm.resident_socket_span(addr, n, !write) { return None; }
     if write {
         // SAFETY: a readable user span, guarded until the last load.

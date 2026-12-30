@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! VFS
 //! Chronix Virtual File System
 //! all file system should implement the VFS trait to plugin Chronix

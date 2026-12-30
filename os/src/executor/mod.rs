@@ -1,3 +1,5 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
+// Design comparison: NoAxiom 77c4a15 (executor and scheduler roles).
 use alloc::{collections::VecDeque, sync::{Arc, Weak}};
 use async_task::{Builder, ScheduleInfo, WithInfo};
 use core::{future::Future, sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering}};

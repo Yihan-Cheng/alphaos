@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! addition struct and some useful helper function for task
 
 use alloc::{string::String, vec::Vec};

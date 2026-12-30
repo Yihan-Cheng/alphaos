@@ -1,3 +1,5 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
+// Dependency: lullabyeoytl/smoltcp_chronix @ 5ac01e1 (see Cargo.lock and THIRD_PARTY.md).
 use core::{sync::atomic::{self, AtomicBool, AtomicU32, AtomicUsize, Ordering}, task::Poll};
 
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
@@ -345,6 +347,39 @@ pub struct Socket {
 }
 
 impl Socket {
+    #[inline]
+    fn poll_ready(&self, waker: &core::task::Waker, events: PollEvents, probe: bool) -> Option<PollEvents> {
+        let state = match &self.sk {
+            Sock::TCP(tcp) => tcp.poll_local_stream(if probe { None } else { Some(waker) },
+                events.contains(PollEvents::IN), events.contains(PollEvents::OUT))?,
+            Sock::UDP(udp) => {
+                #[cfg(not(feature = "smp"))]
+                if probe {
+                    let ready = udp.probe_ready(events.contains(PollEvents::IN), events.contains(PollEvents::OUT));
+                    return Some(socket_events(events, ready));
+                }
+                if !events.intersects(PollEvents::IN | PollEvents::OUT) {
+                    return Some(if udp.watch_hangup(waker) { PollEvents::HUP } else { PollEvents::empty() });
+                }
+                if !udp.hung_up() && events.contains(PollEvents::IN) && !events.contains(PollEvents::OUT)
+                    && udp.loopback_datagram_len().is_some()
+                {
+                    return Some(PollEvents::IN);
+                }
+                // A connected local writer needs no NIC receive scan. If
+                // smoltcp's TX queue is full, keep normal polling so it can
+                // drain. A read request may also need external packets.
+                if !udp.hung_up() && events == PollEvents::OUT && udp.local_tx_ready() {
+                    return Some(PollEvents::OUT);
+                }
+                poll_interfaces();
+                udp.poll_now(waker, events.contains(PollEvents::IN), events.contains(PollEvents::OUT))
+            }
+            _ => return None,
+        };
+        Some(socket_events(events, state))
+    }
+
     pub fn new(domain: SaFamily, sk_type: SocketType, non_block: bool, protocol: u8) -> Self {
         let sk = match domain {
             SaFamily::AfInet | SaFamily::AfInet6 => {
@@ -566,31 +601,13 @@ impl File for Socket {
         self.sk.send(buf, None).await.map(|e|e)
     }
 
+    #[cfg(not(feature = "smp"))]
+    fn poll_probe(&self, waker: &core::task::Waker, events: PollEvents) -> Option<PollEvents> {
+        self.poll_ready(waker, events, true)
+    }
+
     fn poll_now(&self, waker: &core::task::Waker, events: PollEvents) -> Option<PollEvents> {
-        let state = match &self.sk {
-            Sock::TCP(tcp) => tcp.poll_local_stream(waker,
-                events.contains(PollEvents::IN), events.contains(PollEvents::OUT))?,
-            Sock::UDP(udp) => {
-                if !events.intersects(PollEvents::IN | PollEvents::OUT) {
-                    return Some(if udp.watch_hangup(waker) { PollEvents::HUP } else { PollEvents::empty() });
-                }
-                if !udp.hung_up() && events.contains(PollEvents::IN) && !events.contains(PollEvents::OUT)
-                    && udp.loopback_datagram_len().is_some()
-                {
-                    return Some(PollEvents::IN);
-                }
-                // A connected local writer needs no NIC receive scan. If
-                // smoltcp's TX queue is full, keep normal polling so it can
-                // drain. A read request may also need external packets.
-                if !udp.hung_up() && events == PollEvents::OUT && udp.local_tx_ready() {
-                    return Some(PollEvents::OUT);
-                }
-                poll_interfaces();
-                udp.poll_now(waker, events.contains(PollEvents::IN), events.contains(PollEvents::OUT))
-            }
-            _ => return None,
-        };
-        Some(socket_events(events, state))
+        self.poll_ready(waker, events, false)
     }
 
     async fn base_poll(&self, events:PollEvents) -> PollEvents {

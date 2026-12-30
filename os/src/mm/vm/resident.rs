@@ -94,14 +94,29 @@ impl Resident {
     #[inline]
     pub(super) fn is_empty(&self) -> bool { self.len() == 0 }
 
+    // The detach path already moved out every owner in this suffix.
+    // Do not visit the whole run again just to drop None values.
+    #[cfg(not(feature = "smp"))]
+    #[inline]
+    pub(super) fn trim_vacant(slots: &mut Vec<Option<Frame>>, keep: usize) {
+        assert!(keep <= slots.len());
+        debug_assert!(slots[keep..].iter().all(Option::is_none));
+        // SAFETY: strictly a shrink. The surviving prefix is unchanged
+        // and fully initialized. None has no resources to release.
+        unsafe { slots.set_len(keep); }
+    }
+
     // Only for mappings already detached from their address space.
     // mremap must retain its owners and therefore never calls this.
     #[inline]
     pub(super) fn retire_batch(&mut self) {
         #[cfg(not(feature = "smp"))]
         if let Self::Linear { slots, live, .. } = self {
-            if *live >= 16 {
+            // Transfer small detached mappings in a single batch too.
+            // Avoid walking long, mostly empty arrays for a few frames.
+            if *live >= 16 || (*live != 0 && slots.len() <= 32) {
                 crate::mm::allocator::release_detached(slots);
+                Self::trim_vacant(slots, 0);
                 *live = 0;
             }
         }

@@ -1,3 +1,4 @@
+/* Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md. */
 OUTPUT_ARCH("loongarch")
 ENTRY(_start)
 /* QEMU virt high RAM starts at 0x80000000. Leave the initial 2 MiB free. */

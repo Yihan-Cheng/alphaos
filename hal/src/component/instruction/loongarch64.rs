@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 use loongArch64::register::{self, ecfg::LineBasedInterrupt};
 
 use crate::{constant::{Constant, ConstantsHal}, println, trap::FP_ACTIVE};

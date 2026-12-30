@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! vfs super block
 //! 
 use core::{mem::MaybeUninit, sync::atomic::{AtomicU32, AtomicUsize, Ordering}};

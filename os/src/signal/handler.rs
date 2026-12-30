@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! signal handlers (aka.)
 //! Signal disposition
 //! Each signal has a current disposition, which determines how the

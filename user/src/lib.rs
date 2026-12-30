@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 #![no_std]
 #![feature(linkage)]
 #![feature(alloc_error_handler)]

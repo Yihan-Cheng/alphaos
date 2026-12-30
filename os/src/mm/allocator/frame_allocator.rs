@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 //! Implementation of [`FrameAllocator`] which
 //! controls all the frames in the operating system.
 use crate::sync::mutex::spin_mutex::SpinMutex;
@@ -55,8 +56,10 @@ struct BitMapFrameAllocator {
     align_log2: usize,
     /// O(1) hot LIFO cache for single-page allocations/frees
     clean_len: usize,
-    clean: [usize; CLEAN_CAP],
+    // Keep the general single-page stack immediately after the counters.
+    // Its indexed address needs only the allocator base and a small offset.
     free_cache: [usize; FRAME_CACHE_CAP],
+    clean: [usize; CLEAN_CAP],
     runs: [[u32; RUN_CAP]; 3],
     run_cursor: usize,
     inner: bitmap_allocator::BitAlloc16M,
@@ -344,6 +347,10 @@ pub(crate) fn scrub_idle_page() {
     a.clean[i] = frame.leak().start.0;
     a.clean_len = i + 1;
     a.last += 1;
+    drop(a);
+    // Prepare ownership metadata at the same rate as free pages. Never
+    // take the heap lock while holding a frame or owner pool lock.
+    if (i + 1) % 16 == 0 { page_owners::reserve_idle_batch(i + 1); }
 }
 
 /// Best effort only. Keep 32 MiB for demand faults and never enter reclaim
@@ -453,8 +460,25 @@ mod page_owners {
         if POOL.lock().n != 0 || !super::super::heap_allocator::metadata_headroom() {
             return;
         }
+        reserve_empty(15);
+    }
+
+    // Cap idle allocation at the number of clean pages and the existing
+    // pool limit. Pool hits need no fresh heap allocation on first write.
+    #[inline]
+    pub(super) fn reserve_idle_batch(clean: usize) {
+        let remaining = clean.min(MAX).saturating_sub(POOL.lock().n);
+        if remaining != 0 && !crate::executor::has_runnable_task()
+            && super::super::heap_allocator::metadata_headroom()
+        {
+            reserve_empty(remaining.min(16));
+        }
+    }
+
+    #[inline(never)]
+    fn reserve_empty(count: usize) {
         let mut batch = Retired::new();
-        for slot in &mut batch.entries[..15] {
+        for slot in &mut batch.entries[..count] {
             let Some(empty) = VacantStrong::try_reserve() else { break; };
             *slot = Some(empty);
             batch.len += 1;
@@ -857,20 +881,14 @@ impl BitMapFrameAllocator {
 pub(crate) fn try_short_run(pages: usize) -> Option<FrameTracker> {
     let mut a = FRAME_ALLOCATOR.lock();
     if !(1..=4).contains(&pages) || a.last < 16384 + pages { return None; }
-    let start = if pages == 1 {
-        // Never search the bitmap here. Short allocations all debit last
-        // once below, including a fragment split off a longer free run.
-        if a.cache_len != 0 {
-            a.cache_len -= 1;
-            a.free_cache[a.cache_len]
-        } else if a.next < a.range.end.0 {
-            let n = a.next;
-            a.next += 1;
-            n
-        } else {
-            a.split_run()?
-        }
-    } else if a.run_len[pages - 2] != 0 {
+    if pages == 1 {
+        // take_one debits last itself. Once the dirty stack and fresh
+        // suffix run out, it can still use a clean frame, a split run or
+        // one fixed-depth bitmap lookup without reclaim or a second lock.
+        let n = a.take_one()?;
+        return Some(FrameTracker::new_in(PhysPageNum(n)..PhysPageNum(n + 1), FrameAllocator));
+    }
+    let start = if a.run_len[pages - 2] != 0 {
         let i = pages - 2;
         a.run_len[i] -= 1;
         a.range.start.0 + a.runs[i][a.run_len[i]] as usize

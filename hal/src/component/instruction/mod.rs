@@ -1,3 +1,4 @@
+// Source: Chronix, https://github.com/THRAI/chronix @ 413b2c0f774c. See THIRD_PARTY.md.
 pub trait InstructionHal {
     unsafe fn tlb_flush_addr(vaddr: usize);
     unsafe fn tlb_flush_asid(asid: usize);
